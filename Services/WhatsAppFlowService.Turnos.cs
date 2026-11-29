@@ -16,11 +16,13 @@ public partial class WhatsAppFlowService
         if (offers.Count == 0)
         {
             await _whatsAppService.SendTextMessage(phone, "📭 No tienes ofertas de adelanto pendientes.");
+            await FinalizarConMenuTurnos(phone, session);
             return;
         }
         if (offers.Count > 10)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ Tienes demasiadas ofertas para mostrar. Contacta al lavadero.");
+            await FinalizarConMenuTurnos(phone, session);
             return;
         }
         var choices = offers.ToDictionary(_ => Guid.NewGuid().ToString("N"), x => x.Id);
@@ -89,6 +91,7 @@ public partial class WhatsAppFlowService
             return;
         }
         await _whatsAppService.SendTextMessage(phone, answer == "no" ? "La oferta fue rechazada." : "✅ Tu turno fue adelantado.");
+        await FinalizarConMenuTurnos(phone, session);
     }
 
     internal async Task HandleRespuestaOfertaBoton(string phone, WhatsAppSession session, string messageBody)
@@ -138,93 +141,181 @@ public partial class WhatsAppFlowService
         await HandleRespuestaOferta(phone, session, isAccept ? "si" : "no");
     }
 
+    private sealed record BookingDraftItem(string Kind, string Id, string Name, List<string> ServiceIds, List<string> ServiceTypes);
+    private sealed record BookingDraft(string VehiculoId, string TipoVehiculo, List<BookingDraftItem> Items, DateTime? InicioLocal = null);
+
+    private static bool TryParseBookingDraft(string? raw, out BookingDraft? draft)
+    {
+        draft = null;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        try
+        {
+            draft = System.Text.Json.JsonSerializer.Deserialize<BookingDraft>(raw);
+            return draft != null &&
+                   !string.IsNullOrWhiteSpace(draft.VehiculoId) && !draft.VehiculoId.Contains('/') &&
+                   !string.IsNullOrWhiteSpace(draft.TipoVehiculo) &&
+                   draft.Items != null &&
+                   draft.Items.All(i => i != null && !string.IsNullOrWhiteSpace(i.Id) && !i.Id.Contains('/') &&
+                                        (i.Kind == "servicio" || i.Kind == "paquete") && i.ServiceIds != null && i.ServiceTypes != null);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string TruncarTituloWhatsApp(string text)
+    {
+        var clean = new string(text.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return clean.Length <= 24 ? clean : clean[..23] + "…";
+    }
+
     private async Task HandleReservaFecha(string phone, WhatsAppSession session, string input)
     {
+        var rawInput = input.Trim().ToLowerInvariant();
+        if (rawInput == "cancelar")
+        {
+            if (await _sessionService.TryBookingTransition(phone, session, "MENU_CLIENTE_AUTENTICADO", null, null, null, null))
+            {
+                await _whatsAppService.SendTextMessage(phone, "No se reservó un turno.");
+                await FinalizarConMenuTurnos(phone, session);
+            }
+            else
+            {
+                await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
+            }
+            return;
+        }
         if (!DateTime.TryParseExact(input, "dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out var local) ||
             Firebase.Utils.TimeZoneHelper.ArgentinaZone.IsInvalidTime(local) ||
             Firebase.Utils.TimeZoneHelper.ArgentinaZone.IsAmbiguousTime(local))
         {
-            await _whatsAppService.SendTextMessage(phone, "⚠️ Indica una fecha y hora válida en formato DD/MM/AAAA HH:MM, horario de Buenos Aires.");
+            await _whatsAppService.SendTextMessage(phone, "⚠️ Indica una fecha y hora válida en formato DD/MM/AAAA HH:MM, horario de Buenos Aires (o escribe *cancelar*).");
             return;
         }
-        try
-        {
-            using var draft = System.Text.Json.JsonDocument.Parse(session.BookingRequest ?? "");
-            var root = draft.RootElement;
-            var vehicle = root.GetProperty("VehiculoId").GetString();
-            var kind = root.GetProperty("Kind").GetString();
-            var id = root.GetProperty("Id").GetString();
-            if (string.IsNullOrWhiteSpace(vehicle) || vehicle.Contains('/') || string.IsNullOrWhiteSpace(id) || id.Contains('/') ||
-                (kind != "servicio" && kind != "paquete")) throw new InvalidOperationException();
-            var next = System.Text.Json.JsonSerializer.Serialize(new { VehiculoId = vehicle, Kind = kind, Id = id, InicioLocal = local });
-            if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_ADELANTO", null, next, null, null))
-            {
-                await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
-                return;
-            }
-            await _whatsAppService.SendTextMessage(phone, "¿Aceptas que te ofrezcamos adelantar el turno? Responde SI o NO. Aún no se verificó la disponibilidad ni se reservó un turno.");
-        }
-        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
+        if (!TryParseBookingDraft(session.BookingRequest, out var draft) || draft!.Items.Count == 0)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ Selección inválida. Reinicia la conversación.");
+            return;
         }
+        var next = System.Text.Json.JsonSerializer.Serialize(draft with { InicioLocal = local });
+        if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_ADELANTO", null, next, null, null))
+        {
+            await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
+            return;
+        }
+        await _whatsAppService.SendButtonMessage(phone,
+            "¿Aceptas que te ofrezcamos adelantar el turno si se libera uno antes?\n\nAl responder, verificaremos la disponibilidad y guardaremos tu turno.",
+            new List<(string id, string title)>
+            {
+                ("si", "✅ Sí"),
+                ("no", "❌ No"),
+                ("cancelar", "🚫 Cancelar")
+            });
     }
 
     private async Task HandleReservaAdelanto(string phone, WhatsAppSession session, string input)
     {
         var answer = input.Trim().ToLowerInvariant();
+        if (answer == "cancelar")
+        {
+            if (await _sessionService.TryBookingTransition(phone, session, "MENU_CLIENTE_AUTENTICADO", null, null, null, null))
+            {
+                await _whatsAppService.SendTextMessage(phone, "No se reservó un turno.");
+                await FinalizarConMenuTurnos(phone, session);
+            }
+            else
+            {
+                await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
+            }
+            return;
+        }
         if (answer != "si" && answer != "sí" && answer != "no")
         {
-            await _whatsAppService.SendTextMessage(phone, "⚠️ Responde SI o NO.");
+            await _whatsAppService.SendTextMessage(phone, "⚠️ Selecciona Sí, No o Cancelar.");
             return;
         }
         if (_firestore == null)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ La reserva por WhatsApp no está disponible. No se reservó un turno.");
+            await FinalizarConMenuTurnos(phone, session);
             return;
         }
         var config = await _firestore.Collection("configuracion").Document("system_config").GetSnapshotAsync();
         if (!config.Exists || !config.ToDictionary().TryGetValue("ToleranciaLlegadaTurnosMinutos", out var raw) || raw is not long tolerance || tolerance < 0 || tolerance > 525600)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ La reserva por WhatsApp no está disponible: no se pudo consultar la tolerancia. No se reservó un turno.");
+            await FinalizarConMenuTurnos(phone, session);
             return;
         }
         try
         {
-            using var draft = System.Text.Json.JsonDocument.Parse(session.BookingRequest ?? "");
-            var root = draft.RootElement;
-            var vehicle = root.GetProperty("VehiculoId").GetString();
-            var kind = root.GetProperty("Kind").GetString();
-            var id = root.GetProperty("Id").GetString();
-            var local = root.GetProperty("InicioLocal").GetDateTime();
-            if (string.IsNullOrWhiteSpace(vehicle) || vehicle.Contains('/') || string.IsNullOrWhiteSpace(id) || id.Contains('/') ||
-                (kind != "servicio" && kind != "paquete") || local.Kind != DateTimeKind.Unspecified || local == default ||
+            if (!TryParseBookingDraft(session.BookingRequest, out var draft) || draft!.Items.Count == 0 || draft.InicioLocal is not { } local ||
+                local.Kind != DateTimeKind.Unspecified || local == default ||
                 Firebase.Utils.TimeZoneHelper.ArgentinaZone.IsInvalidTime(local) || Firebase.Utils.TimeZoneHelper.ArgentinaZone.IsAmbiguousTime(local))
                 throw new InvalidOperationException();
-            var next = System.Text.Json.JsonSerializer.Serialize(new { VehiculoId = vehicle, Kind = kind, Id = id, InicioLocal = local, AceptaAdelanto = answer != "no" });
+
+            var next = System.Text.Json.JsonSerializer.Serialize(new { draft.VehiculoId, draft.Items, InicioLocal = local, AceptaAdelanto = answer != "no" });
             if (BookingSchedulerEnabled() && BookingAdapter != null)
             {
                 var selections = new List<TurnoService.SnapshotSelection>();
-                if (kind == "servicio") selections.Add(new(id, null));
-                else
+                foreach (var item in draft.Items)
                 {
-                    var package = await _firestore.Collection("paquetes_servicios").Document(id).GetSnapshotAsync();
-                    if (!package.Exists) throw new InvalidOperationException();
-                    var ids = package.ConvertTo<Firebase.Models.PaqueteServicio>().ServiciosIds;
-                    if (ids == null || ids.Count == 0 || ids.Count > 100 || ids.Any(string.IsNullOrWhiteSpace)) throw new InvalidOperationException();
-                    selections.AddRange(ids.Select(service => new TurnoService.SnapshotSelection(service, id)));
+                    if (item.Kind == "servicio")
+                    {
+                        selections.Add(new(item.Id, null));
+                    }
+                    else
+                    {
+                        var package = await _firestore.Collection("paquetes_servicios").Document(item.Id).GetSnapshotAsync();
+                        if (!package.Exists) throw new InvalidOperationException();
+                        var ids = package.ConvertTo<Firebase.Models.PaqueteServicio>().ServiciosIds;
+                        if (ids == null || ids.Count == 0 || ids.Count > 100 || ids.Any(string.IsNullOrWhiteSpace)) throw new InvalidOperationException();
+                        selections.AddRange(ids.Select(service => new TurnoService.SnapshotSelection(service, item.Id)));
+                    }
                 }
                 var identity = Guid.NewGuid().ToString("N");
                 var utc = TimeZoneInfo.ConvertTimeToUtc(local, Firebase.Utils.TimeZoneHelper.ArgentinaZone);
-                var command = new TurnoService.SnapshotRequest(identity, session.ClienteId!, vehicle, "WhatsApp", identity, utc, answer != "no", selections);
+                var command = new TurnoService.SnapshotRequest(identity, session.ClienteId!, draft.VehiculoId, "WhatsApp", identity, utc, answer != "no", selections);
                 var serialized = System.Text.Json.JsonSerializer.Serialize(command);
                 if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_CONFIRMAR", identity, serialized, (int)tolerance, null))
                 {
                     await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
                     return;
                 }
-                await _whatsAppService.SendTextMessage(phone, $"La tolerancia de llegada configurada es de {tolerance} minutos. Tras vencerla, el turno se libera automáticamente por ausencia; la revisión se realiza periódicamente. ¿Confirmas? Responde SI o NO. La disponibilidad se verificará al confirmar.");
+
+                var updatedSession = new WhatsAppSession
+                {
+                    Id = session.Id,
+                    ClienteId = session.ClienteId,
+                    CurrentState = "TURNO_RESERVA_CONFIRMAR",
+                    Revision = session.Revision + 1,
+                    SelectionId = identity,
+                    IncarnationId = session.IncarnationId,
+                    BookingRequest = serialized,
+                    BookingTolerance = (int)tolerance,
+                    BookingChoices = null,
+                    TemporaryData = session.TemporaryData,
+                    LastInteraction = session.LastInteraction,
+                    CreatedAt = session.CreatedAt
+                };
+                var request = new TurnoWhatsAppBookingRequest(command.Id, command.ClaveIdempotencia, command.VehiculoId, local,
+                    command.AceptaAdelanto, command.Servicios.Select(s => new TurnoWhatsAppBookingSelection(s.ServicioId, s.PaqueteId)).ToArray());
+                var booked = await BookingAdapter.ReservarConDetalle(updatedSession, request);
+                if (booked.Success)
+                {
+                    await _whatsAppService.SendTextMessage(phone,
+                        $"✅ Tu turno fue reservado.\n\nRecordá que tenés {tolerance} minutos de tolerancia para llegar al turno; después de ese tiempo se te considerará ausente.");
+                    await FinalizarConMenuTurnos(phone, updatedSession);
+                }
+                else
+                {
+                    var retryDraft = System.Text.Json.JsonSerializer.Serialize(draft with { InicioLocal = null });
+                    await _sessionService.TryBookingTransition(phone, updatedSession, "TURNO_RESERVA_FECHA", null, retryDraft, null, null);
+                    await _whatsAppService.SendTextMessage(phone,
+                        $"⚠️ No hay disponibilidad para ese horario: {booked.ErrorMessage ?? "Horario no disponible."}\n\nIngresá otra fecha y hora en formato DD/MM/AAAA HH:MM (o escribí *cancelar* para volver al menú).");
+                }
                 return;
             }
             if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_BORRADOR", null, next, (int)tolerance, null))
@@ -233,31 +324,37 @@ public partial class WhatsAppFlowService
                 return;
             }
             await _whatsAppService.SendTextMessage(phone, $"La tolerancia de llegada configurada es de {tolerance} minutos. La liberación automática por ausencia no está habilitada. La reserva por WhatsApp no está disponible; no se verificó la disponibilidad y no se reservó un turno. Contacta al lavadero.");
+            await FinalizarConMenuTurnos(phone, session);
         }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ Selección inválida. Reinicia la conversación.");
+            await FinalizarConMenuTurnos(phone, session);
         }
     }
 
     private async Task HandleReservaConfirmar(string phone, WhatsAppSession session, string input)
     {
         var answer = input.Trim().ToLowerInvariant();
-        if (answer == "no")
+        if (answer == "no" || answer == "cancelar")
         {
             if (await _sessionService.TryBookingTransition(phone, session, "MENU_CLIENTE_AUTENTICADO", null, null, null, null))
+            {
                 await _whatsAppService.SendTextMessage(phone, "No se reservó un turno.");
+                await FinalizarConMenuTurnos(phone, session);
+            }
             else await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
             return;
         }
         if (answer != "si" && answer != "sí")
         {
-            await _whatsAppService.SendTextMessage(phone, "⚠️ Responde SI o NO.");
+            await _whatsAppService.SendTextMessage(phone, "⚠️ Selecciona Sí, No o Cancelar.");
             return;
         }
         if (!BookingSchedulerEnabled() || BookingAdapter == null)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ La liberación automática por ausencia no está habilitada. No se reservó un turno.");
+            await FinalizarConMenuTurnos(phone, session);
             return;
         }
         try
@@ -270,19 +367,112 @@ public partial class WhatsAppFlowService
             await _whatsAppService.SendTextMessage(phone, booked.Success
                 ? "✅ Tu turno fue reservado."
                 : $"⚠️ No se pudo reservar: {booked.ErrorMessage ?? "No hay disponibilidad para ese horario. No se reservó un turno."}");
+            await FinalizarConMenuTurnos(phone, session);
         }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or ArgumentException or NullReferenceException)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ No se pudo confirmar el turno. Reinicia la conversación.");
+            await FinalizarConMenuTurnos(phone, session);
         }
+    }
+
+    private async Task HandleReservaModalidad(string phone, WhatsAppSession session, string input)
+    {
+        if (!TryParseBookingDraft(session.BookingRequest, out var draft) || draft == null)
+        {
+            await _whatsAppService.SendTextMessage(phone, "⚠️ Selección inválida. Reinicia la conversación.");
+            return;
+        }
+        var opcion = input.Trim().ToLowerInvariant();
+        if (opcion == "mod_servicio" || opcion.Contains("servicio"))
+        {
+            await MostrarPaginaCatalogo(phone, session, draft, "servicio", 0);
+        }
+        else if (opcion == "mod_paquete" || opcion.Contains("paquete"))
+        {
+            await MostrarPaginaCatalogo(phone, session, draft, "paquete", 0);
+        }
+        else if ((opcion == "mod_continuar" || opcion.Contains("continuar")) && draft.Items.Count > 0)
+        {
+            var next = System.Text.Json.JsonSerializer.Serialize(draft);
+            if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_FECHA", null, next, null, null))
+            {
+                await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
+                return;
+            }
+            await _whatsAppService.SendTextMessage(phone, "Indica la fecha y hora deseadas en horario de Buenos Aires (DD/MM/AAAA HH:MM). La disponibilidad se verificará al reservar.");
+        }
+        else if (opcion == "mod_cancelar" || opcion == "cancelar")
+        {
+            if (await _sessionService.TryBookingTransition(phone, session, "MENU_CLIENTE_AUTENTICADO", null, null, null, null))
+            {
+                await _whatsAppService.SendTextMessage(phone, "No se reservó un turno.");
+                await FinalizarConMenuTurnos(phone, session);
+            }
+            else
+            {
+                await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
+            }
+        }
+        else
+        {
+            await _whatsAppService.SendTextMessage(phone, "⚠️ Selecciona una de las opciones disponibles.");
+        }
+    }
+
+    private async Task MostrarModalidadReserva(string phone, WhatsAppSession session, BookingDraft draft)
+    {
+        var serialized = System.Text.Json.JsonSerializer.Serialize(draft);
+        if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_MODALIDAD", null, serialized, null, null))
+        {
+            await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
+            return;
+        }
+
+        var buttons = new List<(string id, string title)>
+        {
+            ("mod_servicio", "🧴 Servicio"),
+            ("mod_paquete", "📦 Paquete"),
+            draft.Items.Count > 0 ? ("mod_continuar", "✅ Continuar") : ("mod_cancelar", "❌ Cancelar")
+        };
+
+        var body = draft.Items.Count == 0
+            ? "¿Qué deseas seleccionar para tu turno?"
+            : "📋 *Seleccionado hasta ahora:*\n" +
+              string.Join("\n", draft.Items.Select(i => $"• {i.Name} ({(i.Kind == "paquete" ? "Paquete" : "Servicio")})")) +
+              "\n\n¿Deseas agregar otro servicio o paquete, o continuar?";
+
+        await _whatsAppService.SendButtonMessage(phone, body, buttons);
     }
 
     private async Task HandleReservaServicio(string phone, WhatsAppSession session, string input)
     {
-        if (session.BookingChoices == null || !session.BookingChoices.TryGetValue(input, out var selected) ||
-            string.IsNullOrWhiteSpace(session.BookingRequest))
+        if (!TryParseBookingDraft(session.BookingRequest, out var draft) || draft == null)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ Selección inválida. Reinicia la conversación.");
+            return;
+        }
+
+        var normalized = input.Trim().ToLowerInvariant();
+        if (normalized is "volver" or "atras" or "atrás")
+        {
+            await MostrarModalidadReserva(phone, session, draft);
+            return;
+        }
+        if (normalized is "mod_servicio" or "mod_paquete" or "mod_continuar" or "mod_cancelar" or "cancelar")
+        {
+            await HandleReservaModalidad(phone, session, normalized);
+            return;
+        }
+
+        if (session.BookingChoices == null || !session.BookingChoices.TryGetValue(input, out var selected))
+        {
+            await _whatsAppService.SendTextMessage(phone, "⚠️ Selección inválida. Reinicia la conversación.");
+            return;
+        }
+        if (input.StartsWith("back_", StringComparison.Ordinal))
+        {
+            await MostrarModalidadReserva(phone, session, draft);
             return;
         }
         if (input.StartsWith("page_", StringComparison.Ordinal))
@@ -290,10 +480,9 @@ public partial class WhatsAppFlowService
             try
             {
                 using var navigation = System.Text.Json.JsonDocument.Parse(selected);
-                using var draft = System.Text.Json.JsonDocument.Parse(session.BookingRequest);
-                await MostrarPaginaCatalogo(phone, session, draft.RootElement.GetProperty("VehiculoId").GetString()!,
-                    draft.RootElement.GetProperty("TipoVehiculo").GetString()!, navigation.RootElement.GetProperty("Kind").GetString()!,
-                    navigation.RootElement.GetProperty("Cursor").GetString());
+                await MostrarPaginaCatalogo(phone, session, draft,
+                    navigation.RootElement.GetProperty("Kind").GetString()!,
+                    navigation.RootElement.GetProperty("Offset").GetInt32());
             }
             catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
             {
@@ -301,12 +490,17 @@ public partial class WhatsAppFlowService
             }
             return;
         }
-        string? vehicleId, kind, id;
+
+        if (_firestore == null || _turnoSelector is not TurnoSelectorService selector)
+        {
+            await _whatsAppService.SendTextMessage(phone, "⚠️ Catálogo no disponible.");
+            return;
+        }
+
+        string? kind, id;
         try
         {
-            using var draft = System.Text.Json.JsonDocument.Parse(session.BookingRequest);
             using var choice = System.Text.Json.JsonDocument.Parse(selected);
-            vehicleId = draft.RootElement.GetProperty("VehiculoId").GetString();
             kind = choice.RootElement.GetProperty("Kind").GetString();
             id = choice.RootElement.GetProperty("Id").GetString();
         }
@@ -315,19 +509,62 @@ public partial class WhatsAppFlowService
             await _whatsAppService.SendTextMessage(phone, "⚠️ Selección inválida. Reinicia la conversación.");
             return;
         }
-        if (string.IsNullOrWhiteSpace(vehicleId) || vehicleId.Contains('/') ||
-            string.IsNullOrWhiteSpace(id) || id.Contains('/') || (kind != "servicio" && kind != "paquete"))
+        if (string.IsNullOrWhiteSpace(id) || id.Contains('/') || (kind != "servicio" && kind != "paquete"))
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ Selección inválida. Reinicia la conversación.");
             return;
         }
-        var next = System.Text.Json.JsonSerializer.Serialize(new { VehiculoId = vehicleId, Kind = kind, Id = id });
-        if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_FECHA", null, next, null, null))
+
+        var usedIds = draft.Items.SelectMany(i => i.ServiceIds).ToHashSet(StringComparer.Ordinal);
+        var usedTypes = draft.Items.SelectMany(i => i.ServiceTypes).Where(t => !string.IsNullOrWhiteSpace(t)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        BookingDraftItem? added = null;
+        if (kind == "servicio")
         {
-            await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
+            var doc = await _firestore.Collection("servicios").Document(id).GetSnapshotAsync();
+            if (doc.Exists)
+            {
+                var service = doc.ConvertTo<Firebase.Models.Servicio>();
+                if (service.Estado == "Activo" &&
+                    string.Equals(service.TipoVehiculo, draft.TipoVehiculo, StringComparison.OrdinalIgnoreCase) &&
+                    service.TiempoEstimado > 0 && service.Precio >= 0 &&
+                    !usedIds.Contains(doc.Id) &&
+                    (string.IsNullOrWhiteSpace(service.Tipo) || !usedTypes.Contains(service.Tipo)))
+                {
+                    var types = string.IsNullOrWhiteSpace(service.Tipo) ? new List<string>() : new List<string> { service.Tipo };
+                    added = new BookingDraftItem("servicio", doc.Id, service.Nombre, [doc.Id], types);
+                }
+            }
+        }
+        else
+        {
+            var doc = await _firestore.Collection("paquetes_servicios").Document(id).GetSnapshotAsync();
+            if (doc.Exists)
+            {
+                var package = doc.ConvertTo<Firebase.Models.PaqueteServicio>();
+                var incluidos = package.Estado == "Activo" &&
+                    string.Equals(package.TipoVehiculo, draft.TipoVehiculo, StringComparison.OrdinalIgnoreCase)
+                    ? await selector.ServiciosValidosPaquete(package, draft.TipoVehiculo)
+                    : null;
+                if (incluidos != null && incluidos.Count > 0 &&
+                    !incluidos.Any(s => usedIds.Contains(s.Id) || (!string.IsNullOrWhiteSpace(s.Tipo) && usedTypes.Contains(s.Tipo))))
+                {
+                    added = new BookingDraftItem("paquete", doc.Id, package.Nombre,
+                        incluidos.Select(s => s.Id).ToList(),
+                        incluidos.Select(s => s.Tipo).Where(t => !string.IsNullOrWhiteSpace(t)).ToList());
+                }
+            }
+        }
+
+        if (added == null)
+        {
+            await _whatsAppService.SendTextMessage(phone, "⚠️ Esa opción ya no es compatible con tu selección actual (solo se permite un servicio por tipo).");
+            await MostrarModalidadReserva(phone, session, draft);
             return;
         }
-        await _whatsAppService.SendTextMessage(phone, "Indica la fecha y hora deseadas en horario de Buenos Aires (DD/MM/AAAA HH:MM). La disponibilidad se verificará al reservar.");
+
+        var updatedDraft = draft with { Items = [.. draft.Items, added] };
+        await MostrarModalidadReserva(phone, session, updatedDraft);
     }
 
     private async Task HandleReservaVehiculo(string phone, WhatsAppSession session, string input)
@@ -353,73 +590,108 @@ public partial class WhatsAppFlowService
             await _whatsAppService.SendTextMessage(phone, "⚠️ El vehículo ya no está disponible. Reinicia la conversación.");
             return;
         }
-        await MostrarPaginaCatalogo(phone, session, vehicleId, type, "servicio", null);
+        await MostrarModalidadReserva(phone, session, new BookingDraft(vehicleId, type, []));
     }
 
-    private async Task MostrarPaginaCatalogo(string phone, WhatsAppSession session, string vehicleId, string type, string kind, string? cursor)
+    private async Task MostrarPaginaCatalogo(string phone, WhatsAppSession session, BookingDraft draft, string kind, int offset)
     {
         if (_firestore == null || _turnoSelector is not TurnoSelectorService selector ||
-            (kind != "servicio" && kind != "paquete") || (cursor != null && (cursor.Length == 0 || cursor.Contains('/'))))
+            (kind != "servicio" && kind != "paquete") || offset < 0)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ Selección inválida. Reinicia la conversación.");
             return;
         }
-        var choices = new Dictionary<string, string>();
-        var rows = new List<(string id, string title, string description)>();
-        string? nextKind = null, nextCursor = null;
-        foreach (var phase in kind == "servicio" ? new[] { "servicio", "paquete" } : new[] { "paquete" })
+
+        var usedIds = draft.Items.SelectMany(i => i.ServiceIds).ToHashSet(StringComparer.Ordinal);
+        var usedTypes = draft.Items.SelectMany(i => i.ServiceTypes).Where(t => !string.IsNullOrWhiteSpace(t)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var validItems = new List<(string Id, string Name, string Description)>();
+        var collectionName = kind == "servicio" ? "servicios" : "paquetes_servicios";
+        var snapshot = await _firestore.Collection(collectionName)
+            .WhereEqualTo("Estado", "Activo")
+            .WhereEqualTo("TipoVehiculo", draft.TipoVehiculo)
+            .GetSnapshotAsync();
+
+        foreach (var doc in snapshot.Documents)
         {
-            var collection = _firestore.Collection(phase == "servicio" ? "servicios" : "paquetes_servicios");
-            Google.Cloud.Firestore.Query query = collection.OrderBy(Google.Cloud.Firestore.FieldPath.DocumentId);
-            if (phase == kind && cursor != null) query = query.StartAfter(collection.Document(cursor));
-            var limit = 9 - rows.Count;
-            if (limit == 0) { nextKind = phase; break; }
-            var snapshot = await query.Limit(limit + 1).GetSnapshotAsync();
-            foreach (var doc in snapshot.Documents.Take(limit))
+            if (kind == "servicio")
             {
-                string? name;
-                if (phase == "servicio")
-                {
-                    var service = doc.ConvertTo<Firebase.Models.Servicio>();
-                    name = service.Nombre;
-                    if (service.Estado != "Activo" || !string.Equals(service.TipoVehiculo, type, StringComparison.OrdinalIgnoreCase) || service.TiempoEstimado <= 0 || service.Precio < 0) continue;
-                }
-                else
-                {
-                    var package = doc.ConvertTo<Firebase.Models.PaqueteServicio>();
-                    name = package.Nombre;
-                    if (package.Estado != "Activo" || !string.Equals(package.TipoVehiculo, type, StringComparison.OrdinalIgnoreCase) || await selector.ServiciosValidosPaquete(package, type) == null) continue;
-                }
-                if (string.IsNullOrWhiteSpace(name) || name.Length > 24 || name.Any(char.IsControl)) continue;
-                var token = Guid.NewGuid().ToString("N");
-                choices.Add(token, System.Text.Json.JsonSerializer.Serialize(new { Kind = phase, Id = doc.Id }));
-                rows.Add((token, name, phase == "servicio" ? "Servicio" : "Paquete"));
+                var service = doc.ConvertTo<Firebase.Models.Servicio>();
+                if (service.Estado != "Activo" ||
+                    !string.Equals(service.TipoVehiculo, draft.TipoVehiculo, StringComparison.OrdinalIgnoreCase) ||
+                    service.TiempoEstimado <= 0 || service.Precio < 0 ||
+                    usedIds.Contains(doc.Id) ||
+                    (!string.IsNullOrWhiteSpace(service.Tipo) && usedTypes.Contains(service.Tipo)) ||
+                    string.IsNullOrWhiteSpace(service.Nombre)) continue;
+                var desc = string.IsNullOrWhiteSpace(service.Tipo)
+                    ? $"${service.Precio:N0} • {service.TiempoEstimado} min"
+                    : $"{service.Tipo} • ${service.Precio:N0} • {service.TiempoEstimado} min";
+                validItems.Add((doc.Id, service.Nombre, desc));
             }
-            if (snapshot.Documents.Count > limit)
+            else
             {
-                nextKind = phase;
-                nextCursor = snapshot.Documents[limit - 1].Id;
-                break;
+                var package = doc.ConvertTo<Firebase.Models.PaqueteServicio>();
+                if (package.Estado != "Activo" ||
+                    !string.Equals(package.TipoVehiculo, draft.TipoVehiculo, StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrWhiteSpace(package.Nombre)) continue;
+                var incluidos = await selector.ServiciosValidosPaquete(package, draft.TipoVehiculo);
+                if (incluidos == null || incluidos.Count == 0 ||
+                    incluidos.Any(s => usedIds.Contains(s.Id) || (!string.IsNullOrWhiteSpace(s.Tipo) && usedTypes.Contains(s.Tipo)))) continue;
+                validItems.Add((doc.Id, package.Nombre, $"Paquete • {incluidos.Count} servicios"));
             }
         }
-        if (nextKind != null)
+
+        validItems.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+
+        if (validItems.Count == 0)
         {
-            var token = "page_" + Guid.NewGuid().ToString("N");
-            choices.Add(token, System.Text.Json.JsonSerializer.Serialize(new { Kind = nextKind, Cursor = nextCursor }));
-            rows.Add((token, "Siguiente", "Más opciones"));
-        }
-        if (rows.Count == 0)
-        {
-            await _whatsAppService.SendTextMessage(phone, "⚠️ No hay servicios disponibles para este vehículo.");
+            var emptyMsg = draft.Items.Count == 0
+                ? $"⚠️ No hay {(kind == "paquete" ? "paquetes" : "servicios")} disponibles para este vehículo."
+                : $"⚠️ No quedan {(kind == "paquete" ? "paquetes" : "servicios")} compatibles con los tipos ya seleccionados.";
+            await _whatsAppService.SendTextMessage(phone, emptyMsg);
+            await MostrarModalidadReserva(phone, session, draft);
             return;
         }
-        var draft = System.Text.Json.JsonSerializer.Serialize(new { VehiculoId = vehicleId, TipoVehiculo = type });
-        if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_SERVICIO", null, draft, null, choices))
+
+        const int pageSize = 8;
+        var page = validItems.Skip(offset).Take(pageSize).ToList();
+        if (page.Count == 0 && offset > 0)
+        {
+            page = validItems.Take(pageSize).ToList();
+            offset = 0;
+        }
+
+        var choices = new Dictionary<string, string>();
+        var rows = new List<(string id, string title, string description)>();
+        foreach (var item in page)
+        {
+            var title = TruncarTituloWhatsApp(item.Name);
+            if (string.IsNullOrWhiteSpace(title)) continue;
+            var token = Guid.NewGuid().ToString("N");
+            choices.Add(token, System.Text.Json.JsonSerializer.Serialize(new { Kind = kind, item.Id }));
+            rows.Add((token, title, item.Description));
+        }
+
+        if (offset + pageSize < validItems.Count)
+        {
+            var token = "page_" + Guid.NewGuid().ToString("N");
+            choices.Add(token, System.Text.Json.JsonSerializer.Serialize(new { Kind = kind, Offset = offset + pageSize }));
+            rows.Add((token, "Siguiente", "Más opciones"));
+        }
+
+        var backToken = "back_" + Guid.NewGuid().ToString("N");
+        choices.Add(backToken, System.Text.Json.JsonSerializer.Serialize(new { Action = "back" }));
+        rows.Add((backToken, "⬅️ Volver", "Volver al paso anterior"));
+
+        var draftJson = System.Text.Json.JsonSerializer.Serialize(draft);
+        if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_SERVICIO", null, draftJson, null, choices))
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
             return;
         }
-        await _whatsAppService.SendListMessage(phone, "Selecciona un servicio o paquete.", "Ver opciones", "Servicios", rows);
+
+        var prompt = kind == "paquete" ? "Selecciona un paquete de servicios:" : "Selecciona un servicio:";
+        await _whatsAppService.SendListMessage(phone, prompt, "Ver opciones", kind == "paquete" ? "Paquetes" : "Servicios", rows);
     }
 
     private async Task IniciarReservaTurno(string phone, WhatsAppSession session)
@@ -469,6 +741,7 @@ public partial class WhatsAppFlowService
         if (rows.Count == 0)
         {
             await _whatsAppService.SendTextMessage(phone, "📭 No tienes más vehículos activos disponibles para reservar.");
+            await FinalizarConMenuTurnos(phone, session);
             return;
         }
         if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_RESERVA_VEHICULO", null, null, null, choices))

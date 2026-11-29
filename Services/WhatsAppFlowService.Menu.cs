@@ -29,18 +29,7 @@ public partial class WhatsAppFlowService
         }
         else if (opcion == "mis_turnos" || opcion == "mis turnos")
         {
-            if (string.IsNullOrWhiteSpace(session.ClienteId) || session.ClienteId.Contains('/'))
-            {
-                await _whatsAppService.SendTextMessage(phoneNumber, "❌ Error: No se pudo identificar tu usuario.");
-                return;
-            }
-            var turnos = _testTurnos != null
-                ? await _testTurnos(session.ClienteId, DateTime.UtcNow)
-                : await (_turnoConsulta ?? throw new InvalidOperationException("Consulta de turnos no disponible")).ProximosDeCliente(session.ClienteId, DateTime.UtcNow);
-            var mensaje = turnos.Count == 0 ? "📭 No tienes próximos turnos." :
-                "📅 *Tus próximos turnos:*\n\n" + string.Join("\n", turnos.Take(10).Select(t => "• " + Firebase.Utils.TimeZoneHelper.FormatearFechaHoraApp(t.InicioUtc))) +
-                (turnos.Count > 10 ? "\nMostrando los primeros 10 turnos." : "");
-            await _whatsAppService.SendTextMessage(phoneNumber, mensaje);
+            await MostrarMisTurnos(phoneNumber, session);
         }
         else if (opcion == "cancelar_turno" || opcion == "cancelar turno")
         {
@@ -95,7 +84,12 @@ public partial class WhatsAppFlowService
         var turnos = (await _turnoConsulta.ProximosDeCliente(session.ClienteId, DateTime.UtcNow))
             .Where(t => t.ClienteId == session.ClienteId && !string.IsNullOrWhiteSpace(t.Id) && !t.Id.Contains('/'))
             .Take(10).ToList();
-        if (turnos.Count == 0) { await _whatsAppService.SendTextMessage(phone, "📭 No tienes próximos turnos."); return; }
+        if (turnos.Count == 0)
+        {
+            await _whatsAppService.SendTextMessage(phone, "📭 No tienes próximos turnos.");
+            await FinalizarConMenuTurnos(phone, session);
+            return;
+        }
         var identificados = new List<(Turno Turno, string Identificador)>();
         foreach (var turno in turnos)
         {
@@ -105,6 +99,7 @@ public partial class WhatsAppFlowService
         if (identificados.Count != turnos.Count || identificados.Select(x => x.Identificador).Distinct().Count() != identificados.Count)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ No se pueden distinguir tus turnos. Contacta al lavadero para cancelarlos.");
+            await FinalizarConMenuTurnos(phone, session);
             return;
         }
         var choices = identificados.ToDictionary(_ => Guid.NewGuid().ToString("N"), x => x.Turno.Id);
@@ -164,7 +159,10 @@ public partial class WhatsAppFlowService
         if (input == "rechazar_" + session.SelectionId)
         {
             if (await _sessionService.TryCancellationTransition(phone, session, WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO, null, null, null))
+            {
                 await _whatsAppService.SendTextMessage(phone, "No se canceló el turno.");
+                await FinalizarConMenuTurnos(phone, session);
+            }
             return;
         }
         if (input != "confirmar_" + session.SelectionId || _firestore == null)
@@ -174,9 +172,13 @@ public partial class WhatsAppFlowService
             await new TurnoService(_firestore).CancelarWhatsApp(session.CancellationAppointmentId, session.ClienteId, phone,
                 session.IncarnationId, session.Revision, session.SelectionId);
             await _whatsAppService.SendTextMessage(phone, "✅ Tu turno fue cancelado.");
+            await FinalizarConMenuTurnos(phone, session);
         }
         catch (InvalidOperationException)
-        { await _whatsAppService.SendTextMessage(phone, "⚠️ No se pudo cancelar el turno. Intenta nuevamente."); }
+        {
+            await _whatsAppService.SendTextMessage(phone, "⚠️ No se pudo cancelar el turno. Intenta nuevamente.");
+            await FinalizarConMenuTurnos(phone, session);
+        }
     }
 
     /// <summary>
@@ -329,18 +331,7 @@ public partial class WhatsAppFlowService
         }
         else if (opcion == "mis_turnos" || opcion == "mis turnos" || opcion == "turnos" || opcion.Contains("proximos") || opcion.Contains("próximos"))
         {
-            if (string.IsNullOrWhiteSpace(session.ClienteId) || session.ClienteId.Contains('/'))
-            {
-                await _whatsAppService.SendTextMessage(phoneNumber, "❌ Error: No se pudo identificar tu usuario.");
-                return;
-            }
-            var turnos = _testTurnos != null
-                ? await _testTurnos(session.ClienteId, DateTime.UtcNow)
-                : await (_turnoConsulta ?? throw new InvalidOperationException("Consulta de turnos no disponible")).ProximosDeCliente(session.ClienteId, DateTime.UtcNow);
-            var mensaje = turnos.Count == 0 ? "📭 No tienes próximos turnos." :
-                "📅 *Tus próximos turnos:*\n\n" + string.Join("\n", turnos.Take(10).Select(t => "• " + Firebase.Utils.TimeZoneHelper.FormatearFechaHoraApp(t.InicioUtc))) +
-                (turnos.Count > 10 ? "\nMostrando los primeros 10 turnos." : "");
-            await _whatsAppService.SendTextMessage(phoneNumber, mensaje);
+            await MostrarMisTurnos(phoneNumber, session);
         }
         else if (opcion == "cancelar_turno" || opcion == "cancelar turno" || opcion.Contains("cancelar"))
         {
@@ -464,6 +455,129 @@ public partial class WhatsAppFlowService
             _logger.LogError("Client edit menu failed: {ExceptionType}", ex.GetType().Name);
             throw;
         }
+    }
+
+    private async Task FinalizarConMenuTurnos(string phoneNumber, WhatsAppSession session)
+    {
+        if (_sessionService == null) return;
+        await Task.Delay(300);
+        await MostrarMenuTurnos(phoneNumber, session);
+    }
+
+    private async Task MostrarMisTurnos(string phoneNumber, WhatsAppSession session)
+    {
+        if (string.IsNullOrWhiteSpace(session.ClienteId) || session.ClienteId.Contains('/'))
+        {
+            await _whatsAppService.SendTextMessage(phoneNumber, "❌ Error: No se pudo identificar tu usuario.");
+            return;
+        }
+
+        var turnos = _testTurnos != null
+            ? await _testTurnos(session.ClienteId, DateTime.UtcNow)
+            : await (_turnoConsulta ?? throw new InvalidOperationException("Consulta de turnos no disponible"))
+                .ProximosDeCliente(session.ClienteId, DateTime.UtcNow);
+
+        if (turnos.Count == 0)
+        {
+            await _whatsAppService.SendTextMessage(phoneNumber, "📭 No tienes próximos turnos.");
+            await FinalizarConMenuTurnos(phoneNumber, session);
+            return;
+        }
+
+        var visibles = turnos.Take(10).ToList();
+        var docs = await CargarReferenciasTurnos(visibles);
+        var bloques = visibles.Select(t => FormatearTurnoDetalle(t, docs));
+        var mensaje = "📅 *Tus próximos turnos:*\n\n" + string.Join("\n\n", bloques) +
+            (turnos.Count > 10 ? "\n\nMostrando los primeros 10 turnos." : "");
+
+        await _whatsAppService.SendTextMessage(phoneNumber, mensaje);
+        await FinalizarConMenuTurnos(phoneNumber, session);
+    }
+
+    private async Task<Dictionary<string, Google.Cloud.Firestore.DocumentSnapshot>> CargarReferenciasTurnos(List<Turno> turnos)
+    {
+        var resultado = new Dictionary<string, Google.Cloud.Firestore.DocumentSnapshot>(StringComparer.Ordinal);
+        if (_firestore == null) return resultado;
+
+        var refs = new HashSet<Google.Cloud.Firestore.DocumentReference>();
+        void Agregar(string coleccion, string? id)
+        {
+            if (!string.IsNullOrWhiteSpace(id) && !id.Contains('/'))
+                refs.Add(_firestore.Collection(coleccion).Document(id));
+        }
+
+        foreach (var t in turnos)
+        {
+            foreach (var v in t.Vehiculos)
+            {
+                Agregar("vehiculos", v.VehiculoId);
+                foreach (var s in v.Servicios)
+                {
+                    Agregar("servicios", s.ServicioId);
+                    Agregar("paquetes_servicios", s.PaqueteId);
+                }
+            }
+        }
+
+        foreach (var lote in refs.Chunk(100))
+        {
+            foreach (var snap in await _firestore.GetAllSnapshotsAsync(lote))
+                resultado[snap.Reference.Path] = snap;
+        }
+        return resultado;
+    }
+
+    private string FormatearTurnoDetalle(Turno t, Dictionary<string, Google.Cloud.Firestore.DocumentSnapshot> docs)
+    {
+        string? Campo(string coleccion, string? id, string campo)
+        {
+            if (_firestore == null || string.IsNullOrWhiteSpace(id) || id.Contains('/')) return null;
+            var path = _firestore.Collection(coleccion).Document(id).Path;
+            return docs.TryGetValue(path, out var snap) && snap.Exists &&
+                   snap.TryGetValue<string>(campo, out var val) && !string.IsNullOrWhiteSpace(val)
+                ? val.Trim()
+                : null;
+        }
+
+        var inicio = Firebase.Utils.TimeZoneHelper.FormatearFechaHoraApp(t.InicioUtc);
+        var horario = t.FinUtc > t.InicioUtc
+            ? $"• *{inicio}* (hasta {TimeZoneInfo.ConvertTimeFromUtc(t.FinUtc, Firebase.Utils.TimeZoneHelper.ArgentinaZone):HH:mm})"
+            : $"• *{inicio}*";
+
+        var lines = new List<string> { horario };
+
+        var v0 = t.Vehiculos.FirstOrDefault();
+        var patente = !string.IsNullOrWhiteSpace(v0?.Patente) ? v0.Patente
+            : !string.IsNullOrWhiteSpace(t.VehiculoPatente) ? t.VehiculoPatente
+            : Campo("vehiculos", v0?.VehiculoId, "Patente");
+        var tipo = !string.IsNullOrWhiteSpace(v0?.TipoVehiculo) ? v0.TipoVehiculo
+            : !string.IsNullOrWhiteSpace(t.TipoVehiculo) ? t.TipoVehiculo
+            : Campo("vehiculos", v0?.VehiculoId, "TipoVehiculo");
+        var marca = Campo("vehiculos", v0?.VehiculoId, "Marca");
+        var modelo = Campo("vehiculos", v0?.VehiculoId, "Modelo");
+        var descModelo = string.Join(" ", new[] { marca, modelo }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        var vehiculoTexto = string.Join(" - ", new[] { tipo, patente }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        if (!string.IsNullOrWhiteSpace(descModelo))
+            vehiculoTexto = string.IsNullOrWhiteSpace(vehiculoTexto) ? descModelo : $"{vehiculoTexto} ({descModelo})";
+        if (!string.IsNullOrWhiteSpace(vehiculoTexto))
+            lines.Add($"  🚗 {vehiculoTexto}");
+
+        var servicios = t.Vehiculos.SelectMany(v => v.Servicios).ToList();
+        if (servicios.Count > 0)
+        {
+            var nombres = servicios.Select(s =>
+            {
+                var nombre = Campo("servicios", s.ServicioId, "Nombre") ?? s.ServicioId;
+                var paquete = Campo("paquetes_servicios", s.PaqueteId, "Nombre");
+                return !string.IsNullOrWhiteSpace(paquete) ? $"{nombre} ({paquete})" : nombre;
+            });
+            lines.Add($"  🧼 Servicios: {string.Join(", ", nombres)}");
+        }
+
+        if (t.PrecioAcordado > 0)
+            lines.Add($"  💰 Total: ${t.PrecioAcordado.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("es-AR"))}");
+
+        return string.Join("\n", lines);
     }
 
     /// <summary>

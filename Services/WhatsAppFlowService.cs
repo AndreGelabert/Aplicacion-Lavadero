@@ -361,6 +361,10 @@ public partial class WhatsAppFlowService
                     await HandleReservaServicio(phoneNumber, session, messageBody);
                     break;
 
+                case "TURNO_RESERVA_MODALIDAD":
+                    await HandleReservaModalidad(phoneNumber, session, messageBody);
+                    break;
+
                 case "TURNO_RESERVA_VEHICULO":
                     await HandleReservaVehiculo(phoneNumber, session, messageBody);
                     break;

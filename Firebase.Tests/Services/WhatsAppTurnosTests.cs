@@ -58,6 +58,38 @@ public class WhatsAppTurnosTests
     }
 
     [Fact]
+    public async Task AuthenticatedLookup_IncludesVehicleServicesAndTotalWhenPresent()
+    {
+        var handler = new Handler();
+        var turno = new Turno
+        {
+            InicioUtc = new DateTime(2099, 1, 2, 2, 30, 0, DateTimeKind.Utc),
+            FinUtc = new DateTime(2099, 1, 2, 3, 15, 0, DateTimeKind.Utc),
+            VehiculoPatente = "ABC123",
+            TipoVehiculo = "Auto",
+            PrecioAcordado = 15000m,
+            Vehiculos = new List<VehiculoEnTurno>
+            {
+                new()
+                {
+                    VehiculoId = "v1",
+                    Patente = "ABC123",
+                    TipoVehiculo = "Auto",
+                    Servicios = new List<ServicioEnTurno> { new() { ServicioId = "Lavado Completo" } }
+                }
+            }
+        };
+        var flow = Flow(new WhatsAppSession { Id = "session", CurrentState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO, ClienteId = "owner-a" }, handler,
+            (_, _) => Task.FromResult(new List<Turno> { turno }));
+        await flow.ProcessMessage("5491111111111", "mis_turnos");
+        var body = JsonDocument.Parse(Assert.Single(handler.Messages)).RootElement.GetProperty("text").GetProperty("body").GetString();
+        Assert.Contains("01/01/2099 23:30", body);
+        Assert.Contains("Auto - ABC123", body);
+        Assert.Contains("Lavado Completo", body);
+        Assert.Contains("15.000", body);
+    }
+
+    [Fact]
     public async Task MissingOwner_FailsClosedWithoutQuery()
     {
         var handler = new Handler();
