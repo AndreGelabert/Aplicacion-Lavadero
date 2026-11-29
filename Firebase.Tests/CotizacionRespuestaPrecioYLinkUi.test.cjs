@@ -50,3 +50,14 @@ test('Solicitud manual en Cotizaciones muestra stock máximo junto a cantidad y 
   assert.match(js, /data-stock-max-warning/);
   assert.match(js, /se supera el stock máximo/);
 });
+
+test('Orden pendiente de aprobación oculta edición tras botón Editar azul y permite Cancelar', () => {
+  const view = fs.readFileSync('Views/Insumos/Ordenes.cshtml', 'utf8');
+  assert.match(view, /data-order-edit-open[^>]*bg-blue-600/);
+  assert.match(view, /data-order-edit-panel[^>]*class="hidden/);
+  assert.match(view, /data-order-edit-cancel/);
+
+  const js = fs.readFileSync('wwwroot/js/insumos-secondary.js', 'utf8');
+  assert.match(js, /data-order-edit-open/);
+  assert.match(js, /data-order-edit-cancel/);
+});

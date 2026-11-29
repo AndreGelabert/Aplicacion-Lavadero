@@ -92,6 +92,26 @@
         if (open) openModal(document.getElementById(open.dataset.openModal), open);
         const close = event.target.closest('[data-close-modal]');
         if (close) closeModal(close.closest('[role="dialog"]'));
+        const orderEditOpen = event.target.closest('[data-order-edit-open]');
+        if (orderEditOpen) {
+            const modal = orderEditOpen.closest('[data-order-modal]');
+            const panel = modal?.querySelector('[data-order-edit-panel]');
+            if (panel) {
+                panel.classList.remove('hidden');
+                orderEditOpen.classList.add('hidden');
+                panel.querySelector('input:not([type="hidden"])')?.focus();
+            }
+        }
+        const orderEditCancel = event.target.closest('[data-order-edit-cancel]');
+        if (orderEditCancel) {
+            const modal = orderEditCancel.closest('[data-order-modal]');
+            const panel = modal?.querySelector('[data-order-edit-panel]');
+            const openBtn = modal?.querySelector('[data-order-edit-open]');
+            panel?.querySelectorAll('form').forEach(f => f.reset());
+            panel?.classList.add('hidden');
+            openBtn?.classList.remove('hidden');
+            openBtn?.focus();
+        }
         const edit = event.target.closest('[data-provider-edit]');
         if (edit) {
             const form = document.getElementById('provider-form');
