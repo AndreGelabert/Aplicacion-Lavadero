@@ -12,14 +12,10 @@ test('S2 modal usa ancho mayor disponible en CSS compilado', () => {
   assert.match(css, /\.w-full\{width:100%\}/);
 });
 
-test('S2 recepción bloqueada agrupa todos los controles y explica el motivo', () => {
+test('S2 recepción oculta hasta que la orden esté Despachada e integrada en tabla', () => {
   const form = orders.match(/<form\b[^>]*asp-action="RecibirOrden"[^>]*>[\s\S]*?<\/form>/)[0];
-  assert.match(form, /<fieldset[^>]*disabled="@\(o\.Estado != "Despachada"\)"[^>]*aria-describedby="@\(o\.Estado != "Despachada" \? \$"recepcion-bloqueada-\{o\.Id\}" : null\)"/);
-  assert.match(form, /id="recepcion-bloqueada-@o\.Id"[^>]*bg-yellow-100/);
-  assert.match(form, /Para registrar la recepción, primero registre el despacho del proveedor\./);
-  assert.match(form, /bg-gray-100 text-gray-500/);
-  assert.match(form, /<fieldset[\s\S]*name="cantidades"[\s\S]*name="cancelarConcurrentes"[\s\S]*Registrar recepción[\s\S]*<\/fieldset>/);
-  assert.match(css, /\.bg-yellow-100\{/); assert.match(css, /\.bg-gray-100\{/);
+  assert.match(orders, /var puedeRecepcionar = User\.TienePermiso\("Insumos\.Recepcionar"\) && o\.Estado == "Despachada";/);
+  assert.match(form, /name="cantidades"[\s\S]*name="cancelarConcurrentes"[\s\S]*Registrar recepción/);
 });
 
 test('S3 notas ocupa una columna de grilla adaptable', () => {
@@ -29,8 +25,9 @@ test('S3 notas ocupa una columna de grilla adaptable', () => {
 
 test('PRESERVE acciones, progreso y decimal parcial permanecen', () => {
   assert.match(orders, /aria-label="Progreso de la orden"/);
-  assert.match(orders, /o\.Estado == "Enviada" \|\| o\.Estado == "Confirmada" \|\| o\.Estado == "Despachada"/);
-  assert.equal((orders.match(/\(item\.Cantidad - item\.CantidadRecibida\)\.ToString\(System\.Globalization\.CultureInfo\.InvariantCulture\)/g) || []).length, 2);
+  assert.match(orders, /o\.Estado == "Enviada"/);
+  assert.match(orders, /o\.Estado == "Confirmada"/);
+  assert.match(orders, /\(item\.Cantidad - item\.CantidadRecibida\)\.ToString\(System\.Globalization\.CultureInfo\.InvariantCulture\)/);
   assert.match(quotes, /asp-action="CrearSolicitudes"/);
   assert.match(quotes, /id="quotation-selected"/);
 });

@@ -75,7 +75,7 @@ public sealed class ComprasPrecioUnitarioFinalTests
         var shampoo = Assert.Single(respuesta.Items, x => x.InsumoId == "i2");
         Assert.Equal("Shampoo", shampoo.NombreInsumo);
         Assert.Equal(5m, shampoo.Cantidad);
-        Assert.Equal(2000m, shampoo.PrecioUnitario);
+        Assert.Equal(0m, shampoo.PrecioUnitario);
         Assert.False(shampoo.Disponible);
     }
 
@@ -96,5 +96,57 @@ public sealed class ComprasPrecioUnitarioFinalTests
 
         var resultado = ComprasService.ValidarYNormalizarRespuesta(solicitud, respuesta);
         Assert.False(resultado.EsExitoso);
+    }
+
+    [Fact]
+    public void ValidarYNormalizarRespuesta_DisponibilidadPrecioMin1YPlazoMin1()
+    {
+        var solicitud = new SolicitudCotizacion
+        {
+            Id = "sol-1",
+            Items = new()
+            {
+                new OrdenCompraItem { InsumoId = "i1", NombreInsumo = "Cera", Cantidad = 10m },
+                new OrdenCompraItem { InsumoId = "i2", NombreInsumo = "Shampoo", Cantidad = 5m }
+            }
+        };
+
+        var precioCero = new CotizacionRespuesta
+        {
+            SolicitudId = "sol-1",
+            PlazoEntrega = "2",
+            Items = new()
+            {
+                new OrdenCompraItem { InsumoId = "i1", PrecioUnitario = 0m, Disponible = true },
+                new OrdenCompraItem { InsumoId = "i2", PrecioUnitario = 10m, Disponible = true }
+            }
+        };
+        Assert.False(ComprasService.ValidarYNormalizarRespuesta(solicitud, precioCero).EsExitoso);
+
+        var plazoCero = new CotizacionRespuesta
+        {
+            SolicitudId = "sol-1",
+            PlazoEntrega = "0",
+            Items = new()
+            {
+                new OrdenCompraItem { InsumoId = "i1", PrecioUnitario = 10m, Disponible = true },
+                new OrdenCompraItem { InsumoId = "i2", PrecioUnitario = 0m, Disponible = false }
+            }
+        };
+        Assert.False(ComprasService.ValidarYNormalizarRespuesta(solicitud, plazoCero).EsExitoso);
+
+        var sinNingunaDisponibilidad = new CotizacionRespuesta
+        {
+            SolicitudId = "sol-1",
+            PlazoEntrega = "",
+            Items = new()
+            {
+                new OrdenCompraItem { InsumoId = "i1", PrecioUnitario = 99m, Disponible = false },
+                new OrdenCompraItem { InsumoId = "i2", PrecioUnitario = 50m, Disponible = false }
+            }
+        };
+        Assert.True(ComprasService.ValidarYNormalizarRespuesta(solicitud, sinNingunaDisponibilidad).EsExitoso);
+        Assert.Equal("0", sinNingunaDisponibilidad.PlazoEntrega);
+        Assert.All(sinNingunaDisponibilidad.Items, i => Assert.Equal(0m, i.PrecioUnitario));
     }
 }

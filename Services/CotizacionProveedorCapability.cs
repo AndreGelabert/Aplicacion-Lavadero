@@ -217,12 +217,29 @@ public sealed class CotizacionProveedorCapability(FirestoreDb db, TimeProvider? 
             if (!validacion.EsExitoso)
                 throw new CotizacionProveedorDatosInvalidosException(validacion.MensajeError);
 
+            var grupoSnap = !string.IsNullOrWhiteSpace(sol.GrupoId)
+                ? await transaction.GetSnapshotAsync(db.Collection("solicitudesCotizacion").WhereEqualTo("GrupoId", sol.GrupoId), cancellationToken)
+                : null;
+            var actualTieneDisponibles = respuesta.Items.Any(i => i.Disponible);
+            var cancelarGrupo = grupoSnap != null && await ComprasService.GrupoSinDisponibilidadAsync(db, transaction, grupoSnap, solicitudId, actualTieneDisponibles, cancellationToken);
+
             var proveedorEmail = provSnap != null && provSnap.Exists && provSnap.TryGetValue<string>("EmailOrdenes", out var email)
                 ? email ?? string.Empty
                 : string.Empty;
 
             transaction.Create(responseRef, respuesta);
-            transaction.Update(solRef, "Estado", "Respondida");
+            if (cancelarGrupo && grupoSnap != null)
+            {
+                foreach (var doc in grupoSnap.Documents)
+                {
+                    if (doc.Id == solicitudId || doc.ConvertTo<SolicitudCotizacion>().Estado != "Cancelada")
+                        transaction.Update(doc.Reference, "Estado", "Cancelada");
+                }
+            }
+            else
+            {
+                transaction.Update(solRef, "Estado", "Respondida");
+            }
             transaction.Update(capRef, new Dictionary<string, object>
             {
                 ["Consumed"] = true,
@@ -233,12 +250,12 @@ public sealed class CotizacionProveedorCapability(FirestoreDb db, TimeProvider? 
                 DocId = auditRef.Id,
                 UserId = "proveedor:" + sol.ProveedorId,
                 UserEmail = proveedorEmail,
-                Action = "Registro Respuesta Cotizacion (Proveedor)",
+                Action = cancelarGrupo ? "Cancelación automática de concurso sin disponibilidad" : "Registro Respuesta Cotizacion (Proveedor)",
                 TargetType = "SolicitudCotizacion",
-                TargetId = solicitudId,
-                NombreHistorico = $"Solicitud {solicitudId}",
+                TargetId = cancelarGrupo ? sol.GrupoId : solicitudId,
+                NombreHistorico = cancelarGrupo ? $"Grupo {sol.GrupoId}" : $"Solicitud {solicitudId}",
                 Antes = new Dictionary<string, string> { ["Estado"] = sol.Estado },
-                Despues = new Dictionary<string, string> { ["Estado"] = "Respondida", ["Origen"] = "LinkProveedor" },
+                Despues = new Dictionary<string, string> { ["Estado"] = cancelarGrupo ? "Cancelada" : "Respondida", ["Origen"] = "LinkProveedor" },
                 Timestamp = AhoraUtc
             });
 

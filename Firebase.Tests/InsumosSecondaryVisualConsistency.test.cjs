@@ -43,7 +43,8 @@ test('cotizaciones selecciona insumos dinámicamente y conserva contrato', () =>
   assert.match(source, /Insumos de la Solicitud/);
   assert.match(source, /Insumos Seleccionados/);
   assert.match(source, /quotation-picker/);
-  assert.doesNotMatch(source, /items\[@i\]\.Cantidad/);
+  const crearForm = source.match(/<form\b[^>]*asp-action="CrearSolicitudes"[\s\S]*?<\/form>/)[0];
+  assert.doesNotMatch(crearForm, /items\[@i\]\.Cantidad/);
   assert.match(source, /asp-action="CrearSolicitudes"/);
   const js = read('wwwroot/js/insumos-secondary.js');
   assert.match(js, /items\[\$\{index\}\]\.InsumoId/);

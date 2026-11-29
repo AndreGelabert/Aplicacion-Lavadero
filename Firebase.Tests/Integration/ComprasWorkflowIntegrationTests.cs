@@ -1192,4 +1192,70 @@ public sealed class ComprasWorkflowIntegrationTests
         Assert.Equal(15m, Assert.Single(orden.Items).PrecioUnitario);
         Assert.Equal(1000m, Assert.Single(orden.Items).Cantidad);
     }
+
+    [LocalFirestoreFact]
+    public async Task QuoteSinDisponibilidadEnTodosLosProveedoresCancelaGrupo_YAdjudicarExcluyeNoDisponibles()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-nodisp-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        await db.Collection("proveedores").Document("p1").SetAsync(new Proveedor { Id = "p1", RazonSocial = "P1", Estado = "Activo", EmailOrdenes = "p1@example.invalid" });
+        await db.Collection("proveedores").Document("p2").SetAsync(new Proveedor { Id = "p2", RazonSocial = "P2", Estado = "Activo", EmailOrdenes = "p2@example.invalid" });
+        await db.Collection("insumos").Document("i1").SetAsync(new Insumo { Id = "i1", Nombre = "Cera", Estado = "Activo" });
+        await db.Collection("insumos").Document("i2").SetAsync(new Insumo { Id = "i2", Nombre = "Shampoo", Estado = "Activo" });
+
+        var compras = new ComprasService(db);
+        var creacion = await compras.CrearSolicitudesConDetalle(
+            new() { "p1", "p2" },
+            new()
+            {
+                new OrdenCompraItem { InsumoId = "i1", Cantidad = 2m },
+                new OrdenCompraItem { InsumoId = "i2", Cantidad = 3m }
+            },
+            null);
+        Assert.True(creacion.Resultado.EsExitoso);
+        var sols = creacion.Solicitudes!;
+
+        // Caso 1: todos responden sin disponibilidad -> cancelación automática
+        foreach (var s in sols)
+        {
+            var r = await compras.RegistrarRespuesta(new CotizacionRespuesta
+            {
+                SolicitudId = s.Id,
+                PlazoEntrega = "",
+                Items = new()
+                {
+                    new OrdenCompraItem { InsumoId = "i1", Disponible = false },
+                    new OrdenCompraItem { InsumoId = "i2", Disponible = false }
+                }
+            });
+            Assert.True(r.EsExitoso);
+        }
+        var solsDb = (await compras.ObtenerSolicitudes()).Where(x => x.GrupoId == creacion.GrupoId).ToList();
+        Assert.All(solsDb, s => Assert.Equal("Cancelada", s.Estado));
+
+        // Caso 2: un ítem disponible y otro no -> no se incluye el no disponible en OrdenCompra
+        var creacion2 = await compras.CrearSolicitudesConDetalle(
+            new() { "p1" },
+            new()
+            {
+                new OrdenCompraItem { InsumoId = "i1", Cantidad = 2m },
+                new OrdenCompraItem { InsumoId = "i2", Cantidad = 3m }
+            },
+            null);
+        var sol2 = Assert.Single(creacion2.Solicitudes!);
+        Assert.True((await compras.RegistrarRespuesta(new CotizacionRespuesta
+        {
+            SolicitudId = sol2.Id,
+            PlazoEntrega = "2",
+            Items = new()
+            {
+                new OrdenCompraItem { InsumoId = "i1", PrecioUnitario = 100m, Disponible = true },
+                new OrdenCompraItem { InsumoId = "i2", Disponible = false }
+            }
+        })).EsExitoso);
+
+        Assert.True((await compras.Adjudicar(sol2.Id, null, TransporteAceptado())).EsExitoso);
+        var orden = Assert.Single(await compras.ObtenerOrdenes());
+        var itemOrden = Assert.Single(orden.Items);
+        Assert.Equal("i1", itemOrden.InsumoId);
+    }
 }

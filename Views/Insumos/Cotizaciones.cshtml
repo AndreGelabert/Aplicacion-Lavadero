@@ -110,19 +110,70 @@
             <td>
                 @if (tienePendienteAprobacion)
                 {
-                    <form method="post" asp-action="AprobarGrupo">
-                        @Html.AntiForgeryToken()
-                        <input type="hidden" name="grupoId" value="@grupo.Key" />
-                        <button aria-label="Aprobar" title="Aprobar concurso completo" class="p-1.5 text-white bg-blue-600 rounded-lg">
-                            <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12l4 4L19 6" /></svg>
+                    <div class="flex items-center gap-1">
+                        <button type="button" data-open-modal="edit-group-@grupo.Key" aria-label="Editar solicitud" title="Editar solicitud del concurso" class="p-1.5 text-white bg-amber-600 hover:bg-amber-700 rounded-lg">
+                            <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" /></svg>
                         </button>
-                    </form>
+                        <form method="post" asp-action="AprobarGrupo">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="grupoId" value="@grupo.Key" />
+                            <button aria-label="Aprobar" title="Aprobar concurso completo y enviar correos" class="p-1.5 text-white bg-blue-600 hover:bg-blue-700 rounded-lg">
+                                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12l4 4L19 6" /></svg>
+                            </button>
+                        </form>
+                    </div>
                 }
             </td>
         </tr>
     }
     </tbody></table>
     </div>
+    @foreach (var grupo in grupos.Where(g => g.All(s => s.Estado == "PendienteAprobacion")))
+    {
+        var primera = grupo.First();
+        DateTime? fechaLocal = primera.FechaEntregaPreferidaUtc.HasValue
+            ? TimeZoneInfo.ConvertTimeFromUtc(primera.FechaEntregaPreferidaUtc.Value, Firebase.Services.ComprasService.ZonaEntrega)
+            : null;
+        <div id="edit-group-@grupo.Key" role="dialog" aria-modal="true" aria-hidden="true" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+            <div class="relative p-4 w-full max-w-2xl max-h-full overflow-y-auto bg-white dark:bg-gray-800 rounded-lg shadow sm:p-5">
+                <div class="flex justify-between items-center pb-4 mb-4 border-b dark:border-gray-600">
+                    <h2 class="text-lg font-semibold dark:text-white">Editar solicitud del concurso</h2>
+                    <button type="button" data-close-modal aria-label="Cerrar" class="text-gray-400">✕</button>
+                </div>
+                <form method="post" asp-action="EditarGrupo" class="space-y-4">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="grupoId" value="@grupo.Key" />
+                    @for (var i = 0; i < primera.Items.Count; i++)
+                    {
+                        var itemSol = primera.Items[i];
+                        var unidad = unidadesPorInsumo.TryGetValue(itemSol.InsumoId, out var u) && !string.IsNullOrWhiteSpace(u) ? u : "unidad";
+                        <div>
+                            <input type="hidden" name="items[@i].InsumoId" value="@itemSol.InsumoId" />
+                            <label class="block text-sm font-medium dark:text-white">@itemSol.NombreInsumo (@unidad) <span class="text-red-600">*</span>
+                                <input class="mt-1 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" type="number" step="any" min="0.0001" required name="items[@i].Cantidad" value="@itemSol.Cantidad.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
+                            </label>
+                        </div>
+                    }
+                    <div class="grid gap-4 sm:grid-cols-2">
+                        <label class="block text-sm font-medium dark:text-white">Fecha preferida de entrega
+                            <input type="date" name="fechaEntregaPreferida" min="@ahoraArgentina.ToString("yyyy-MM-dd")" value="@(fechaLocal?.ToString("yyyy-MM-dd") ?? "")" class="mt-1 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" />
+                        </label>
+                        <label class="block text-sm font-medium dark:text-white">Hora preferida de entrega
+                            <input type="time" name="horaEntregaPreferida" value="@(fechaLocal?.ToString("HH:mm") ?? "")" class="mt-1 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" />
+                        </label>
+                        <p class="sm:col-span-2 text-xs text-gray-500 dark:text-gray-400">Si dejás fecha y hora vacías, se enviará como «Lo antes posible».</p>
+                    </div>
+                    <label class="block text-sm font-medium dark:text-white">Notas
+                        <input name="notas" value="@primera.Notas" placeholder="Observaciones para el proveedor..." class="mt-1 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" />
+                    </label>
+                    <div class="flex justify-end gap-2">
+                        <button type="submit" class="app-button app-button--success">Guardar cambios</button>
+                        <button type="button" data-close-modal class="app-button app-button--danger">Cancelar</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    }
     @foreach (var solicitud in Model.Where(s => s.Estado == "Pendiente")) {
     <div id="response-@solicitud.Id" role="dialog" aria-modal="true" aria-hidden="true" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/50"><div class="relative p-4 w-full max-w-2xl max-h-full overflow-y-auto bg-white dark:bg-gray-800 rounded-lg shadow sm:p-5"><div class="flex justify-between items-center pb-4 mb-4 border-b dark:border-gray-600"><h2 class="text-lg font-semibold dark:text-white">Registrar respuesta</h2><button type="button" data-close-modal aria-label="Cerrar" class="text-gray-400">✕</button></div><form method="post" asp-action="RegistrarRespuesta" data-quote-response-form class="space-y-4">@Html.AntiForgeryToken()<input type="hidden" name="SolicitudId" value="@solicitud.Id" />
     @for (var i = 0; i < solicitud.Items.Count; i++) {
@@ -131,14 +182,14 @@
         <div class="grid gap-4 sm:grid-cols-2" data-quote-item data-quantity="@itemSol.Cantidad.ToString(System.Globalization.CultureInfo.InvariantCulture)" data-unit="@unidad">
             <div class="sm:col-span-2 font-medium dark:text-white">@itemSol.NombreInsumo <span class="text-xs font-normal text-gray-500 dark:text-gray-400">(Cantidad solicitada: @itemSol.Cantidad.ToString("N2") @unidad)</span></div>
             <input type="hidden" name="Items[@i].InsumoId" value="@itemSol.InsumoId" />
-            <label class="block text-sm font-medium dark:text-white">Precio <span class="text-red-600">*</span><input class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" type="number" step="any" min="0" placeholder="0.00" required name="Items[@i].PrecioUnitario" data-quote-price /></label>
+            <label class="block text-sm font-medium dark:text-white">Precio <span class="text-red-600">*</span><input class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" type="number" step="any" min="1" placeholder="0.00" required name="Items[@i].PrecioUnitario" data-quote-price /></label>
             <label class="block text-sm font-medium dark:text-white">Tipo de precio <select class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" name="Items[@i].TipoPrecio" data-quote-price-mode><option value="Unitario" selected>Precio unitario</option><option value="Final">Precio final (total del ítem)</option></select></label>
-            <label class="block text-sm font-medium dark:text-white sm:col-span-2">Disponibilidad <select class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" name="Items[@i].Disponible"><option value="true">Disponible</option><option value="false">Sin disponibilidad</option></select></label>
+            <label class="block text-sm font-medium dark:text-white sm:col-span-2">Disponibilidad <select class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" name="Items[@i].Disponible" data-quote-availability><option value="true">Disponible</option><option value="false">Sin disponibilidad</option></select></label>
             <p data-quote-preview class="sm:col-span-2 text-xs text-gray-500 dark:text-gray-400"></p>
         </div>
     }
     <p data-quote-total class="text-sm font-semibold text-right text-gray-900 dark:text-white"></p>
-    <label class="block text-sm font-medium dark:text-white">Plazo de entrega informado por el proveedor (días) <span class="text-red-600">*</span><input class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" type="number" min="0" placeholder="Ej: 3 (días hábiles)" required name="PlazoEntrega" /></label><label class="block text-sm font-medium dark:text-white">Notas <input class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" placeholder="Condiciones de validez de oferta..." name="Notas" /></label><div class="flex justify-end gap-2"><button class="app-button app-button--success"><svg viewBox="0 0 24 24" fill="currentColor" class="w-10 h-8" aria-hidden="true"><path d="M2.25 12a9.75 9.75 0 1 1 19.5 0 9.75 9.75 0 0 1-19.5 0Zm13.36-1.814a.75.75 0 0 0-1.22-.872l-3.236 4.53-1.624-1.624a.75.75 0 0 0-1.06 1.06l2.25 2.25a.75.75 0 0 0 1.14-.094z" /></svg>Registrar respuesta</button><button type="button" data-close-modal class="app-button app-button--danger"><svg viewBox="0 0 24 24" fill="currentColor" class="w-10 h-8" aria-hidden="true"><path d="M12 2.25a9.75 9.75 0 1 0 0 19.5 9.75 9.75 0 0 0 0-19.5ZM9.22 9.22a.75.75 0 0 1 1.06 0L12 10.94l1.72-1.72a.75.75 0 1 1 1.06 1.06L13.06 12l1.72 1.72a.75.75 0 1 1-1.06 1.06L12 13.06l-1.72 1.72a.75.75 0 0 1-1.06-1.06L10.94 12 9.22 10.28a.75.75 0 0 1 0-1.06Z" /></svg>Cancelar</button></div></form></div></div>
+    <label class="block text-sm font-medium dark:text-white">Plazo de entrega informado por el proveedor (días) <span class="text-red-600">*</span><input class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" type="number" min="1" placeholder="Ej: 3 (días hábiles)" required name="PlazoEntrega" data-quote-plazo /></label><label class="block text-sm font-medium dark:text-white">Notas <input class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg block w-full p-2.5 dark:bg-gray-700 dark:text-white" placeholder="Condiciones de validez de oferta..." name="Notas" /></label><div class="flex justify-end gap-2"><button class="app-button app-button--success"><svg viewBox="0 0 24 24" fill="currentColor" class="w-10 h-8" aria-hidden="true"><path d="M2.25 12a9.75 9.75 0 1 1 19.5 0 9.75 9.75 0 0 1-19.5 0Zm13.36-1.814a.75.75 0 0 0-1.22-.872l-3.236 4.53-1.624-1.624a.75.75 0 0 0-1.06 1.06l2.25 2.25a.75.75 0 0 0 1.14-.094z" /></svg>Registrar respuesta</button><button type="button" data-close-modal class="app-button app-button--danger"><svg viewBox="0 0 24 24" fill="currentColor" class="w-10 h-8" aria-hidden="true"><path d="M12 2.25a9.75 9.75 0 1 0 0 19.5 9.75 9.75 0 0 0 0-19.5ZM9.22 9.22a.75.75 0 0 1 1.06 0L12 10.94l1.72-1.72a.75.75 0 1 1 1.06 1.06L13.06 12l1.72 1.72a.75.75 0 1 1-1.06 1.06L12 13.06l-1.72 1.72a.75.75 0 0 1-1.06-1.06L10.94 12 9.22 10.28a.75.75 0 0 1 0-1.06Z" /></svg>Cancelar</button></div></form></div></div>
     }
     @if (!string.IsNullOrWhiteSpace((string?)ViewBag.GrupoId))
     {
@@ -159,12 +210,8 @@
         @foreach (var item in comparaciones)
         {
             var proveedor = proveedores.FirstOrDefault(p => p.Id == item.Solicitud.ProveedorId);
-            <tr class="border-b dark:border-gray-700"><td class="px-4 py-3">@(proveedor?.RazonSocial ?? "Proveedor no disponible")</td><td><span class="@(item.Solicitud.Estado.StartsWith("Pendiente") ? "bg-yellow-100 text-yellow-800" : item.Solicitud.Estado == "Cancelada" ? "bg-red-100 text-red-800" : item.Solicitud.Estado == "Respondida" ? "bg-green-100 text-green-800" : "bg-blue-100 text-blue-800") text-xs font-medium px-2.5 py-0.5 rounded">@item.Solicitud.Estado</span></td><td>@if (item.Respuesta != null) { foreach (var detalle in item.Respuesta.Items) { <div>@detalle.NombreInsumo — Cantidad: @detalle.Cantidad — Precio unitario: @detalle.PrecioUnitario.ToString("N2") — @(detalle.Disponible ? "Disponible" : "Sin disponibilidad")</div> } } else { <span class="text-gray-400 italic">Esperando cotización</span> }</td><td data-sort-value="@item.Total.ToString(System.Globalization.CultureInfo.InvariantCulture)">@(item.Total == 0 ? "-" : item.Total.ToString("N2"))</td><td data-sort-value="@(item.Respuesta?.PlazoEntrega.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "")">@(item.Respuesta != null ? item.Respuesta.PlazoEntrega + " días" : "-")</td><td>
+            <tr class="border-b dark:border-gray-700"><td class="px-4 py-3">@(proveedor?.RazonSocial ?? "Proveedor no disponible")</td><td><span class="@(item.Solicitud.Estado.StartsWith("Pendiente") ? "bg-yellow-100 text-yellow-800" : item.Solicitud.Estado == "Cancelada" ? "bg-red-100 text-red-800" : item.Solicitud.Estado == "Respondida" ? "bg-green-100 text-green-800" : "bg-blue-100 text-blue-800") text-xs font-medium px-2.5 py-0.5 rounded">@item.Solicitud.Estado</span></td><td>@if (item.Respuesta != null) { foreach (var detalle in item.Respuesta.Items) { <div>@detalle.NombreInsumo — Cantidad: @detalle.Cantidad — @(detalle.Disponible ? $"Precio unitario: {detalle.PrecioUnitario.ToString("N2")} — Disponible" : "Sin disponibilidad")</div> } } else { foreach (var pedido in item.Solicitud.Items) { var uPed = unidadesPorInsumo.TryGetValue(pedido.InsumoId, out var uVal) && !string.IsNullOrWhiteSpace(uVal) ? uVal : "unidad"; <div>@pedido.NombreInsumo — Cantidad: @pedido.Cantidad.ToString("N2") @uPed</div> } <span class="text-gray-400 italic">Esperando cotización</span> }</td><td data-sort-value="@item.Total.ToString(System.Globalization.CultureInfo.InvariantCulture)">@(item.Total == 0 ? "-" : item.Total.ToString("N2"))</td><td data-sort-value="@(item.Respuesta?.PlazoEntrega.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "")">@(item.Respuesta != null ? item.Respuesta.PlazoEntrega + " días" : "-")</td><td>
                 <div class="flex items-center gap-1">
-                @if (item.Solicitud.Estado == "PendienteAprobacion")
-                {
-                    <form method="post" asp-action="AprobarSolicitud">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@item.Solicitud.Id" /><button aria-label="Aprobar" title="Aprobar" class="p-1.5 text-white bg-blue-600 rounded-lg"><svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12l4 4L19 6" /></svg></button></form>
-                }
                 @if (item.Solicitud.Estado == "Pendiente")
                 {
                     <button type="button" data-open-modal="response-@item.Solicitud.Id" aria-label="Registrar respuesta" title="Registrar respuesta" class="p-1.5 text-white bg-blue-600 hover:bg-blue-700 rounded-lg"><svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 8.25V18a2.25 2.25 0 002.25 2.25h13.5A2.25 2.25 0 0021 18V8.25m-18 0l9 5.25 9-5.25m-18 0L12 3l9 5.25" /><path stroke-linecap="round" stroke-linejoin="round" d="M12 8.25v6m0 0l-2-2m2 2l2-2" /></svg></button>
@@ -177,7 +224,7 @@
                         <form method="post" asp-action="EnviarSolicitudEmail" class="ml-2">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@item.Solicitud.Id" /><button aria-label="Enviar email" title="Enviar email" class="p-1.5 text-white bg-blue-600 hover:bg-blue-700 rounded-lg"><svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 6l9 7 9-7M4 5h16v14H4z" /></svg></button></form>
                     }
                 }
-                @if (item.Respuesta != null && (item.Solicitud.Estado == "Pendiente" || item.Solicitud.Estado == "Respondida")) { <form method="post" asp-action="Adjudicar">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@item.Solicitud.Id" /><input type="hidden" name="respuestaId" value="@item.Respuesta.Id" /><button aria-label="Adjudicar esta solicitud" title="Adjudicar" class="p-1.5 text-white bg-blue-600 rounded-lg"><svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12l4 4L19 6" /></svg></button></form> }
+                @if (item.Respuesta != null && item.Respuesta.Items.Any(x => x.Disponible) && (item.Solicitud.Estado == "Pendiente" || item.Solicitud.Estado == "Respondida")) { <form method="post" asp-action="Adjudicar">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@item.Solicitud.Id" /><input type="hidden" name="respuestaId" value="@item.Respuesta.Id" /><button aria-label="Adjudicar esta solicitud" title="Adjudicar" class="p-1.5 text-white bg-blue-600 rounded-lg"><svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12l4 4L19 6" /></svg></button></form> }
                 </div>
             </td></tr>
         }

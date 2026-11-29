@@ -479,10 +479,38 @@
         const value = Number(normalized);
         return Number.isFinite(value) && value >= 0 ? value : NaN;
     }
+    function syncQuoteAvailability(quoteForm) {
+        let availableCount = 0;
+        quoteForm.querySelectorAll('[data-quote-item]').forEach(row => {
+            const avail = row.querySelector('[data-quote-availability]');
+            const priceEl = row.querySelector('[data-quote-price]');
+            const modeEl = row.querySelector('[data-quote-price-mode]');
+            const preview = row.querySelector('[data-quote-preview]');
+            const isAvailable = !avail || avail.value !== 'false';
+            if (isAvailable) availableCount++;
+            if (priceEl) {
+                priceEl.disabled = !isAvailable;
+                priceEl.required = isAvailable;
+                if (!isAvailable) priceEl.value = '';
+            }
+            if (modeEl) modeEl.disabled = !isAvailable;
+            if (!isAvailable && preview) preview.textContent = 'Sin disponibilidad — no se solicitará este insumo.';
+        });
+        const plazoEl = quoteForm.querySelector('[data-quote-plazo]');
+        if (plazoEl) {
+            const hasAvail = availableCount > 0;
+            plazoEl.disabled = !hasAvail;
+            plazoEl.required = hasAvail;
+            if (!hasAvail) plazoEl.value = '';
+        }
+    }
     function updateQuoteResponsePreview(quoteForm) {
+        syncQuoteAvailability(quoteForm);
         let total = 0;
         let hasAny = false;
         quoteForm.querySelectorAll('[data-quote-item]').forEach(row => {
+            const avail = row.querySelector('[data-quote-availability]');
+            if (avail && avail.value === 'false') return;
             const price = parseDecimal(row.querySelector('[data-quote-price]')?.value);
             const mode = row.querySelector('[data-quote-price-mode]')?.value || 'Unitario';
             const qty = Number(row.dataset.quantity);
@@ -510,6 +538,7 @@
         const quoteForm = event.target?.closest?.('[data-quote-response-form]');
         if (quoteForm) updateQuoteResponsePreview(quoteForm);
     }
+    document.querySelectorAll('[data-quote-response-form]').forEach(updateQuoteResponsePreview);
     document.addEventListener('input', handleQuotePreview);
     document.addEventListener('change', handleQuotePreview);
 })();

@@ -45,15 +45,25 @@
     function updatePreview() {
         let total = 0;
         let hasAny = false;
+        let availableCount = 0;
         itemRows.forEach(row => {
+            const isAvailable = row.availSelect.value !== 'false';
+            if (isAvailable) availableCount++;
+            row.priceInput.disabled = !isAvailable;
+            row.priceInput.required = isAvailable;
+            row.modeSelect.disabled = !isAvailable;
+            if (!isAvailable) {
+                row.priceInput.value = '';
+                row.preview.textContent = 'Sin disponibilidad';
+                return;
+            }
             const price = parseDecimal(row.priceInput.value);
-            const mode = row.modeSelect.value;
             if (!Number.isFinite(price) || row.cantidad <= 0) {
                 row.preview.textContent = '';
                 return;
             }
             hasAny = true;
-            if (mode === 'Final') {
+            if (row.modeSelect.value === 'Final') {
                 const unitPrice = price / row.cantidad;
                 total += price;
                 row.preview.textContent = `Precio unitario equivalente: $ ${nfUnit.format(unitPrice)} / ${row.unidad} — Subtotal: $ ${nf2.format(price)}`;
@@ -63,6 +73,10 @@
                 row.preview.textContent = `Subtotal estimado (${nf2.format(row.cantidad)} ${row.unidad}): $ ${nf2.format(subtotal)}`;
             }
         });
+        const hasAvail = availableCount > 0;
+        plazoInput.disabled = !hasAvail;
+        plazoInput.required = hasAvail;
+        if (!hasAvail) plazoInput.value = '';
         totalEl.textContent = hasAny ? `Total estimado: $ ${nf2.format(total)}` : '';
     }
 
@@ -102,7 +116,7 @@
             const priceInput = document.createElement('input');
             priceInput.type = 'number';
             priceInput.step = 'any';
-            priceInput.min = '0';
+            priceInput.min = '1';
             priceInput.placeholder = '0.00';
             priceInput.required = true;
             priceLabel.appendChild(priceInput);
@@ -139,6 +153,7 @@
 
             priceInput.addEventListener('input', updatePreview);
             modeSelect.addEventListener('change', updatePreview);
+            availSelect.addEventListener('change', updatePreview);
 
             card.append(title, grid, preview);
             itemsContainer.appendChild(card);
@@ -187,24 +202,35 @@
 
     submitBtn.addEventListener('click', async () => {
         if (pending || finished) return;
+        const anyAvailable = itemRows.some(row => row.availSelect.value !== 'false');
         const plazoStr = String(plazoInput.value ?? '').trim();
         const plazoNum = Number(plazoStr);
-        if (!plazoStr || !Number.isInteger(plazoNum) || plazoNum < 0) {
-            showStatus('Ingrese un plazo de entrega válido (en días enteros mayores o iguales a 0).', true);
+        if (anyAvailable && (!plazoStr || !Number.isInteger(plazoNum) || plazoNum < 1)) {
+            showStatus('Ingrese un plazo de entrega válido (mínimo 1 día).', true);
             return;
         }
         const items = [];
         for (const row of itemRows) {
+            const isAvailable = row.availSelect.value !== 'false';
+            if (!isAvailable) {
+                items.push({
+                    InsumoId: row.insumoId,
+                    Precio: 0,
+                    TipoPrecio: 'Unitario',
+                    Disponible: false
+                });
+                continue;
+            }
             const price = parseDecimal(row.priceInput.value);
-            if (!Number.isFinite(price)) {
-                showStatus('Ingrese un precio válido mayor o igual a 0 para todos los ítems.', true);
+            if (!Number.isFinite(price) || price < 1) {
+                showStatus('Ingrese un precio válido mayor o igual a 1 para todos los ítems disponibles.', true);
                 return;
             }
             items.push({
                 InsumoId: row.insumoId,
                 Precio: price,
                 TipoPrecio: row.modeSelect.value,
-                Disponible: row.availSelect.value === 'true'
+                Disponible: true
             });
         }
 

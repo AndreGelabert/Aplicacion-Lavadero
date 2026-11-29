@@ -296,13 +296,19 @@ public sealed class InsumosController(
 
     [HttpPost, ValidateAntiForgeryToken]
     [Permiso("Insumos.Modificar")]
-    public async Task<IActionResult> AprobarSolicitud(string id)
+    public async Task<IActionResult> EditarGrupo(string grupoId, List<OrdenCompraItem> items, string? notas, string? fechaEntregaPreferida = null, string? horaEntregaPreferida = null)
     {
+        var preferencia = compras.ValidarPreferencia(fechaEntregaPreferida, horaEntregaPreferida, out var preferenciaUtc);
+        if (!preferencia.EsExitoso)
+        {
+            TempData["Error"] = preferencia.MensajeError;
+            return RedirectToAction(nameof(Cotizaciones), new { grupoId });
+        }
         var actorId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
         var actorEmail = User.FindFirstValue(ClaimTypes.Email) ?? string.Empty;
-        var resultado = await compras.AprobarSolicitud(id, actorId, actorEmail);
+        var resultado = await compras.EditarGrupoSolicitudes(grupoId, items, preferenciaUtc, notas, actorId, actorEmail);
         TempData[resultado.EsExitoso ? "Success" : "Error"] = resultado.EsExitoso ? resultado.MensajeExito : resultado.MensajeError;
-        return RedirectToAction(nameof(Cotizaciones));
+        return RedirectToAction(nameof(Cotizaciones), new { grupoId });
     }
 
     [HttpPost, ValidateAntiForgeryToken]
@@ -311,9 +317,54 @@ public sealed class InsumosController(
     {
         var actorId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
         var actorEmail = User.FindFirstValue(ClaimTypes.Email) ?? string.Empty;
-        var resultado = await compras.AprobarGrupoSolicitudes(grupoId, actorId, actorEmail);
-        TempData[resultado.EsExitoso ? "Success" : "Error"] = resultado.EsExitoso ? resultado.MensajeExito : resultado.MensajeError;
+        var resultado = await compras.AprobarGrupoSolicitudesConAuditoria(grupoId, actorId, actorEmail);
+        if (!resultado.Resultado.EsExitoso)
+        {
+            TempData["Error"] = resultado.Resultado.MensajeError;
+            return RedirectToAction(nameof(Cotizaciones), new { grupoId });
+        }
+
+        var ids = resultado.SolicitudesAprobadas ?? new List<string>();
+        var fallidos = new List<string>();
+        if (ids.Count > 0)
+        {
+            var directiva = await compras.ObtenerDirectiva();
+            var todas = await compras.ObtenerSolicitudes();
+            var aprobadas = todas.Where(s => ids.Contains(s.Id, StringComparer.Ordinal)).ToList();
+            var contexto = aprobadas.Count > 0 ? await compras.ObtenerContextoEmail(aprobadas[0].Items) : (null, new Dictionary<string, string>());
+            foreach (var sol in aprobadas)
+            {
+                var prov = await proveedores.Obtener(sol.ProveedorId);
+                var envio = await EnviarEmailSolicitudAsync(directiva, sol, prov, contexto);
+                if (!envio.Enviado) fallidos.Add(prov?.RazonSocial ?? sol.ProveedorId);
+            }
+        }
+
+        TempData[fallidos.Count > 0 ? "Error" : "Success"] = fallidos.Count > 0
+            ? "Concurso aprobado, pero no se pudo enviar el correo a: " + string.Join(", ", fallidos)
+            : resultado.Resultado.MensajeExito;
         return RedirectToAction(nameof(Cotizaciones), new { grupoId });
+    }
+
+    private async Task<ResultadoEnvioEmail> EnviarEmailSolicitudAsync(
+        DirectivaReabastecimiento directiva,
+        SolicitudCotizacion solicitud,
+        Proveedor? proveedor,
+        (Configuracion? Configuracion, Dictionary<string, string> Unidades) contexto)
+    {
+        if (proveedor == null || string.IsNullOrWhiteSpace(proveedor.EmailOrdenes))
+            return new ResultadoEnvioEmail(false, "Proveedor sin email.");
+        var link = linkProveedor != null && solicitud.Estado == "Pendiente"
+            ? await linkProveedor.CrearLinkAsync(solicitud.Id)
+            : null;
+        var mensaje = InsumosEmailFormatter.FormatearSolicitud(directiva, solicitud, proveedor, contexto.Configuracion, contexto.Unidades, link);
+        var envio = await emailSender.EnviarAsync(mensaje);
+        if (envio?.Enviado == true)
+        {
+            await compras.MarcarEmailSolicitudEnviado(solicitud.Id);
+            return envio;
+        }
+        return envio ?? new ResultadoEnvioEmail(false, "No se pudo enviar el correo.");
     }
 
     [HttpPost, ValidateAntiForgeryToken]
@@ -339,14 +390,7 @@ public sealed class InsumosController(
 
         var directiva = await compras.ObtenerDirectiva();
         var contexto = await compras.ObtenerContextoEmail(solicitud.Items);
-        var link = linkProveedor != null && solicitud.Estado == "Pendiente"
-            ? await linkProveedor.CrearLinkAsync(solicitud.Id)
-            : null;
-        var resultado = await emailSender.EnviarAsync(InsumosEmailFormatter.FormatearSolicitud(directiva, solicitud, proveedor, contexto.Configuracion, contexto.Unidades, link));
-        if (resultado.Enviado)
-        {
-            await compras.MarcarEmailSolicitudEnviado(id);
-        }
+        var resultado = await EnviarEmailSolicitudAsync(directiva, solicitud, proveedor, contexto);
         TempData[resultado.Enviado ? "Success" : "Error"] = resultado.Mensaje;
         return RedirectToAction(nameof(Cotizaciones), new { grupoId = solicitud.GrupoId });
     }
@@ -392,11 +436,8 @@ public sealed class InsumosController(
                 fallidos.Add(solicitud.ProveedorId);
                 continue;
             }
-            var link = linkProveedor != null ? await linkProveedor.CrearLinkAsync(solicitud.Id) : null;
-            var mensaje = InsumosEmailFormatter.FormatearSolicitud(directiva, solicitud, proveedor, contexto.Configuracion, contexto.Unidades, link);
-            var envio = await emailSender.EnviarAsync(mensaje);
+            var envio = await EnviarEmailSolicitudAsync(directiva, solicitud, proveedor, contexto);
             if (!envio.Enviado) fallidos.Add(proveedor.RazonSocial);
-            else await compras.MarcarEmailSolicitudEnviado(solicitud.Id);
         }
         if (fallidos.Count > 0) TempData["Error"] = "Solicitudes creadas, pero no se pudo enviar el correo a: " + string.Join(", ", fallidos);
         else TempData["Success"] = resultado.MensajeExito;

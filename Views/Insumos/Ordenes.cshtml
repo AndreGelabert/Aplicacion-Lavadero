@@ -1,5 +1,12 @@
 @model List<Firebase.Models.OrdenCompra>
-@{ ViewData["Title"] = "Órdenes de compra"; var proveedores = (ViewBag.Proveedores as List<Firebase.Models.Proveedor>) ?? new List<Firebase.Models.Proveedor>(); }
+@{
+    ViewData["Title"] = "Órdenes de compra";
+    var proveedores = (ViewBag.Proveedores as List<Firebase.Models.Proveedor>) ?? new List<Firebase.Models.Proveedor>();
+    var unidadesPorInsumo = ((ViewBag.Insumos as List<Firebase.Models.Insumo>) ?? new List<Firebase.Models.Insumo>())
+        .Where(i => !string.IsNullOrWhiteSpace(i.Id))
+        .GroupBy(i => i.Id, StringComparer.Ordinal)
+        .ToDictionary(g => g.Key, g => g.First().UnidadMedida ?? "unidad", StringComparer.Ordinal);
+}
 <section class="bg-gray-50 dark:bg-gray-900">
 <div class="mx-auto bg-white dark:bg-gray-800 relative shadow-md sm:rounded-lg overflow-visible p-4">
     <div class="p-2 flex justify-between items-center rounded-t border-b dark:border-gray-600">
@@ -48,7 +55,90 @@
                             }
                             else if (o.Estado == "RecibidaParcial") { <p>Estado actual: Recibida parcialmente (orden cerrada)</p> }
                             else { <p>Estado actual: @o.Estado</p> }
-                            <div class="overflow-x-auto"><table class="w-full text-sm text-left text-gray-500 dark:text-gray-400"><thead class="text-xs uppercase bg-gray-50 dark:bg-gray-700"><tr><th class="p-2">Insumo</th><th>Cantidad</th><th>Recibido</th><th>Precio unitario</th></tr></thead><tbody>@foreach (var item in o.Items) { <tr class="border-b dark:border-gray-700"><td class="p-2">@item.NombreInsumo</td><td>@item.Cantidad</td><td>@item.CantidadRecibida</td><td>@item.PrecioUnitario</td></tr> }</tbody></table></div>
+                            @{
+                                var puedeRecepcionar = User.TienePermiso("Insumos.Recepcionar") && o.Estado == "Despachada";
+                            }
+                            @if (puedeRecepcionar)
+                            {
+                                <form method="post" asp-action="RecibirOrden" class="space-y-3">
+                                    @Html.AntiForgeryToken()
+                                    <input type="hidden" name="id" value="@o.Id" />
+                                    <div class="overflow-x-auto">
+                                        <table class="w-full text-sm text-left text-gray-500 dark:text-gray-400">
+                                            <thead class="text-xs uppercase bg-gray-50 dark:bg-gray-700">
+                                                <tr>
+                                                    <th class="p-2">Insumo</th>
+                                                    <th>Cantidad pedida</th>
+                                                    <th>Recibido</th>
+                                                    <th>Precio unitario</th>
+                                                    <th>Precio final</th>
+                                                    <th>Cantidad a recibir</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                            @foreach (var item in o.Items)
+                                            {
+                                                var unidad = unidadesPorInsumo.TryGetValue(item.InsumoId, out var u) && !string.IsNullOrWhiteSpace(u) ? u : "unidad";
+                                                var pendiente = (item.Cantidad - item.CantidadRecibida).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                                                <tr class="border-b dark:border-gray-700">
+                                                    <td class="p-2">@item.NombreInsumo</td>
+                                                    <td>@item.Cantidad.ToString("N2") @unidad</td>
+                                                    <td>@item.CantidadRecibida.ToString("N2") @unidad</td>
+                                                    <td>$ @item.PrecioUnitario.ToString("N2")</td>
+                                                    <td>$ @((item.Cantidad * item.PrecioUnitario).ToString("N2"))</td>
+                                                    <td class="p-2">
+                                                        <input type="hidden" name="insumoIds" value="@item.InsumoId" />
+                                                        <div class="flex items-center gap-2">
+                                                            <input name="cantidades" type="number" required min="0" max="@pendiente" step="0.0001" placeholder="Cantidad recibida" value="@pendiente" aria-label="Cantidad a recibir de @item.NombreInsumo" class="w-28 bg-gray-50 text-gray-900 dark:bg-gray-700 dark:text-white border border-gray-300 text-sm rounded-lg p-2" />
+                                                            <span class="text-xs text-gray-500 dark:text-gray-400">@unidad (máx. @((item.Cantidad - item.CantidadRecibida).ToString("N2")))</span>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    @if (!string.IsNullOrWhiteSpace(o.GrupoCotizacionId))
+                                    {
+                                        <label class="block"><input type="checkbox" name="cancelarConcurrentes" value="true" /> Cancelar órdenes concurrentes al completar la recepción</label>
+                                    }
+                                    <div class="flex justify-end">
+                                        <button type="submit" class="app-button app-button--success">
+                                            <svg aria-hidden="true" class="w-10 h-8" fill="currentColor" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2.25 12c0-5.385 4.365-9.75 9.75-9.75s9.75 4.365 9.75 9.75-4.365 9.75-9.75 9.75S2.25 17.385 2.25 12Zm13.36-1.814a.75.75 0 1 0-1.22-.872l-3.236 4.53L9.53 12.22a.75.75 0 0 0-1.06 1.06l2.25 2.25a.75.75 0 0 0 1.14-.094l3.75-5.25Z" clip-rule="evenodd" /></svg>
+                                            Registrar recepción
+                                        </button>
+                                    </div>
+                                </form>
+                            }
+                            else
+                            {
+                                <div class="overflow-x-auto">
+                                    <table class="w-full text-sm text-left text-gray-500 dark:text-gray-400">
+                                        <thead class="text-xs uppercase bg-gray-50 dark:bg-gray-700">
+                                            <tr>
+                                                <th class="p-2">Insumo</th>
+                                                <th>Cantidad pedida</th>
+                                                <th>Recibido</th>
+                                                <th>Precio unitario</th>
+                                                <th>Precio final</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                        @foreach (var item in o.Items)
+                                        {
+                                            var unidad = unidadesPorInsumo.TryGetValue(item.InsumoId, out var u) && !string.IsNullOrWhiteSpace(u) ? u : "unidad";
+                                            <tr class="border-b dark:border-gray-700">
+                                                <td class="p-2">@item.NombreInsumo</td>
+                                                <td>@item.Cantidad.ToString("N2") @unidad</td>
+                                                <td>@item.CantidadRecibida.ToString("N2") @unidad</td>
+                                                <td>$ @item.PrecioUnitario.ToString("N2")</td>
+                                                <td>$ @((item.Cantidad * item.PrecioUnitario).ToString("N2"))</td>
+                                            </tr>
+                                        }
+                                        </tbody>
+                                    </table>
+                                </div>
+                            }
                             @if (o.Estado == "RecibidaParcial")
                             {
                                 @foreach (var item in o.Items.Where(i => i.CantidadRecibida < i.Cantidad))
@@ -102,19 +192,6 @@
                                             Registrar despacho del proveedor
                                         </button>
                                     </div>
-                                </form>
-                            }
-                            @if (User.TienePermiso("Insumos.Recepcionar") && (o.Estado == "Enviada" || o.Estado == "Confirmada" || o.Estado == "Despachada"))
-                            {
-                                <form method="post" asp-action="RecibirOrden" class="space-y-2">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@o.Id" />
-                                    @if (o.Estado != "Despachada") { <p id="recepcion-bloqueada-@o.Id" class="bg-yellow-100 text-yellow-800 rounded-lg p-3">Recepción bloqueada. Para registrar la recepción, primero registre el despacho del proveedor.</p> }
-                                    <fieldset disabled="@(o.Estado != "Despachada")" aria-describedby="@(o.Estado != "Despachada" ? $"recepcion-bloqueada-{o.Id}" : null)" class="space-y-2">
-                                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                    @foreach (var item in o.Items) { <div><input type="hidden" name="insumoIds" value="@item.InsumoId" /><label class="block text-sm font-medium">Cantidad recibida de @item.NombreInsumo (pend. @(item.Cantidad - item.CantidadRecibida)) <span class="text-red-600">*</span><input name="cantidades" type="number" disabled="@(o.Estado != "Despachada")" required min="0" max="@((item.Cantidad - item.CantidadRecibida).ToString(System.Globalization.CultureInfo.InvariantCulture))" step="0.0001" placeholder="Cantidad recibida" value="@((item.Cantidad - item.CantidadRecibida).ToString(System.Globalization.CultureInfo.InvariantCulture))" class="@(o.Estado != "Despachada" ? "bg-gray-100 text-gray-500" : "bg-gray-50 text-gray-900 dark:bg-gray-700 dark:text-white") border border-gray-300 text-sm rounded-lg block w-full p-2.5" /></label><p class="text-xs text-gray-500 dark:text-gray-400">Ingrese una cantidad entre cero y la cantidad pendiente.</p></div> }
-                                    </div>
-                                    @if (!string.IsNullOrWhiteSpace(o.GrupoCotizacionId)) { <label class="block"><input type="checkbox" name="cancelarConcurrentes" value="true" /> Cancelar órdenes concurrentes al completar la recepción</label> }
-                                    <div class="flex justify-end"><button disabled="@(o.Estado != "Despachada")" class="app-button app-button--success disabled:opacity-50"><svg aria-hidden="true" class="w-10 h-8" fill="currentColor" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2.25 12c0-5.385 4.365-9.75 9.75-9.75s9.75 4.365 9.75 9.75-4.365 9.75-9.75 9.75S2.25 17.385 2.25 12Zm13.36-1.814a.75.75 0 1 0-1.22-.872l-3.236 4.53L9.53 12.22a.75.75 0 0 0-1.06 1.06l2.25 2.25a.75.75 0 0 0 1.14-.094l3.75-5.25Z" clip-rule="evenodd" /></svg>Registrar recepción</button></div>
-                                    </fieldset>
                                 </form>
                             }
                             @if (User.TienePermiso("Insumos.Modificar") && o.Estado != "Recibida" && o.Estado != "RecibidaParcial" && o.Estado != "Cancelada")

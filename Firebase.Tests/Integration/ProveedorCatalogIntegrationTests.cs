@@ -819,4 +819,44 @@ public sealed class ProveedorCatalogIntegrationTests
         Assert.All(logs, l => Assert.Equal("Proveedor", l.TargetType));
         Assert.All(logs, l => Assert.Equal(prov.Id, l.TargetId));
     }
+
+    [LocalFirestoreFact]
+    public async Task CambiarEstado_ProveedorAsociadoAInsumoActivo_BloqueaDesactivacionYPermiteSiInactivo()
+    {
+        var db = new FirestoreDbBuilder
+        {
+            ProjectId = "demo-prov-insumo-" + Guid.NewGuid().ToString("N")[..16],
+            EmulatorDetection = EmulatorDetection.EmulatorOnly
+        }.Build();
+
+        var proveedores = new ProveedorService(db);
+        await db.Collection("proveedores").Document("p1").SetAsync(new Proveedor
+        {
+            Id = "p1",
+            IdentificacionTributaria = "30-00000008-2",
+            RazonSocial = "Proveedor Asociado",
+            Contacto = "1234567890",
+            EmailOrdenes = "p1@example.invalid",
+            Estado = "Activo"
+        });
+        await db.Collection("insumos").Document("i1").SetAsync(new Insumo
+        {
+            Id = "i1",
+            Nombre = "Cera",
+            Tipo = "Quimico",
+            UnidadMedida = "g",
+            StockMinimo = 5,
+            StockMaximo = 20,
+            ProveedoresIds = new() { "p1" },
+            Estado = "Activo"
+        });
+
+        var bloqueado = await proveedores.CambiarEstadoConAuditoria("p1", "Inactivo", "u1", "u1@example.invalid");
+        Assert.False(bloqueado.Resultado.EsExitoso);
+        Assert.Equal("No se puede desactivar un proveedor asociado a insumos activos.", bloqueado.Resultado.MensajeError);
+
+        await db.Collection("insumos").Document("i1").UpdateAsync("Estado", "Inactivo");
+        var permitido = await proveedores.CambiarEstadoConAuditoria("p1", "Inactivo", "u1", "u1@example.invalid");
+        Assert.True(permitido.Resultado.EsExitoso);
+    }
 }

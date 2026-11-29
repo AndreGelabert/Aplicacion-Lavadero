@@ -12,6 +12,6 @@ test('el progreso parcial muestra cierre terminal sin afirmar etapas previas ni 
 test('el cierre parcial muestra diferencia y contacto y no habilita acciones de recepción ni cancelación', () => {
   assert.match(view, /o\.Estado == "RecibidaParcial" \? "Recibida parcialmente"/);
   assert.match(view, /@if \(o\.Estado == "RecibidaParcial"\)[\s\S]*?item\.CantidadRecibida[\s\S]*?item\.Cantidad[\s\S]*?item\.Cantidad - item\.CantidadRecibida[\s\S]*?contactar al proveedor/i);
-  assert.match(view, /User\.TienePermiso\("Insumos\.Recepcionar"\) && \(o\.Estado == "Enviada" \|\| o\.Estado == "Confirmada" \|\| o\.Estado == "Despachada"\)/);
+  assert.match(view, /User\.TienePermiso\("Insumos\.Recepcionar"\) && o\.Estado == "Despachada"/);
   assert.match(view, /o\.Estado != "Recibida" && o\.Estado != "RecibidaParcial" && o\.Estado != "Cancelada"/);
 });

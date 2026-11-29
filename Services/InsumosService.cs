@@ -847,6 +847,11 @@ public sealed class ProveedorService(FirestoreDb firestore, IInterceptorAuditori
                 if (ordenes.Documents.Any(d =>
                     d.ConvertTo<OrdenCompra>().Estado is "PendienteAprobacion" or "RevisionManual" or "Enviada" or "Confirmada" or "Despachada"))
                     return new ResultadoAuditoriaProveedor(ResultadoOperacion.CrearError("No se puede desactivar un proveedor con órdenes pendientes."));
+
+                var insumosAsociados = await transaction.GetSnapshotAsync(firestore.Collection("insumos").WhereEqualTo("Estado", "Activo"));
+                if (insumosAsociados.Documents.Any(d =>
+                    (d.ConvertTo<Insumo>().ProveedoresIds ?? new List<string>()).Contains(id, StringComparer.Ordinal)))
+                    return new ResultadoAuditoriaProveedor(ResultadoOperacion.CrearError("No se puede desactivar un proveedor asociado a insumos activos."));
             }
 
             var antes = AuditCampos.CapturarProveedor(actual);
@@ -2462,7 +2467,7 @@ public sealed class ComprasService(FirestoreDb firestore, IInterceptorAuditoriaC
             Solicitud = s,
             Respuesta = respuestas.GetValueOrDefault(s.Id),
             Total = respuestas.TryGetValue(s.Id, out var respuesta)
-                ? respuesta.Items.Sum(x => x.Cantidad * x.PrecioUnitario)
+                ? respuesta.Items.Where(x => x.Disponible).Sum(x => x.Cantidad * x.PrecioUnitario)
                 : 0
         }).OrderBy(x => x.Total == 0 ? 1 : 0).ThenBy(x => x.Total).ToList();
     }
@@ -2472,6 +2477,86 @@ public sealed class ComprasService(FirestoreDb firestore, IInterceptorAuditoriaC
         string SolicitudId = "",
         Dictionary<string, string>? Antes = null,
         Dictionary<string, string>? Despues = null);
+
+    public async Task<ResultadoOperacion> EditarGrupoSolicitudes(
+        string grupoId,
+        List<OrdenCompraItem> items,
+        DateTime? fechaEntregaPreferidaUtc,
+        string? notas,
+        string userId = "",
+        string userEmail = "")
+    {
+        if (string.IsNullOrWhiteSpace(grupoId))
+            return ResultadoOperacion.CrearError("El concurso de cotización no existe.");
+        if (fechaEntregaPreferidaUtc.HasValue && (fechaEntregaPreferidaUtc.Value.Kind != DateTimeKind.Utc || fechaEntregaPreferidaUtc.Value < AhoraUtc))
+            return ResultadoOperacion.CrearError("La fecha y hora preferidas no pueden ser anteriores al momento actual.");
+
+        items ??= new();
+        if (items.Count == 0 || items.Any(x => string.IsNullOrWhiteSpace(x.InsumoId) || x.Cantidad <= 0) ||
+            items.Select(x => x.InsumoId).Distinct(StringComparer.Ordinal).Count() != items.Count)
+            return ResultadoOperacion.CrearError("Ingrese cantidades válidas mayores a cero para todos los ítems.");
+
+        return await InsumosTransacciones.EjecutarAsync(firestore, async transaction =>
+        {
+            var snapshot = await transaction.GetSnapshotAsync(firestore.Collection("solicitudesCotizacion").WhereEqualTo("GrupoId", grupoId));
+            if (snapshot.Count == 0)
+                return ResultadoOperacion.CrearError("El concurso de cotización no existe.");
+
+            var solicitudes = snapshot.Documents.Select(d => (Doc: d, Data: d.ConvertTo<SolicitudCotizacion>())).ToList();
+            if (solicitudes.Any(s => s.Data.Estado != "PendienteAprobacion"))
+                return ResultadoOperacion.CrearError("Solo se pueden editar concursos pendientes de aprobación.");
+
+            var baseItems = solicitudes[0].Data.Items;
+            if (items.Count != baseItems.Count || baseItems.Any(b => !items.Any(i => i.InsumoId == b.InsumoId)))
+                return ResultadoOperacion.CrearError("No se pueden agregar ni quitar insumos de la solicitud.");
+
+            var itemsActualizados = baseItems.Select(b =>
+            {
+                var editado = items.Single(i => i.InsumoId == b.InsumoId);
+                return new OrdenCompraItem
+                {
+                    InsumoId = b.InsumoId,
+                    NombreInsumo = b.NombreInsumo,
+                    Cantidad = editado.Cantidad
+                };
+            }).ToList();
+
+            var notasLimpias = notas?.Trim() ?? string.Empty;
+            var ahora = DateTime.UtcNow;
+            var timestamp = new DateTime(ahora.Ticks - (ahora.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);
+
+            foreach (var (doc, sol) in solicitudes)
+            {
+                var antes = AuditCampos.CapturarSolicitudCotizacion(sol);
+                sol.Items = itemsActualizados;
+                sol.FechaEntregaPreferidaUtc = fechaEntregaPreferidaUtc;
+                sol.Notas = notasLimpias;
+                var despues = AuditCampos.CapturarSolicitudCotizacion(sol);
+
+                transaction.Update(doc.Reference, new Dictionary<string, object?>
+                {
+                    ["Items"] = itemsActualizados,
+                    ["FechaEntregaPreferidaUtc"] = fechaEntregaPreferidaUtc.HasValue ? Timestamp.FromDateTime(fechaEntregaPreferidaUtc.Value) : null,
+                    ["Notas"] = notasLimpias
+                });
+
+                RegistrarAuditoriaEnTransaccion(transaction, new AuditLog
+                {
+                    UserId = userId ?? string.Empty,
+                    UserEmail = userEmail ?? string.Empty,
+                    Action = "Edición de solicitud de cotización (concurso)",
+                    TargetId = string.IsNullOrEmpty(sol.Id) ? doc.Id : sol.Id,
+                    TargetType = "SolicitudCotizacion",
+                    NombreHistorico = $"Solicitud {(string.IsNullOrEmpty(sol.Id) ? doc.Id : sol.Id)}",
+                    Antes = antes,
+                    Despues = despues,
+                    Timestamp = timestamp
+                });
+            }
+
+            return ResultadoOperacion.CrearExito("Solicitudes del concurso actualizadas.");
+        });
+    }
 
     public Task<ResultadoOperacion> AprobarSolicitud(string id, ActorAuditoria actor) =>
         AprobarSolicitud(id, actor.UserId, actor.UserEmail);
@@ -2663,25 +2748,70 @@ public sealed class ComprasService(FirestoreDb firestore, IInterceptorAuditoriaC
 
     internal static ResultadoOperacion ValidarYNormalizarRespuesta(SolicitudCotizacion datos, CotizacionRespuesta respuesta)
     {
-        if (!int.TryParse(respuesta.PlazoEntrega, out var plazo) || plazo < 0 ||
-            respuesta.Items == null || respuesta.Items.Count != datos.Items.Count ||
+        if (respuesta.Items == null || respuesta.Items.Count != datos.Items.Count ||
             respuesta.Items.Select(x => x.InsumoId).Distinct(StringComparer.Ordinal).Count() != datos.Items.Count ||
             datos.Items.Any(x => !respuesta.Items.Any(y => y.InsumoId == x.InsumoId)))
         {
             return ResultadoOperacion.CrearError("Ingrese precios y plazo de entrega válidos para todos los ítems.");
         }
 
+        var hayDisponibles = respuesta.Items.Any(x => x.Disponible);
+        if (hayDisponibles)
+        {
+            if (!int.TryParse(respuesta.PlazoEntrega, out var plazo) || plazo < 1)
+                return ResultadoOperacion.CrearError("El plazo de entrega debe ser al menos 1 día.");
+        }
+        else
+        {
+            respuesta.PlazoEntrega = "0";
+        }
+
         foreach (var item in respuesta.Items)
         {
             var original = datos.Items.Single(x => x.InsumoId == item.InsumoId);
-            if (!NormalizarPrecioUnitario(item.PrecioUnitario, original.Cantidad, item.TipoPrecio, out var precioUnitario))
-                return ResultadoOperacion.CrearError("Ingrese precios y plazo de entrega válidos para todos los ítems.");
-            item.PrecioUnitario = precioUnitario;
             item.NombreInsumo = original.NombreInsumo;
             item.Cantidad = original.Cantidad;
+            if (!item.Disponible)
+            {
+                item.PrecioUnitario = 0m;
+                continue;
+            }
+            if (item.PrecioUnitario < 1m || !NormalizarPrecioUnitario(item.PrecioUnitario, original.Cantidad, item.TipoPrecio, out var precioUnitario) || precioUnitario <= 0m)
+                return ResultadoOperacion.CrearError("El precio de los ítems disponibles debe ser al menos 1.");
+            item.PrecioUnitario = precioUnitario;
         }
 
         return ResultadoOperacion.CrearExito(string.Empty);
+    }
+
+    internal static async Task<bool> GrupoSinDisponibilidadAsync(
+        FirestoreDb firestore,
+        Transaction transaction,
+        QuerySnapshot grupoSnapshot,
+        string solicitudActualId,
+        bool actualTieneDisponibles,
+        CancellationToken cancellationToken = default)
+    {
+        if (actualTieneDisponibles) return false;
+        var otras = grupoSnapshot.Documents.Where(d => d.Id != solicitudActualId).ToList();
+        var respondidas = new List<string>();
+        foreach (var doc in otras)
+        {
+            var estado = doc.ConvertTo<SolicitudCotizacion>().Estado;
+            if (estado is "Pendiente" or "PendienteAprobacion")
+                return false;
+            if (estado == "Respondida")
+                respondidas.Add(doc.Id);
+        }
+        foreach (var solId in respondidas)
+        {
+            var respSnap = await transaction.GetSnapshotAsync(
+                firestore.Collection("cotizacionesRespuestas").WhereEqualTo("SolicitudId", solId),
+                cancellationToken);
+            if (respSnap.Documents.Any(d => d.ConvertTo<CotizacionRespuesta>().Items.Any(i => i.Disponible)))
+                return false;
+        }
+        return true;
     }
 
     public async Task<ResultadoOperacion> RegistrarRespuesta(CotizacionRespuesta respuesta, string userId = "", string userEmail = "")
@@ -2699,13 +2829,34 @@ public sealed class ComprasService(FirestoreDb firestore, IInterceptorAuditoriaC
             if (!validacion.EsExitoso) return validacion;
             var anteriores = await transaction.GetSnapshotAsync(firestore.Collection("cotizacionesRespuestas").WhereEqualTo("SolicitudId", respuesta.SolicitudId));
             if (anteriores.Count > 0) return ResultadoOperacion.CrearError("La solicitud ya tiene una respuesta registrada.");
+
+            var grupoSnap = !string.IsNullOrWhiteSpace(datos.GrupoId)
+                ? await transaction.GetSnapshotAsync(firestore.Collection("solicitudesCotizacion").WhereEqualTo("GrupoId", datos.GrupoId))
+                : null;
+            var actualTieneDisponibles = respuesta.Items.Any(i => i.Disponible);
+            var cancelarGrupo = grupoSnap != null && await GrupoSinDisponibilidadAsync(firestore, transaction, grupoSnap, respuesta.SolicitudId, actualTieneDisponibles);
+
             respuesta.Id = reference.Id;
             respuesta.ProveedorId = datos.ProveedorId;
             respuesta.Fecha = DateTime.UtcNow;
             transaction.Create(reference, respuesta);
-            transaction.Update(solicitudRef, "Estado", "Respondida");
-            RegistrarAuditoriaEnTransaccion(transaction, new AuditLog { UserId = userId, UserEmail = userEmail, Action = "Registro Respuesta Cotizacion", TargetType = "SolicitudCotizacion", TargetId = respuesta.SolicitudId, NombreHistorico = $"Solicitud {respuesta.SolicitudId}", Antes = new() { ["Estado"] = datos.Estado }, Despues = new() { ["Estado"] = "Respondida" }, Timestamp = DateTime.UtcNow });
-            return ResultadoOperacion.CrearExito("Respuesta de cotización registrada.");
+            if (cancelarGrupo && grupoSnap != null)
+            {
+                foreach (var doc in grupoSnap.Documents)
+                {
+                    if (doc.Id == respuesta.SolicitudId || doc.ConvertTo<SolicitudCotizacion>().Estado != "Cancelada")
+                        transaction.Update(doc.Reference, "Estado", "Cancelada");
+                }
+                RegistrarAuditoriaEnTransaccion(transaction, new AuditLog { UserId = userId, UserEmail = userEmail, Action = "Cancelación automática de concurso sin disponibilidad", TargetType = "SolicitudCotizacion", TargetId = datos.GrupoId, NombreHistorico = $"Grupo {datos.GrupoId}", Antes = new() { ["Estado"] = datos.Estado }, Despues = new() { ["Estado"] = "Cancelada" }, Timestamp = DateTime.UtcNow });
+            }
+            else
+            {
+                transaction.Update(solicitudRef, "Estado", "Respondida");
+                RegistrarAuditoriaEnTransaccion(transaction, new AuditLog { UserId = userId, UserEmail = userEmail, Action = "Registro Respuesta Cotizacion", TargetType = "SolicitudCotizacion", TargetId = respuesta.SolicitudId, NombreHistorico = $"Solicitud {respuesta.SolicitudId}", Antes = new() { ["Estado"] = datos.Estado }, Despues = new() { ["Estado"] = "Respondida" }, Timestamp = DateTime.UtcNow });
+            }
+            return ResultadoOperacion.CrearExito(cancelarGrupo
+                ? "Respuesta registrada. Ningún proveedor tiene disponibilidad; la solicitud del concurso fue cancelada."
+                : "Respuesta de cotización registrada.");
         });
     }
 
@@ -2826,7 +2977,11 @@ public sealed class ComprasService(FirestoreDb firestore, IInterceptorAuditoriaC
                 throw new InvalidOperationException("La solicitud no tiene una respuesta de cotización.");
             var response = responseSnapshot?.Exists == true
                 ? responseSnapshot.ConvertTo<CotizacionRespuesta>() : null;
-            var itemsOrden = response?.Items?.Count > 0 ? response.Items : selected.Items;
+            var itemsOrden = (response?.Items?.Count > 0 ? response.Items : selected.Items)
+                .Where(x => x.Disponible)
+                .ToList();
+            if (itemsOrden.Count == 0)
+                throw new InvalidOperationException("No se puede adjudicar una cotización sin insumos disponibles.");
             var proveedorRef = firestore.Collection("proveedores").Document(selected.ProveedorId);
             var insumoIdsOrdenados = itemsOrden.Select(x => x.InsumoId).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList();
             var insumoRefs = insumoIdsOrdenados.Select(id => firestore.Collection("insumos").Document(id)).ToList();

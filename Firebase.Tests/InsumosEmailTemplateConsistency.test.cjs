@@ -13,7 +13,8 @@ test('formularios identifican plantillas separadas y protegen el envío', () => 
 test('rutas manual y automática comparten formateador', () => {
   const controller = read('Controllers/InsumosController.cs');
   const service = read('Services/InsumosService.cs');
-  assert.equal((controller.match(/InsumosEmailFormatter\.FormatearSolicitud/g) || []).length, 2);
+  assert.equal((controller.match(/InsumosEmailFormatter\.FormatearSolicitud/g) || []).length, 1);
+  assert.equal((controller.match(/EnviarEmailSolicitudAsync/g) || []).length, 4);
   assert.equal((service.match(/InsumosEmailFormatter\.FormatearSolicitud/g) || []).length, 1);
   assert.equal((service.match(/InsumosEmailFormatter\.FormatearOrden/g) || []).length, 1);
   assert.ok(service.includes('"RevisionManual"'));

@@ -169,7 +169,7 @@ public sealed class InsumosEmailFormattingIntegrationTests
         Assert.Contains("&lt;jab", mensaje.Html);
         Assert.Contains("No informado", mensaje.Html);
         solicitud.FechaEntregaPreferidaUtc = null;
-        Assert.Contains("No informado|No informado", InsumosEmailFormatter.FormatearSolicitud(directiva, solicitud, proveedor, config).Html);
+        Assert.Contains("Lo antes posible|Lo antes posible", InsumosEmailFormatter.FormatearSolicitud(directiva, solicitud, proveedor, config).Html);
         var orden = InsumosEmailFormatter.FormatearOrden(new DirectivaReabastecimiento { CuerpoOrden = "{fecha_entrega}|{hora_entrega}" }, new OrdenCompra(), proveedor, config, null);
         Assert.Contains("No informado|No informado", orden.Html);
     }

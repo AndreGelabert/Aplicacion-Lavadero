@@ -248,6 +248,9 @@ public sealed class OrdenesHttpIntegrationTests
             await db.Collection("ordenesCompra").Document(orden.Id).UpdateAsync("Estado", "Enviada");
             client.DefaultRequestHeaders.Remove("X-Test-Permission"); client.DefaultRequestHeaders.Add("X-Test-Permission", "Insumos.Recepcionar");
             page = WebUtility.HtmlDecode(await client.GetStringAsync("/Insumos/Ordenes"));
+            Assert.DoesNotContain("Registrar recepción", page);
+            await db.Collection("ordenesCompra").Document(orden.Id).UpdateAsync("Estado", "Despachada");
+            page = WebUtility.HtmlDecode(await client.GetStringAsync("/Insumos/Ordenes"));
             Assert.Contains("Registrar recepción", page);
             async Task<HttpResponseMessage> Recibir(string cantidad) => await client.PostAsync("/Insumos/RecibirOrden", new FormUrlEncodedContent(new Dictionary<string, string> { ["__RequestVerificationToken"] = token, ["id"] = orden.Id, ["insumoIds"] = "i", ["cantidades"] = cantidad }));
             Assert.Equal(HttpStatusCode.Redirect, (await Recibir("0")).StatusCode);
@@ -257,7 +260,7 @@ public sealed class OrdenesHttpIntegrationTests
             client.DefaultRequestHeaders.Remove("X-Test-Permission"); client.DefaultRequestHeaders.Add("X-Test-Permission", "Insumos.Modificar");
             Assert.Equal(HttpStatusCode.Forbidden, (await Recibir("2")).StatusCode);
             client.DefaultRequestHeaders.Remove("X-Test-Permission"); client.DefaultRequestHeaders.Add("X-Test-Permission", "Insumos.Recepcionar");
-            await db.Collection("ordenesCompra").Document(orden.Id).UpdateAsync(new Dictionary<string, object> { ["Estado"] = "Confirmada", ["GrupoCotizacionId"] = "g" });
+            await db.Collection("ordenesCompra").Document(orden.Id).UpdateAsync(new Dictionary<string, object> { ["Estado"] = "Despachada", ["GrupoCotizacionId"] = "g" });
             await db.Collection("ordenesCompra").Document("rival").SetAsync(new OrdenCompra { Id = "rival", GrupoCotizacionId = "g", Estado = "Enviada" });
             await db.Collection("ordenesCompra").Document("otra").SetAsync(new OrdenCompra { Id = "otra", GrupoCotizacionId = "otro", Estado = "Enviada" });
             await db.Collection("ordenesCompra").Document("incierta").SetAsync(new OrdenCompra { Id = "incierta", GrupoCotizacionId = "g", Estado = "RevisionManual" });

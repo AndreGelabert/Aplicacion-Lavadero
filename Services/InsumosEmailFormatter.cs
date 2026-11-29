@@ -8,8 +8,8 @@ namespace Firebase.Services;
 public static class InsumosEmailFormatter
 {
     private static readonly CultureInfo Cultura = CultureInfo.GetCultureInfo("es-AR");
-    private static readonly string[] Campos = { "proveedor", "contacto_proveedor", "comprador", "ubicacion", "notas", "items", "total", "plazo_entrega", "fecha_entrega", "hora_entrega", "link_respuesta" };
-    public const string CuerpoCotizacionDefault = "Hola,\n\nDesde {comprador}, ubicado en {ubicacion}, nos contactamos para solicitarte una cotización de los siguientes insumos:\n\n{items}\n\nPor favor, indícanos precio, disponibilidad y plazo de entrega.\n\nFecha y hora preferida de entrega: {fecha_entrega} a las {hora_entrega} hs (sujetas a confirmación).\nObservaciones: {notas}\n\n¡Muchas gracias!\n{comprador}";
+    private static readonly string[] Campos = { "proveedor", "contacto_proveedor", "comprador", "ubicacion", "notas", "items", "total", "plazo_entrega", "fecha_entrega", "hora_entrega", "entrega_preferida", "link_respuesta" };
+    public const string CuerpoCotizacionDefault = "Hola,\n\nDesde {comprador}, ubicado en {ubicacion}, nos contactamos para solicitarte una cotización de los siguientes insumos:\n\n{items}\n\nPor favor, indícanos precio, disponibilidad y plazo de entrega.\n\nEntrega preferida: {entrega_preferida}\nObservaciones: {notas}\n\n¡Muchas gracias!\n{comprador}";
     public const string CuerpoOrdenDefault = "Hola,\n\nDesde {comprador}, ubicado en {ubicacion}, te confirmamos la siguiente orden de compra:\n\n{items}\n\nTotal estimado: {total}\nPlazo de entrega acordado: {plazo_entrega}\nObservaciones: {notas}\n\n¡Muchas gracias!\n{comprador}";
 
     public static bool PlantillaValida(string? valor, bool asunto)
@@ -41,6 +41,13 @@ public static class InsumosEmailFormatter
             var local = TimeZoneInfo.ConvertTimeFromUtc(fecha, ComprasService.ZonaEntrega);
             datos["fecha_entrega"] = local.ToString("dd/MM/yyyy", Cultura);
             datos["hora_entrega"] = local.ToString("HH:mm", Cultura);
+            datos["entrega_preferida"] = $"{datos["fecha_entrega"]} a las {datos["hora_entrega"]} hs (sujeta a confirmación)";
+        }
+        else
+        {
+            datos["fecha_entrega"] = "Lo antes posible";
+            datos["hora_entrega"] = "Lo antes posible";
+            datos["entrega_preferida"] = "Lo antes posible";
         }
         var asunto = string.IsNullOrWhiteSpace(directiva.AsuntoCotizacion) ? directiva.PlantillaEmail : directiva.AsuntoCotizacion;
         if (string.IsNullOrWhiteSpace(asunto)) asunto = "Solicitud de cotización de insumos";
@@ -100,6 +107,6 @@ public static class InsumosEmailFormatter
             ["comprador"] = Texto(comprador?.NombreLavadero), ["ubicacion"] = Texto(comprador?.Ubicacion), ["notas"] = Texto(notas),
             ["items"] = detalle, ["total"] = precios ? "$ " + lista.Sum(i => i.Cantidad * i.PrecioUnitario).ToString("N2", Cultura) : "No informado",
             ["plazo_entrega"] = Texto(plazo), ["fecha_entrega"] = "No informado", ["hora_entrega"] = "No informado",
-            ["link_respuesta"] = Texto(enlaceHtml) };
+            ["entrega_preferida"] = "No informado", ["link_respuesta"] = Texto(enlaceHtml) };
     }
 }
