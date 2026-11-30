@@ -157,6 +157,15 @@
                             </div>
                         </form>
                     </li>
+                    @if (User.IsInRole("Administrador"))
+                    {
+                        <li><a href="/Informes" class="flex items-center p-2 text-base font-medium rounded-lg text-gray-900 dark:text-white hover:bg-gray-100 dark:hover:bg-gray-700">Informes analíticos</a></li>
+                    }
+                    @foreach (var pagina in NavegacionSistema.PaginasAutenticadas(user))
+                    {
+                        var activa = string.Equals(controladorActual, pagina.Controlador, StringComparison.OrdinalIgnoreCase);
+                        <li><a href="@pagina.Ruta" aria-current="@(activa ? "page" : null)" class="flex items-center p-2 text-base font-medium rounded-lg text-gray-900 dark:text-white hover:bg-gray-100 dark:hover:bg-gray-700">@pagina.Etiqueta</a></li>
+                    }
                     @foreach (var modulo in NavegacionSistema.ModulosVisibles(NavegacionSistema.PermisosDe(user)))
                     {
                         var activo = string.Equals(controladorActual, modulo.Controlador, StringComparison.OrdinalIgnoreCase);

@@ -1,0 +1,43 @@
+using Firebase.Models;
+
+namespace Firebase.Services;
+
+public static class EstadisticasCalculo
+{
+    public static decimal? Rotacion(Insumo insumo, IEnumerable<MovimientoStock> movimientos, DateTime desde, DateTime hasta)
+    {
+        if (hasta <= desde) return null;
+        var cadena = movimientos.Where(m => m.Cantidad != 0).OrderBy(m => m.Fecha).ToArray();
+        if (cadena.Length == 0 || cadena[0].Fecha >= desde || cadena[^1].SaldoResultante != insumo.StockActual) return null;
+        for (var i = 0; i < cadena.Length; i++)
+        {
+            var m = cadena[i];
+            if (m.SaldoResultante < 0 || m.SaldoResultante - m.Cantidad < 0 ||
+                (i > 0 && (cadena[i - 1].Fecha == m.Fecha || cadena[i - 1].SaldoResultante + m.Cantidad != m.SaldoResultante))) return null;
+        }
+        var saldo = cadena.Last(m => m.Fecha < desde).SaldoResultante;
+        var momento = desde;
+        decimal promedio = 0, consumo = 0;
+        foreach (var m in cadena.Where(m => m.Fecha >= desde && m.Fecha < hasta))
+        {
+            promedio += saldo * ((decimal)(m.Fecha - momento).Ticks / (hasta - desde).Ticks);
+            saldo = m.SaldoResultante;
+            momento = m.Fecha;
+            if (m.Tipo == nameof(TipoMovimientoStock.ConsumoEtapa)) consumo -= m.Cantidad;
+        }
+        promedio += saldo * ((decimal)(hasta - momento).Ticks / (hasta - desde).Ticks);
+        return promedio > 0 && consumo >= 0 ? consumo / promedio : null;
+    }
+
+    public static Insumo[] Alertas(IEnumerable<Insumo> insumos) =>
+        insumos.Where(i => i.Estado == "Activo" && i.StockActual <= i.StockMinimo).ToArray();
+
+    public static (string InsumoId, decimal Cantidad)[] Consumos(IEnumerable<MovimientoStock> movimientos) =>
+        movimientos
+            .Where(m => m.Tipo == nameof(TipoMovimientoStock.ConsumoEtapa))
+            .GroupBy(m => m.InsumoId)
+            .Select(g => (InsumoId: g.Key, Cantidad: -g.Sum(m => m.Cantidad)))
+            .OrderByDescending(c => c.Cantidad)
+            .ThenBy(c => c.InsumoId, StringComparer.Ordinal)
+            .ToArray();
+}

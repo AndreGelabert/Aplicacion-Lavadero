@@ -74,6 +74,16 @@ namespace Firebase.Security
         /// </summary>
         public static IReadOnlyList<string> PermisosDe(ClaimsPrincipal? user) => PermisoClaim.Obtener(user);
 
+        private static readonly IReadOnlyList<(string Controlador, string Etiqueta, string Ruta)> PaginasPersonal =
+            Array.AsReadOnly(new[]
+            {
+                ("Reportes", "Estadísticas y reportes", "/Reportes"),
+                ("PagosReportes", "Historial de pagos", "/PagosReportes")
+            });
+
+        public static IReadOnlyList<(string Controlador, string Etiqueta, string Ruta)> PaginasAutenticadas(ClaimsPrincipal? user) =>
+            user?.Identity?.IsAuthenticated == true ? PaginasPersonal : Array.Empty<(string, string, string)>();
+
         /// <summary>
         /// Devuelve el primer módulo, en orden de menú, que el usuario puede abrir.
         /// </summary>
@@ -109,6 +119,8 @@ namespace Firebase.Security
         /// <summary>
         /// Devuelve la ruta inicial del usuario autenticado según sus claims de permiso.
         /// </summary>
-        public static string RutaLanding(ClaimsPrincipal? user) => RutaLanding(PermisosDe(user));
+        public static string RutaLanding(ClaimsPrincipal? user) =>
+            PrimerModuloAccesible(PermisosDe(user))?.Ruta ??
+            PaginasAutenticadas(user).FirstOrDefault().Ruta ?? RutaAccesoDenegado;
     }
 }

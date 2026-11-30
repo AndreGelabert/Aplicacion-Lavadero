@@ -193,6 +193,7 @@ builder.Services.AddScoped<Firebase.Services.ICarQueryService>(provider => new F
     provider.GetRequiredService<ILogger<Firebase.Services.HybridVehicleCatalogue>>(),
     provider.GetRequiredService<Firebase.Services.IApprovedVehicleCatalogue>()));
 
+builder.Services.AddScoped<EstadisticasPanel>();
 builder.Services.AddScoped<AuditService>();
 builder.Services.AddScoped<AuditQueryService>();
 builder.Services.AddScoped<IAuditWriter>(provider => provider.GetRequiredService<AuditService>());
