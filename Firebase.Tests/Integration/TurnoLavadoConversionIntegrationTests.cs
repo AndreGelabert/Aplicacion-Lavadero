@@ -42,7 +42,7 @@ public class TurnoLavadoConversionIntegrationTests
     {
         await db.Collection("insumos").Document("jabon").SetAsync(new Insumo { Id = "jabon", Nombre = "Jabon", TipoId = "tipo", Tipo = "Jabon", UnidadMedida = "l", StockActual = stockAmount });
         await new TipoInsumoService(db).AsegurarTipoHerramienta("actor", "actor@example.invalid");
-        var tool = new Insumo { Nombre = "Herramienta", Tipo = "Herramienta", UnidadMedida = "unidad" };
+        var tool = new Insumo { Nombre = "Herramienta", Tipo = "Herramienta", UnidadMedida = "unidad", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await new InsumoService(db).Guardar(tool, true)).EsExitoso);
         Assert.True((await new StockService(db).Ajustar(tool.Id, 1, true, "Ingreso", "actor")).EsExitoso);
         return tool.Id;
@@ -162,7 +162,7 @@ public class TurnoLavadoConversionIntegrationTests
         cache.Set("system_configuration", new Configuracion { HorariosOperacion = new(), CapacidadMaximaConcurrente = 1 });
         var toolTurno = await SetupItems(db, 1);
         await db.Collection("insumos").Document("jabon-ordinario").SetAsync(new Insumo { Id = "jabon-ordinario", Nombre = "Jabon ordinario", TipoId = "tipo", Tipo = "Jabon", UnidadMedida = "l", StockActual = 1 });
-        var toolOrdinario = new Insumo { Nombre = "Herramienta ordinaria", Tipo = "Herramienta", UnidadMedida = "unidad" };
+        var toolOrdinario = new Insumo { Nombre = "Herramienta ordinaria", Tipo = "Herramienta", UnidadMedida = "unidad", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await new InsumoService(db).Guardar(toolOrdinario, true)).EsExitoso);
         Assert.True((await stock.Ajustar(toolOrdinario.Id, 1, true, "Ingreso", "actor")).EsExitoso);
         var turnoRef = db.Collection("turnos").Document("turno");
@@ -291,7 +291,7 @@ public class TurnoLavadoConversionIntegrationTests
         await db.Collection("turnos").Document("turno").SetAsync(turno);
         await db.Collection("clientes").Document("cliente").SetAsync(new { Nombre = "Ana", Apellido = "Perez" });
         await db.Collection("vehiculos").Document("vehiculo").SetAsync(new { Patente = "ABC123", TipoVehiculo = "Auto" });
-        await db.Collection("empleados").Document("empleado").SetAsync(new { Estado = "Activo", NombreCompleto = "Luis Lopez" });
+        await db.Collection("empleados").Document("empleado").SetAsync(new { Estado = "Activo", Nombre = "Luis Lopez" });
         var id = await service.ConvertirTurnoEnLavado("turno", null);
         var lavado = (await service.ObtenerLavado(id))!;
         Assert.Equal("Ana Perez", lavado.ClienteNombre);
