@@ -82,7 +82,9 @@ namespace Firebase.Security
             });
 
         public static IReadOnlyList<(string Controlador, string Etiqueta, string Ruta)> PaginasAutenticadas(ClaimsPrincipal? user) =>
-            user?.Identity?.IsAuthenticated == true ? PaginasPersonal : Array.Empty<(string, string, string)>();
+            user?.Identity?.IsAuthenticated == true
+                ? PaginasPersonal.Where(p => PermisoClaim.Tiene(user, RolCatalogo.Clave(p.Controlador, RolCatalogo.Consultar))).ToList()
+                : Array.Empty<(string, string, string)>();
 
         /// <summary>
         /// Devuelve el primer módulo, en orden de menú, que el usuario puede abrir.

@@ -27,18 +27,27 @@ namespace Firebase.Tests.Security
             ["Personal"] = new[] { "Consultar", "Modificar" },
             ["Configuracion"] = new[] { "Consultar", "Modificar" },
             ["Auditoria"] = new[] { "Consultar" },
+            ["Reportes"] = new[] { "Consultar" },
+            ["PagosReportes"] = new[] { "Consultar" },
             ["Roles"] = new[] { "Consultar", "Crear", "Modificar", "Eliminar" }
             ,["Insumos"] = new[] { "Consultar", "Crear", "Modificar", "Eliminar", "AjustarStock", "Recepcionar", "Kardex" }
         };
 
         // S1
         [Fact]
-        public void S1_Catalogo_ExposesExactly39PermissionsAndTheSpecifiedMatrix()
+        public void S1_Catalogo_ExposesExactly41PermissionsAndTheSpecifiedMatrix()
         {
             var esperados = MatrizEsperada.Sum(m => m.Value.Length);
-            Assert.Equal(39, esperados);
+            Assert.Equal(41, esperados);
             Assert.Equal(esperados, RolCatalogo.TodosLosPermisos.Count);
             Assert.Equal(esperados, RolCatalogo.TodosLosPermisos.Distinct().Count());
+
+            var reportes = new[] { "Reportes.Consultar", "PagosReportes.Consultar" };
+            foreach (var nombre in new[] { "Administrador", "Empleado" })
+            {
+                var rol = RolCatalogo.RolesBase.Single(r => r.Nombre == nombre);
+                Assert.Equal(reportes, rol.Permisos.Where(p => p is "Reportes.Consultar" or "PagosReportes.Consultar"));
+            }
 
             foreach (var (modulo, acciones) in MatrizEsperada)
             {

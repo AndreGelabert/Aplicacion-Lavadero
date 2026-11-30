@@ -16,15 +16,16 @@ public class ReportesDashboardTests
     }
 
     [Fact]
-    public void NavegacionAutenticadaIncluyeAmbasPaginasSinPermisosDeRol()
+    public void NavegacionRespetaPermisosDeRol()
     {
         var usuario = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
-            Array.Empty<System.Security.Claims.Claim>(), "test"));
+            new[] { new System.Security.Claims.Claim(PermisoClaim.Tipo, "Reportes.Consultar"), new System.Security.Claims.Claim(PermisoClaim.Tipo, "PagosReportes.Consultar") }, "test"));
         var paginas = NavegacionSistema.PaginasAutenticadas(usuario);
         Assert.Contains(paginas, m => m.Controlador == "Reportes" && m.Ruta == "/Reportes");
         Assert.Contains(paginas, m => m.Controlador == "PagosReportes" && m.Ruta == "/PagosReportes");
         Assert.Equal("/Reportes", NavegacionSistema.RutaLanding(usuario));
         Assert.Empty(NavegacionSistema.PaginasAutenticadas(new System.Security.Claims.ClaimsPrincipal()));
+        Assert.Empty(NavegacionSistema.PaginasAutenticadas(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity("test"))));
     }
 
     [Fact]
@@ -36,6 +37,6 @@ public class ReportesDashboardTests
         Assert.NotNull(controller.GetMethod("Index"));
         Assert.True(typeof(Controller).IsAssignableFrom(controller));
         Assert.Contains(NavegacionSistema.PaginasAutenticadas(new System.Security.Claims.ClaimsPrincipal(
-            new System.Security.Claims.ClaimsIdentity("test"))), m => m.Controlador == "Reportes");
+            new System.Security.Claims.ClaimsIdentity(new[] { new System.Security.Claims.Claim(PermisoClaim.Tipo, "Reportes.Consultar") }, "test"))), m => m.Controlador == "Reportes");
     }
 }

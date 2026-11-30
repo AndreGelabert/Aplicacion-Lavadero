@@ -1,9 +1,10 @@
+using Firebase.Security;
 using Firebase.Models;
 using Firebase.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
-[Authorize]
+[Permiso("PagosReportes.Consultar")]
 public class PagosReportesController : Controller
 {
     private readonly HistorialPagosService service;

@@ -1,9 +1,10 @@
+using Firebase.Security;
 using Firebase.Services;
 using Firebase.Utils;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
-[Authorize]
+[Permiso("Reportes.Consultar")]
 public class ReportesController : Controller
 {
     private readonly EstadisticasPanel panel;

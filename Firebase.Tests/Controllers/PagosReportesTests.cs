@@ -26,7 +26,16 @@ public class PagosReportesTests
     {
         protected override Task<AuthenticateResult> HandleAuthenticateAsync() => Task.FromResult(
             Request.Headers.ContainsKey("X-User")
-                ? AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "test-user") }, Scheme.Name)), Scheme.Name))
+                ? AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(
+                    new[] { new Claim(ClaimTypes.Name, "test-user"), new Claim(ClaimTypes.Role, Request.Headers["X-User"].ToString() == "Administrador" ? "Administrador" : "Personalizado") }.Concat(
+                        (Request.Headers["X-User"].ToString() switch {
+                            "Empleado" => RolCatalogo.RolesBase.Single(r => r.Nombre == "Empleado").Permisos,
+                            "Administrador" => RolCatalogo.RolesBase.Single(r => r.Nombre == "Administrador").Permisos,
+                            "sin-permisos" => Array.Empty<string>(),
+                            "solo-panel" => new[] { "Reportes.Consultar" },
+                            "solo-pagos" => new[] { "PagosReportes.Consultar" },
+                            _ => new[] { "Reportes.Consultar", "PagosReportes.Consultar" }
+                        }).Select(p => new Claim(PermisoClaim.Tipo, p))), Scheme.Name)), Scheme.Name))
                 : AuthenticateResult.NoResult());
     }
 
@@ -38,6 +47,7 @@ public class PagosReportesTests
         builder.Services.AddControllersWithViews().AddApplicationPart(typeof(PagosReportesController).Assembly);
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, HeaderAuth>("Test", _ => { });
         builder.Services.AddAuthorization();
+        builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermisoPolicyProvider>();
         builder.Services.AddSingleton(new HistorialPagosService(null!));
         builder.Services.AddSingleton(new EstadisticasPanel(null!));
         await using var app = builder.Build();
@@ -47,6 +57,17 @@ public class PagosReportesTests
         using var client = new HttpClient { BaseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single()) };
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/PagosReportes")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/Reportes")).StatusCode);
+        client.DefaultRequestHeaders.Add("X-User", "sin-permisos");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/Reportes?desde=2025-02-01&hasta=2025-01-01")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/PagosReportes?Desde=2025-02-01&Hasta=2025-01-01")).StatusCode);
+        foreach (var rol in new[] { "Empleado", "Administrador" })
+        {
+            client.DefaultRequestHeaders.Remove("X-User");
+            client.DefaultRequestHeaders.Add("X-User", rol);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/Reportes?desde=2025-02-01&hasta=2025-01-01")).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/PagosReportes?Desde=2025-02-01&Hasta=2025-01-01")).StatusCode);
+        }
+        client.DefaultRequestHeaders.Remove("X-User");
         client.DefaultRequestHeaders.Add("X-User", "1");
         foreach (var url in new[] { "/PagosReportes?Desde=2025-02-01&Hasta=2025-01-01", "/PagosReportes?MontoMinimo=20&MontoMaximo=10", "/PagosReportes?Hasta=9999-12-31", "/PagosReportes?Desde=invalid", "/Reportes?desde=2025-02-01&hasta=2025-01-01", "/Reportes?hasta=9999-12-31" })
             Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(url)).StatusCode);
@@ -72,6 +93,7 @@ public class PagosReportesTests
         builder.Services.AddControllersWithViews().AddApplicationPart(typeof(PagosReportesController).Assembly);
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, HeaderAuth>("Test", _ => { });
         builder.Services.AddAuthorization();
+        builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermisoPolicyProvider>();
         builder.Services.Configure<Microsoft.AspNetCore.Builder.RequestLocalizationOptions>(o => o.SetDefaultCulture("es-AR").AddSupportedCultures("es-AR").AddSupportedUICultures("es-AR"));
         builder.Services.AddSingleton(db);
         builder.Services.AddSingleton<HistorialPagosService>();
@@ -86,6 +108,29 @@ public class PagosReportesTests
         using var client = new HttpClient { BaseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single()) };
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/Reportes")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/PagosReportes")).StatusCode);
+        client.DefaultRequestHeaders.Add("X-User", "solo-panel");
+        var soloPanel = await client.GetAsync("/Reportes");
+        Assert.Equal(HttpStatusCode.OK, soloPanel.StatusCode);
+        var htmlPanel = WebUtility.HtmlDecode(await soloPanel.Content.ReadAsStringAsync());
+        Assert.Contains("href=\"/Reportes\"", htmlPanel);
+        Assert.DoesNotContain("href=\"/PagosReportes\"", htmlPanel);
+        Assert.DoesNotContain("href=\"/Informes\"", htmlPanel);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/PagosReportes")).StatusCode);
+        client.DefaultRequestHeaders.Remove("X-User");
+        client.DefaultRequestHeaders.Add("X-User", "solo-pagos");
+        var soloPagos = await client.GetAsync("/PagosReportes");
+        Assert.Equal(HttpStatusCode.OK, soloPagos.StatusCode);
+        var htmlPagos = WebUtility.HtmlDecode(await soloPagos.Content.ReadAsStringAsync());
+        Assert.Contains("href=\"/PagosReportes\"", htmlPagos);
+        Assert.DoesNotContain("href=\"/Reportes\"", htmlPagos);
+        Assert.DoesNotContain("href=\"/Informes\"", htmlPagos);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/Reportes")).StatusCode);
+        client.DefaultRequestHeaders.Remove("X-User");
+        client.DefaultRequestHeaders.Add("X-User", "Administrador");
+        var admin = await client.GetAsync("/Reportes");
+        Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
+        Assert.Contains("href=\"/Informes\"", await admin.Content.ReadAsStringAsync());
+        client.DefaultRequestHeaders.Remove("X-User");
         client.DefaultRequestHeaders.Add("X-User", "1");
         async Task<string> Page(string url) {
             var reloj = System.Diagnostics.Stopwatch.StartNew();
@@ -172,7 +217,7 @@ public class PagosReportesTests
         Assert.True(Attribute.IsDefined(controller, typeof(AuthorizeAttribute)));
         Assert.True(typeof(Controller).IsAssignableFrom(controller));
         Assert.NotNull(controller.GetMethod("Index"));
-        Assert.Contains(NavegacionSistema.PaginasAutenticadas(new ClaimsPrincipal(new ClaimsIdentity("test"))),
+        Assert.Contains(NavegacionSistema.PaginasAutenticadas(new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(PermisoClaim.Tipo, "PagosReportes.Consultar") }, "test"))),
             m => m.Controlador == "PagosReportes");
     }
 }
