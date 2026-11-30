@@ -102,6 +102,62 @@ public sealed class InsumosStockIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task ConsumoParcialDirectoUsaTeoricoParaOmitidoYRegistraSoloDesvioReal()
+    {
+        var db = Db();
+        foreach (var id in new[] { "a", "b" })
+            await db.Collection("insumos").Document(id).SetAsync(new Insumo { Id = id, Nombre = id, Tipo = "Quimico", UnidadMedida = "ml", StockActual = 10 });
+        var stock = new StockService(db);
+        var receta = new[] { new RecetaInsumo { InsumoId = "a", DosisTeorica = 2 }, new RecetaInsumo { InsumoId = "b", DosisTeorica = 3 } };
+        var reales = new Dictionary<string, decimal> { ["a"] = 1 };
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => stock.ConsumirReceta("parcial", receta, reales));
+        Assert.Equal("Debe informar la justificación del desvío.", error.Message);
+        Assert.Equal(10, (await db.Collection("insumos").Document("a").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(10, (await db.Collection("insumos").Document("b").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Empty(await stock.ObtenerMovimientos());
+        Assert.Empty((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.False((await db.Collection("consumosEtapa").Document("parcial").GetSnapshotAsync()).Exists);
+        await stock.ConsumirReceta("parcial", receta, reales, "Menor uso");
+        await stock.ConsumirReceta("parcial", receta, reales, "Menor uso");
+        Assert.Equal(9, (await db.Collection("insumos").Document("a").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(7, (await db.Collection("insumos").Document("b").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(2, (await stock.ObtenerMovimientos()).Count);
+        var desvio = Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents).ConvertTo<DesvioConsumo>();
+        Assert.Equal("a", desvio.InsumoId);
+        Assert.Equal(2, desvio.Esperado);
+        Assert.Equal(1, desvio.Real);
+        Assert.Equal("Menor uso", desvio.Justificacion);
+    }
+
+    [LocalFirestoreFact]
+    public async Task ReintentoConDesvioCeroRecuperaReabastecimientoDeConsumoPositivo()
+    {
+        var db = Db();
+        await db.Collection("insumos").Document("a").SetAsync(new Insumo { Id = "a", Nombre = "a", Tipo = "Quimico", UnidadMedida = "ml", StockActual = 2, StockMinimo = 2, ReabastecimientoAutomatico = true });
+        await db.Collection("insumos").Document("b").SetAsync(new Insumo { Id = "b", Nombre = "b", Tipo = "Quimico", UnidadMedida = "ml", StockActual = 1, StockMinimo = 2, ReabastecimientoAutomatico = true });
+        await db.Collection("directivasReabastecimiento").Document("principal").SetAsync(new Dictionary<string, object> { ["ModoEmision"] = 123 });
+        var stock = new StockService(db);
+        var receta = new[] { new RecetaInsumo { InsumoId = "a", DosisTeorica = 1 }, new RecetaInsumo { InsumoId = "b", DosisTeorica = 1 } };
+        var reales = new Dictionary<string, decimal> { ["b"] = 0 };
+        await Assert.ThrowsAnyAsync<Exception>(() => stock.ConsumirReceta("reintento", receta, reales, "Sin uso"));
+        Assert.Equal(1, (await db.Collection("insumos").Document("a").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(1, (await db.Collection("insumos").Document("b").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Single(await stock.ObtenerMovimientos());
+        Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.True((await db.Collection("consumosEtapa").Document("reintento").GetSnapshotAsync()).Exists);
+        Assert.Empty((await db.Collection("alertasStock").GetSnapshotAsync()).Documents);
+        await db.Collection("directivasReabastecimiento").Document("principal").SetAsync(new DirectivaReabastecimiento());
+        await stock.ConsumirReceta("reintento", receta, reales, "Sin uso");
+        await stock.ConsumirReceta("reintento", receta, reales, "Sin uso");
+        Assert.Equal(1, (await db.Collection("insumos").Document("a").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(1, (await db.Collection("insumos").Document("b").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Single(await stock.ObtenerMovimientos());
+        Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.True((await db.Collection("alertasStock").Document("a").GetSnapshotAsync()).Exists);
+        Assert.False((await db.Collection("alertasStock").Document("b").GetSnapshotAsync()).Exists);
+    }
+
+    [LocalFirestoreFact]
     public async Task FinalizacionesConcurrentesRegistranCadaDesvioUnaSolaVez()
     {
         var db = Db();
