@@ -93,7 +93,7 @@ public sealed class InsumoCatalogIntegrationTests
             Assert.NotEmpty(token);
             async Task Post(string id, string name, bool crear, bool automatico, params string[] ids)
             {
-                var fields = new List<KeyValuePair<string, string>> { new("__RequestVerificationToken", token), new("crear", crear.ToString().ToLowerInvariant()), new("Id", id), new("Nombre", name), new("TipoId", herramienta.Id), new("Tipo", "Herramienta"), new("UnidadMedida", "unidad"), new("StockMinimo", "0"), new("CantidadReabastecimiento", "0") };
+                var fields = new List<KeyValuePair<string, string>> { new("__RequestVerificationToken", token), new("crear", crear.ToString().ToLowerInvariant()), new("Id", id), new("Nombre", name), new("TipoId", herramienta.Id), new("Tipo", "Herramienta"), new("UnidadMedida", "unidad"), new("StockMinimo", "1"), new("CantidadReabastecimiento", "1") };
                 if (automatico) fields.Add(new("ReabastecimientoAutomatico", "true"));
                 fields.AddRange(ids.Select(i => new KeyValuePair<string, string>("ProveedoresIds", i)));
                 var response = await client.PostAsync("/Insumos/Guardar", new FormUrlEncodedContent(fields));
@@ -116,7 +116,7 @@ public sealed class InsumoCatalogIntegrationTests
             item = (await service.Obtener(item.Id))!; Assert.False(item.ReabastecimientoAutomatico); Assert.Empty(item.ProveedoresIds);
             await Post("", "Otro", true, true, p1.Id);
             Assert.Single((await service.ObtenerTodos()).Where(x => x.Nombre == "Otro" && x.ReabastecimientoAutomatico && x.ProveedoresIds.Contains(p1.Id)));
-            Assert.True((await service.Guardar(new Insumo { Nombre = "Quimico exclusivo", TipoId = quimico.Id, Tipo = "Quimico", UnidadMedida = "ml" }, true)).EsExitoso);
+            Assert.True((await service.Guardar(new Insumo { Nombre = "Quimico exclusivo", TipoId = quimico.Id, Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, CantidadReabastecimiento = 1 }, true)).EsExitoso);
             var filtered = await client.GetAsync("/Insumos/Index?tipo=Herramienta");
             Assert.Equal(HttpStatusCode.OK, filtered.StatusCode);
             var html = await filtered.Content.ReadAsStringAsync();
@@ -138,7 +138,7 @@ public sealed class InsumoCatalogIntegrationTests
         var compras = new ComprasService(db);
         foreach (var estado in new[] { "PendienteAprobacion", "RevisionManual", "Enviada", "Confirmada", "Despachada", "Recibida", "Cancelada" })
         {
-            var item = new Insumo { Nombre = "Insumo " + estado };
+            var item = new Insumo { Nombre = "Insumo " + estado, StockMinimo = 1, CantidadReabastecimiento = 1 };
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
             await db.Collection("ordenesCompra").Document(estado).SetAsync(new OrdenCompra { Id = estado, Estado = estado, Items = new() { new OrdenCompraItem { InsumoId = item.Id, Cantidad = 1 } } });
             var resultado = await insumos.CambiarEstado(item.Id, "Inactivo");
@@ -158,7 +158,7 @@ public sealed class InsumoCatalogIntegrationTests
         var compras = new ComprasService(db);
         var proveedor = new Proveedor { RazonSocial = "Proveedor", IdentificacionTributaria = "30-00000001-5", Contacto = "1234567890", EmailOrdenes = "p@example.invalid" };
         Assert.True((await new ProveedorService(db).Guardar(proveedor, true)).EsExitoso);
-        var item = new Insumo { Nombre = "Insumo" };
+        var item = new Insumo { Nombre = "Insumo", StockMinimo = 1, CantidadReabastecimiento = 1 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         var solicitud = await EmitirSolicitud(compras, proveedor.Id, item.Id);
         Assert.True((await compras.RegistrarRespuesta(new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "1", Items = new() { new OrdenCompraItem { InsumoId = item.Id, PrecioUnitario = 1 } } })).EsExitoso);
@@ -180,7 +180,7 @@ public sealed class InsumoCatalogIntegrationTests
         Assert.True((await new ProveedorService(db).Guardar(proveedor, true)).EsExitoso);
         for (var n = 0; n < 20; n++)
         {
-            var item = new Insumo { Nombre = "Insumo " + n };
+            var item = new Insumo { Nombre = "Insumo " + n, StockMinimo = 1, CantidadReabastecimiento = 1 };
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
             var solicitud = await EmitirSolicitud(compras, proveedor.Id, item.Id);
             Assert.True((await compras.RegistrarRespuesta(new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "1", Items = new() { new OrdenCompraItem { InsumoId = item.Id, PrecioUnitario = 1 } } })).EsExitoso);
@@ -206,7 +206,7 @@ public sealed class InsumoCatalogIntegrationTests
         Assert.True((await new ProveedorService(db).Guardar(proveedor, true)).EsExitoso);
         for (var n = 0; n < 10; n++)
         {
-            var item = new Insumo { Nombre = "Insumo " + n };
+            var item = new Insumo { Nombre = "Insumo " + n, StockMinimo = 1, CantidadReabastecimiento = 1 };
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
             var solicitud = await EmitirSolicitud(compras, proveedor.Id, item.Id);
             Assert.True((await compras.RegistrarRespuesta(new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "1", Items = new() { new OrdenCompraItem { InsumoId = item.Id, PrecioUnitario = 1 } } })).EsExitoso);
@@ -228,7 +228,7 @@ public sealed class InsumoCatalogIntegrationTests
         var db = Db();
         await new TipoInsumoService(db).AsegurarTipoHerramienta();
         var service = new InsumoService(db);
-        var item = new Insumo { Nombre = "Herramienta", Tipo = "Herramienta", UnidadMedida = "unidad", ReabastecimientoAutomatico = true };
+        var item = new Insumo { Nombre = "Herramienta", Tipo = "Herramienta", UnidadMedida = "unidad", StockMinimo = 1, CantidadReabastecimiento = 1, ReabastecimientoAutomatico = true };
         var rechazo = await service.Guardar(item, true);
         Assert.False(rechazo.EsExitoso);
         Assert.Equal("Seleccione al menos un proveedor para el reabastecimiento automático.", rechazo.MensajeError);
@@ -247,7 +247,7 @@ public sealed class InsumoCatalogIntegrationTests
         var actual = (await service.Obtener(item.Id))!;
         Assert.True(actual.ReabastecimientoAutomatico);
         Assert.Equal(new[] { "p1", "p2" }, actual.ProveedoresIds);
-        var segundo = new Insumo { Nombre = "Otro", ReabastecimientoAutomatico = true, ProveedoresIds = new() { "p1" } };
+        var segundo = new Insumo { Nombre = "Otro", StockMinimo = 1, CantidadReabastecimiento = 1, ReabastecimientoAutomatico = true, ProveedoresIds = new() { "p1" } };
         Assert.True((await service.Guardar(segundo, true)).EsExitoso);
         Assert.Equal("p1", Assert.Single((await service.Obtener(segundo.Id))!.ProveedoresIds));
         item.ReabastecimientoAutomatico = false;
@@ -325,6 +325,7 @@ public sealed class InsumoCatalogIntegrationTests
 
             var esperadoActivo = new Dictionary<string, string>
             {
+                ["StockMaximo"] = "15",
                 ["Nombre"] = "Shampoo Neutro",
                 ["Tipo"] = "Quimico",
                 ["UnidadMedida"] = "ml",
@@ -490,7 +491,9 @@ public sealed class InsumoCatalogIntegrationTests
 
             async Task<HttpResponseMessage> PostGuardar(params (string Key, string Value)[] fields)
             {
-                var data = fields.Select(x => new KeyValuePair<string, string>(x.Key, x.Value)).Append(new("__RequestVerificationToken", token));
+                var data = fields.Select(x => new KeyValuePair<string, string>(x.Key, x.Value)).Append(new("__RequestVerificationToken", token)).ToList();
+                if (!fields.Any(x => x.Key == "StockMinimo")) data.Add(new("StockMinimo", "1"));
+                if (!fields.Any(x => x.Key == "CantidadReabastecimiento")) data.Add(new("CantidadReabastecimiento", "1"));
                 return await client.PostAsync("/Insumos/Guardar", new FormUrlEncodedContent(data));
             }
 
@@ -551,6 +554,7 @@ public sealed class InsumoCatalogIntegrationTests
             var ordenadosIds = new[] { p1.Id, p2.Id }.OrderBy(x => x, StringComparer.Ordinal).ToArray();
             var esperadoShampooInicial = new Dictionary<string, string>
             {
+                ["StockMaximo"] = "15",
                 ["Nombre"] = "Shampoo Neutro",
                 ["Tipo"] = "Quimico",
                 ["UnidadMedida"] = "ml",
@@ -570,7 +574,7 @@ public sealed class InsumoCatalogIntegrationTests
             {
                 (new[] { ("crear", "true"), ("Nombre", "   "), ("Tipo", "Quimico"), ("UnidadMedida", "ml") }, "El nombre del insumo es obligatorio."),
                 (new[] { ("crear", "true"), ("Nombre", "shampoo neutro"), ("Tipo", "Quimico"), ("UnidadMedida", "ml") }, "Ya existe un insumo con ese nombre."),
-                (new[] { ("crear", "true"), ("Nombre", "Cera"), ("Tipo", "Quimico"), ("UnidadMedida", "ml"), ("StockMinimo", "-1") }, "Los niveles de stock no pueden ser negativos."),
+                (new[] { ("crear", "true"), ("Nombre", "Cera"), ("Tipo", "Quimico"), ("UnidadMedida", "ml"), ("StockMinimo", "-1") }, "El stock mínimo debe ser mayor a cero."),
                 (new[] { ("crear", "true"), ("Nombre", "Cera"), ("Tipo", "Quimico"), ("UnidadMedida", "ml"), ("ReabastecimientoAutomatico", "true") }, "Seleccione al menos un proveedor para el reabastecimiento automático.")
             })
             {
@@ -608,6 +612,7 @@ public sealed class InsumoCatalogIntegrationTests
 
             var despuesEdicion = new Dictionary<string, string>
             {
+                ["StockMaximo"] = "28",
                 ["Nombre"] = "Shampoo Premium",
                 ["Tipo"] = "Quimico",
                 ["UnidadMedida"] = "ml",
@@ -634,6 +639,7 @@ public sealed class InsumoCatalogIntegrationTests
             var cera = (await insumoService.ObtenerTodos()).Single(x => x.Nombre == "Cera Liquida");
             var esperadoCera = new Dictionary<string, string>
             {
+                ["StockMaximo"] = "7",
                 ["Nombre"] = "Cera Liquida",
                 ["Tipo"] = "Quimico",
                 ["UnidadMedida"] = "l",
