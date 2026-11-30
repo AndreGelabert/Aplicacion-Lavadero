@@ -122,6 +122,26 @@ public class EstadisticasPanelTests
     }
 
     [Fact]
+    public void ConsumosConservanOrdenPrimerDuplicadoEIdsDesconocidos()
+    {
+        var desde = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var insumos = new[] {
+            new Insumo { Id = "a", Nombre = "Primero", UnidadMedida = "litros", Estado = "Inactivo" },
+            new Insumo { Id = "a", Nombre = "Segundo", UnidadMedida = "kilos" }
+        };
+        var movimientos = new[] {
+            new MovimientoStock { InsumoId = "z", Tipo = "ConsumoEtapa", Cantidad = -2, Fecha = desde },
+            new MovimientoStock { InsumoId = "a", Tipo = "ConsumoEtapa", Cantidad = -2, Fecha = desde },
+            new MovimientoStock { InsumoId = "x", Tipo = "ConsumoEtapa", Cantidad = 1, Fecha = desde }
+        };
+        var consumos = EstadisticasPanel.Calcular(Array.Empty<Lavado>(), insumos, movimientos, desde, desde.AddDays(1)).Consumos;
+        Assert.Collection(consumos,
+            c => { Assert.Equal("Primero", c.Nombre); Assert.Equal("litros", c.Unidad); Assert.Equal(2m, c.Cantidad); },
+            c => { Assert.Equal("z", c.Nombre); Assert.Equal("", c.Unidad); Assert.Equal(2m, c.Cantidad); },
+            c => { Assert.Equal("x", c.Nombre); Assert.Equal("", c.Unidad); Assert.Null(c.Cantidad); });
+    }
+
+    [Fact]
     public void ConsumoHistoricoConservaNombreYUnidadDeInsumoInactivo()
     {
         var desde = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);

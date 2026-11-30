@@ -25,6 +25,7 @@ public sealed class EstadisticasPanel
     {
         var lista = lavados.ToArray();
         var todosInsumos = insumos.ToArray();
+        var insumosPorId = todosInsumos.ToLookup(i => i.Id);
         var inventario = todosInsumos.Where(i => i.Estado == "Activo").ToArray();
         var historial = movimientos.ToArray();
         var consumos = EstadisticasCalculo.Consumos(historial.Where(m => m.Fecha >= desde && m.Fecha < hasta));
@@ -34,7 +35,10 @@ public sealed class EstadisticasPanel
             InsumosActivos = inventario.Length,
             Rotaciones = todosInsumos.Select(i => new RotacionPanel { Nombre = i.Nombre, Valor = EstadisticasCalculo.Rotacion(i, historial.Where(m => m.InsumoId == i.Id), desde, hasta) }).ToArray(),
             Alertas = EstadisticasCalculo.Alertas(inventario),
-            Consumos = consumos.Select(c => new ConsumoPanel { Nombre = todosInsumos.FirstOrDefault(i => i.Id == c.InsumoId)?.Nombre ?? c.InsumoId, Cantidad = c.Cantidad >= 0 ? c.Cantidad : null, Unidad = todosInsumos.FirstOrDefault(i => i.Id == c.InsumoId)?.UnidadMedida ?? "" }).ToArray()
+            Consumos = consumos.Select(c => {
+                var insumo = insumosPorId[c.InsumoId].FirstOrDefault();
+                return new ConsumoPanel { Nombre = insumo?.Nombre ?? c.InsumoId, Cantidad = c.Cantidad >= 0 ? c.Cantidad : null, Unidad = insumo?.UnidadMedida ?? "" };
+            }).ToArray()
         };
     }
 }
