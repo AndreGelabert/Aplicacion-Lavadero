@@ -393,8 +393,12 @@ Para ejecutar pruebas unitarias de backend que no requieren emuladores de base d
 
 - **Directorio de ejecución**: Raíz del repositorio o `Firebase.Tests/`.
 - **Requisitos**: .NET 9.0 SDK instalado.
+- Para `ExportacionInformesServiceTests`, el ejecutable `pdftotext` debe estar disponible en `PATH`; las pruebas lo usan para extraer y verificar el texto de los PDF generados.
 
 ```powershell
+# Ejecutar las pruebas de exportación de informes desde la raíz del repositorio
+dotnet test Firebase.Tests/Firebase.Tests.csproj --filter "FullyQualifiedName~ExportacionInformesServiceTests"
+
 # Ejecutar todas las pruebas unitarias de servicios y seguridad (sin emuladores)
 dotnet test Firebase.Tests/Firebase.Tests.csproj --filter "FullyQualifiedName~Services|FullyQualifiedName~Security"
 
