@@ -46,6 +46,7 @@ public class InformesController : Controller
     }
 
     [HttpPost]
+    [RequestFormLimits(ValueLengthLimit = 16 * 1024 * 1024)]
     [ValidateAntiForgeryToken]
     public IActionResult Exportar(string? token, string? formato)
     {

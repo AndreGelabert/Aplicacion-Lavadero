@@ -89,6 +89,13 @@ public class InformesControllerTests
             }
             else Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
         }
+        var grande = new InformeVista { Tipo = "consumo", Consumos = Enumerable.Range(0, 50000).Select(i => new ConsumoInforme($"orden-{i}", "Lavado", "Jabón", "ml", 2)).ToArray() };
+        var tokenGrande = protector.Protect(JsonSerializer.Serialize(grande), TimeSpan.FromMinutes(20));
+        Assert.True(tokenGrande.Length > 4 * 1024 * 1024);
+        var exportacionGrande = await Export("admin", tokenGrande, "excel");
+        Assert.Equal(HttpStatusCode.OK, exportacionGrande.StatusCode);
+        using (var libroGrande = new ClosedXML.Excel.XLWorkbook(new MemoryStream(await exportacionGrande.Content.ReadAsByteArrayAsync())))
+            Assert.Equal("orden-49999", libroGrande.Worksheet(1).Cell(50002, 1).GetString());
         var justificaciones = protector.Protect(JsonSerializer.Serialize(new InformeVista { Tipo = "desvios" }), TimeSpan.FromMinutes(20));
         foreach (var formato in new[] { "excel", "pdf" })
         {
