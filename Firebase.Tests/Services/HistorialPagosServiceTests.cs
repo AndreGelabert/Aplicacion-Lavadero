@@ -40,6 +40,36 @@ public class HistorialPagosServiceTests
     }
 
     [Fact]
+    public void FechasExtremasSeConviertenSinExcepcion()
+    {
+        var maximo = HistorialPagosService.Calcular(Datos(), new FiltrosHistorialPagos { Desde = DateTime.MaxValue.Date });
+        Assert.Empty(maximo.Pagos);
+        Assert.Equal(0, maximo.CantidadTotal);
+        Assert.Equal(0, maximo.Total);
+        var minimo = HistorialPagosService.Calcular(Datos(), new FiltrosHistorialPagos { Desde = DateTime.MinValue });
+        Assert.Equal(new[] { "3", "2", "1" }, minimo.Pagos.Select(p => p.Pago.Id));
+        Assert.Equal(3, minimo.CantidadTotal);
+        Assert.Equal(60, minimo.Total);
+        var hasta = HistorialPagosService.Calcular(Datos(), new FiltrosHistorialPagos { Hasta = DateTime.MaxValue.Date.AddDays(-1) });
+        Assert.Equal(new[] { "3", "2", "1" }, hasta.Pagos.Select(p => p.Pago.Id));
+        Assert.Equal(3, hasta.CantidadTotal);
+        Assert.Equal(60, hasta.Total);
+    }
+
+    [Fact]
+    public void FiltraMedioSinDistinguirMayusculasYOrdena()
+    {
+        var asc = HistorialPagosService.Calcular(Datos(), new FiltrosHistorialPagos { MedioPago = " eFeCtIvO ", Orden = "fechaAsc" });
+        Assert.Equal(new[] { "1", "2" }, asc.Pagos.Select(p => p.Pago.Id));
+        Assert.Equal(2, asc.CantidadTotal);
+        Assert.Equal(30, asc.Total);
+        var desc = HistorialPagosService.Calcular(Datos(), new FiltrosHistorialPagos { Orden = "montoDesc" });
+        Assert.Equal(new[] { "3", "2", "1" }, desc.Pagos.Select(p => p.Pago.Id));
+        Assert.Equal(3, desc.CantidadTotal);
+        Assert.Equal(60, desc.Total);
+    }
+
+    [Fact]
     public void PorDefectoOrdenaPorFechaDescendenteYPermiteEstadoVacio()
     {
         var todos = HistorialPagosService.Calcular(Datos(), new FiltrosHistorialPagos());
