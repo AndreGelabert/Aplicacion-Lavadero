@@ -298,12 +298,12 @@ internal sealed class TurnoService(FirestoreDb db)
 
     internal record BookingAuthorization(string Phone, string Incarnation, long Revision, string Selection, int Tolerance);
 
-    internal Task<bool> Reservar(SnapshotRequest input) => ReservarCore(input, null).ContinueWith(t => t.Result.Success);
+    internal async Task<bool> Reservar(SnapshotRequest input) => (await ReservarCore(input, null)).Success;
 
     internal Task<TurnoBookingResult> ReservarConDetalle(SnapshotRequest input) => ReservarCore(input, null);
 
-    internal Task<bool> ReservarWhatsApp(SnapshotRequest input, BookingAuthorization authorization) =>
-        ReservarWhatsAppConDetalle(input, authorization).ContinueWith(t => t.Result.Success);
+    internal async Task<bool> ReservarWhatsApp(SnapshotRequest input, BookingAuthorization authorization) =>
+        (await ReservarWhatsAppConDetalle(input, authorization)).Success;
 
     internal Task<TurnoBookingResult> ReservarWhatsAppConDetalle(SnapshotRequest input, BookingAuthorization authorization)
     {
