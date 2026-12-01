@@ -194,6 +194,8 @@ builder.Services.AddScoped<Firebase.Services.ICarQueryService>(provider => new F
     provider.GetRequiredService<Firebase.Services.IApprovedVehicleCatalogue>()));
 
 builder.Services.AddScoped<EstadisticasPanel>();
+builder.Services.AddScoped<InformesService>();
+builder.Services.AddScoped<ExportacionInformesService>();
 builder.Services.AddScoped<AuditService>();
 builder.Services.AddScoped<AuditQueryService>();
 builder.Services.AddScoped<IAuditWriter>(provider => provider.GetRequiredService<AuditService>());
@@ -222,6 +224,7 @@ builder.Services.AddScoped<TurnoInicioRecursosService>();
 builder.Services.AddScoped<TurnoNoShowSweep>();
 builder.Services.AddScoped<TurnoWebBookingAdapter>();
 builder.Services.AddSingleton<TurnoFormIdentity>();
+builder.Services.AddScoped<Firebase.Services.HistorialPagosService>();
 builder.Services.AddScoped<Firebase.Services.LavadoService>();
 builder.Services.AddScoped<Firebase.Services.LavadoCreationService>();
 builder.Services.AddScoped<Firebase.Services.LavadoAssociatedClientService>();

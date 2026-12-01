@@ -1,0 +1,135 @@
+using Firebase.Models;
+using Firebase.Services;
+
+namespace Firebase.Tests.Services;
+
+public class InformesServiceTests
+{
+    [Firebase.Tests.Integration.LocalFirestoreFact]
+    public async Task InventarioCuentaSoloMovimientosDelPeriodoInclusoCantidadCeroSinCatalogo()
+    {
+        var db = new Google.Cloud.Firestore.FirestoreDbBuilder { ProjectId = "demo-informes-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = Google.Api.Gax.EmulatorDetection.EmulatorOnly }.Build();
+        var inicio = new DateTime(2025, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        async Task Registrar(string id, DateTime fecha, double cantidad) => await db.Collection("movimientosStock").Document(id).SetAsync(new Dictionary<string, object> { ["Id"] = id, ["InsumoId"] = "sin-catalogo", ["Fecha"] = fecha, ["Tipo"] = "MermaCancelacion", ["Cantidad"] = cantidad, ["SaldoResultante"] = 7.0 });
+        await Registrar("antes", inicio.AddTicks(-10), 1);
+        await Registrar("hasta", inicio.AddDays(1), 1);
+        var servicio = new InformesService(db);
+        var sinMovimientos = await servicio.Obtener("inventario", inicio, inicio.AddDays(1));
+        Assert.False(sinMovimientos.HayMovimientosInventario);
+        Assert.Empty(sinMovimientos.Balances);
+        await Registrar("cero", inicio, 0);
+        var conMovimiento = await servicio.Obtener("inventario", inicio, inicio.AddDays(1));
+        Assert.True(conMovimiento.HayMovimientosInventario);
+        var fila = Assert.Single(conMovimiento.Balances);
+        Assert.Equal("sin-catalogo", fila.Insumo);
+        Assert.Equal(0, fila.Entradas);
+        Assert.Equal(0, fila.Salidas);
+        Assert.Null(fila.Inicial);
+        Assert.Null(fila.Final);
+    }
+
+    [Fact]
+    public void InformeDeDesviosExponeEvidenciaConfirmadaSeparadaDeJustificaciones()
+    {
+        var propiedad = typeof(InformeVista).GetProperty("Desvios");
+        Assert.NotNull(propiedad);
+        Assert.NotNull(typeof(InformeVista).GetProperty("Justificaciones"));
+    }
+
+    [Fact]
+    public void ConsumoAgrupaPorOrdenServicioEInsumoYFiltraFechas()
+    {
+        var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var lavado = new Lavado { Id="orden", Estado="Realizado", ClienteId="c", VehiculoId="v", Servicios = new() { new ServicioEnLavado { ServicioId="servicio", ServicioNombre="Lavado", Etapas = new() { new EtapaEnLavado { EtapaId="etapa" } } } } };
+        var movimientos = new[] {
+            new MovimientoStock { Fecha=inicio, Tipo="ConsumoEtapa", ReferenciaId="orden_servicio_etapa", InsumoId="i", Cantidad=-2 },
+            new MovimientoStock { Fecha=inicio.AddHours(1), Tipo="ConsumoEtapa", ReferenciaId="orden_servicio_servicio", InsumoId="i", Cantidad=-3 },
+            new MovimientoStock { Fecha=inicio.AddDays(1), Tipo="ConsumoEtapa", ReferenciaId="orden_servicio_etapa", InsumoId="i", Cantidad=-9 },
+            new MovimientoStock { Fecha=inicio, Tipo="IngresoManual", InsumoId="i", Cantidad=20 }
+        };
+        var reporte = InformesService.Consumo(movimientos, new[] { lavado }, new[] { new Insumo { Id="i", Nombre="Jabón", UnidadMedida="ml" } }, inicio, inicio.AddDays(1));
+        var fila = Assert.Single(reporte);
+        Assert.Equal("orden", fila.Orden); Assert.Equal("Lavado", fila.Servicio); Assert.Equal("Jabón", fila.Insumo); Assert.Equal("ml", fila.Unidad); Assert.Equal(5, fila.Cantidad);
+    }
+
+    [Fact]
+    public void InventarioIncluyeCatalogoSinMovimientosYSaldosDesconocidos()
+    {
+        var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var filas = InformesService.Inventario(Array.Empty<MovimientoStock>(), new[] { new Insumo { Id="i", Nombre="Jabón", StockActual=42 } }, inicio, inicio.AddDays(1));
+        var fila = Assert.Single(filas);
+        Assert.Equal("Jabón", fila.Insumo);
+        Assert.Null((object?)fila.Inicial); Assert.Null((object?)fila.Final);
+        Assert.Equal(0, fila.Entradas); Assert.Equal(0, fila.Salidas);
+    }
+
+    [Fact]
+    public void InventarioNoInventaOrdenParaMovimientosSimultaneosNiUsaMermaSinEfecto()
+    {
+        var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var movimientos = new[] {
+            new MovimientoStock { InsumoId="i", Fecha=inicio, Cantidad=5, SaldoResultante=15 },
+            new MovimientoStock { InsumoId="i", Fecha=inicio, Cantidad=-3, SaldoResultante=12 },
+            new MovimientoStock { InsumoId="j", Fecha=inicio, Tipo="MermaCancelacion", Cantidad=0, SaldoResultante=99 }
+        };
+        var filas = InformesService.Inventario(movimientos, Array.Empty<Insumo>(), inicio, inicio.AddDays(1));
+        Assert.Equal(2, filas.Length);
+        Assert.Null((object?)filas[0].Inicial); Assert.Null((object?)filas[0].Final);
+        Assert.Equal(5, filas[0].Entradas); Assert.Equal(3, filas[0].Salidas);
+        Assert.Null((object?)filas[1].Inicial); Assert.Null((object?)filas[1].Final);
+    }
+
+    [Fact]
+    public void JustificacionesIncluyenSoloConsumosConTextoEnElPeriodo()
+    {
+        var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var movimientos = new[] {
+            new MovimientoStock { Fecha=inicio, Tipo="ConsumoEtapa", InsumoId="i", ReferenciaId="orden_servicio_etapa", Cantidad=-2, Justificacion="Uso extra" },
+            new MovimientoStock { Fecha=inicio, Tipo="ConsumoEtapa", InsumoId="i", Justificacion="  " },
+            new MovimientoStock { Fecha=inicio, Tipo="IngresoManual", Justificacion="otro" },
+            new MovimientoStock { Fecha=inicio.AddDays(1), Tipo="ConsumoEtapa", Justificacion="fuera" }
+        };
+        var fila = Assert.Single(InformesService.Justificaciones(movimientos, new[] { new Insumo { Id="i", Nombre="Jabón", UnidadMedida="ml" } }, inicio, inicio.AddDays(1)));
+        Assert.Equal("orden_servicio_etapa", fila.Referencia); Assert.Equal("Jabón", fila.Insumo); Assert.Equal(2, fila.Cantidad); Assert.Equal("Uso extra", fila.Justificacion);
+    }
+
+    [Fact]
+    public void InventarioNoAfirmaSaldosCuandoLaSecuenciaRegistradaEsInconsistente()
+    {
+        var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var movimientos = new[] {
+            new MovimientoStock { InsumoId="i", Fecha=inicio, Cantidad=5, SaldoResultante=15 },
+            new MovimientoStock { InsumoId="i", Fecha=inicio.AddHours(1), Cantidad=-3, SaldoResultante=9 }
+        };
+        var fila = Assert.Single(InformesService.Inventario(movimientos, Array.Empty<Insumo>(), inicio, inicio.AddDays(1)));
+        Assert.Null(fila.Inicial); Assert.Null(fila.Final);
+        Assert.Equal(5, fila.Entradas); Assert.Equal(3, fila.Salidas);
+    }
+
+    [Fact]
+    public void InventarioNoAfirmaSaldoFinalSiHayMovimientosPosterioresSimultaneos()
+    {
+        var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var movimientos = new[] {
+            new MovimientoStock { InsumoId="i", Fecha=inicio, Cantidad=5, SaldoResultante=15 },
+            new MovimientoStock { InsumoId="i", Fecha=inicio.AddHours(1), Cantidad=-3, SaldoResultante=12 },
+            new MovimientoStock { InsumoId="i", Fecha=inicio.AddHours(1), Cantidad=2, SaldoResultante=14 }
+        };
+        var fila = Assert.Single(InformesService.Inventario(movimientos, Array.Empty<Insumo>(), inicio, inicio.AddDays(1)));
+        Assert.Null(fila.Inicial); Assert.Null(fila.Final);
+    }
+
+    [Fact]
+    public void InventarioResumeEntradasSalidasYSaldoDelPeriodo()
+    {
+        var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var movimientos = new[] {
+            new MovimientoStock { InsumoId="i", Fecha=inicio, Cantidad=5, SaldoResultante=15 },
+            new MovimientoStock { InsumoId="i", Fecha=inicio.AddHours(1), Cantidad=-3, SaldoResultante=12 },
+            new MovimientoStock { InsumoId="i", Fecha=inicio.AddDays(1), Cantidad=4, SaldoResultante=16 }
+        };
+        var fila = Assert.Single(InformesService.Inventario(movimientos, new[] { new Insumo { Id="i", Nombre="Jabón", UnidadMedida="ml" } }, inicio, inicio.AddDays(1)));
+        Assert.Equal(10, fila.Inicial); Assert.Equal(5, fila.Entradas); Assert.Equal(3, fila.Salidas); Assert.Equal(12, fila.Final);
+        Assert.Empty(InformesService.Inventario(movimientos, Array.Empty<Insumo>(), inicio.AddDays(2), inicio.AddDays(3)));
+    }
+}

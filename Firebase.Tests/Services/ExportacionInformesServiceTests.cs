@@ -1,0 +1,236 @@
+using Firebase.Models;
+using Firebase.Services;
+
+namespace Firebase.Tests.Services;
+
+public class ExportacionInformesServiceTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InventarioSinMovimientosInformaEnAmbosFormatosYConservaFilas(bool catalogo)
+    {
+        var informe = new InformeVista { Tipo = "inventario", Balances = catalogo ? [new BalanceInforme("Jabón", "ml", null, 0, 0, null)] : [] };
+        var servicio = new ExportacionInformesService();
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(servicio.Generar(informe, "excel")));
+        var celdas = libro.Worksheet(1).CellsUsed().Select(c => c.GetString()).ToArray();
+        Assert.Contains("No se registraron movimientos en el período.", celdas);
+        Assert.Equal(catalogo, celdas.Contains("Jabón"));
+        if (catalogo) Assert.Contains("Desconocido", celdas);
+        var directorio = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directorio);
+        try
+        {
+            var archivo = Path.Combine(directorio, "informe.pdf");
+            await File.WriteAllBytesAsync(archivo, servicio.Generar(informe, "pdf"));
+            var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+            inicio.ArgumentList.Add("-enc"); inicio.ArgumentList.Add("UTF-8"); inicio.ArgumentList.Add(archivo); inicio.ArgumentList.Add("-");
+            using var proceso = System.Diagnostics.Process.Start(inicio)!;
+            var textoTask = proceso.StandardOutput.ReadToEndAsync();
+            var errorTask = proceso.StandardError.ReadToEndAsync();
+            await proceso.WaitForExitAsync();
+            var texto = await textoTask;
+            Assert.True(proceso.ExitCode == 0, await errorTask);
+            Assert.Contains("No se registraron movimientos en el período.", texto);
+            Assert.Equal(catalogo, texto.Contains("Jabón"));
+            if (catalogo) Assert.Contains("Desconocido", texto);
+        }
+        finally { Directory.Delete(directorio, true); }
+    }
+
+    [Fact]
+    public void ExportacionNoDependeDeQuestPdfCommunity()
+    {
+        Assert.DoesNotContain(typeof(ExportacionInformesService).Assembly.GetReferencedAssemblies(), x => x.Name == "QuestPDF");
+    }
+
+    [Fact]
+    public void PdfUtilizaFuenteIncluidaEnLaAplicacion()
+    {
+        Assert.Contains("Firebase.Assets.Fonts.Lato-Regular.ttf", typeof(ExportacionInformesService).Assembly.GetManifestResourceNames());
+        var pdf = new ExportacionInformesService().Generar(new InformeVista(), "pdf");
+        Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(pdf, 0, 4));
+    }
+
+    [Fact]
+    public void GeneraArchivosRealesParaAmbosFormatos()
+    {
+        var informe = new InformeVista { Tipo = "consumo", Desde = new DateTime(2025, 1, 1), Hasta = new DateTime(2025, 1, 2), Consumos = new[] { new ConsumoInforme("orden", "Lavado", "Jabón", "ml", 5) } };
+        var tipo = typeof(InformesService).Assembly.GetType("Firebase.Services.ExportacionInformesService");
+        Assert.NotNull(tipo);
+        var servicio = Activator.CreateInstance(tipo);
+        var generar = tipo.GetMethod("Generar")!;
+        var pdf = (byte[])generar.Invoke(servicio, new object[] { informe, "pdf" })!;
+        var excel = (byte[])generar.Invoke(servicio, new object[] { informe, "excel" })!;
+        Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(pdf, 0, 4));
+        Assert.Equal(new byte[] { 0x50, 0x4b }, excel.Take(2));
+    }
+
+    [Fact]
+    public void ExcelIncluyeAdvertenciaSobreLimitacionesHistoricas()
+    {
+        var informe = new InformeVista { Tipo = "inventario", Balances = new[] { new BalanceInforme("Jabón", "ml", null, 0, 0, null) } };
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExportacionInformesService().Generar(informe, "excel")));
+        Assert.Contains(libro.Worksheet(1).CellsUsed(), c => c.GetString().Contains("historia", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ExcelMuestraSaldosDesconocidosSinConvertirlosEnCero()
+    {
+        var informe = new InformeVista { Tipo = "inventario", Balances = new[] { new BalanceInforme("Jabón", "ml", null, 0, 0, null) } };
+        var bytes = new ExportacionInformesService().Generar(informe, "excel");
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(bytes));
+        var hoja = libro.Worksheet(1);
+        Assert.Equal("Desconocido", hoja.Cell(3, 3).GetString());
+        Assert.Equal("Desconocido", hoja.Cell(3, 6).GetString());
+        Assert.Equal(0, hoja.Cell(3, 4).GetDouble());
+        Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(new ExportacionInformesService().Generar(informe, "pdf"), 0, 4));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task PdfReflejaDatosYAdvertenciaDeJustificaciones(bool tieneDesvio, bool tieneJustificacion)
+    {
+        var informe = new InformeVista { Tipo = "desvios", Desde = new DateTime(2025, 1, 1), Hasta = new DateTime(2025, 1, 2), Justificaciones = tieneJustificacion ? [new(new DateTime(2025, 1, 2, 13, 14, 15), "orden-42", "Jabón", "ml", 2.5m, "Derrame")] : [], Desvios = tieneDesvio ? [new(new DateTime(2025, 1, 2, 13, 14, 15), "orden-cero", "Champú", "ml", 7.25m, 0, "Sin uso"), new(new DateTime(2025, 1, 2, 13, 14, 15), "orden-extra", "Cera", "ml", 4, 9.5m, "Uso extra")] : [] };
+        var bytes = new ExportacionInformesService().Generar(informe, "pdf");
+        var directorio = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directorio);
+        try
+        {
+            var archivo = Path.Combine(directorio, "informe.pdf");
+            await File.WriteAllBytesAsync(archivo, bytes);
+            var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+            inicio.ArgumentList.Add("-enc");
+            inicio.ArgumentList.Add("UTF-8");
+            inicio.ArgumentList.Add(archivo);
+            inicio.ArgumentList.Add("-");
+            using var proceso = System.Diagnostics.Process.Start(inicio)!;
+            var textoTask = proceso.StandardOutput.ReadToEndAsync();
+            var errorTask = proceso.StandardError.ReadToEndAsync();
+            await proceso.WaitForExitAsync();
+            var texto = await textoTask;
+            var error = await errorTask;
+            Assert.True(proceso.ExitCode == 0, error);
+            foreach (var valor in new[] { "Desvíos confirmados y justificaciones de consumo", "01/01/2025", "02/01/2025", "no identifican necesariamente desvíos", "Desvíos de consumo registrados", "Justificaciones de consumo registradas (desvío no inferido)" })
+                Assert.True(texto.Contains(valor), $"Falta: {valor}\nTexto extraído:\n{texto}");
+            var inicioDesvios = texto.IndexOf("Desvíos de consumo registrados", StringComparison.Ordinal);
+            var inicioJustificaciones = texto.IndexOf("Justificaciones de consumo registradas (desvío no inferido)", StringComparison.Ordinal);
+            Assert.True(inicioDesvios >= 0 && inicioDesvios < inicioJustificaciones);
+            var seccionDesvios = texto[inicioDesvios..inicioJustificaciones];
+            var seccionJustificaciones = texto[inicioJustificaciones..];
+            Assert.Equal(!tieneDesvio, seccionDesvios.Contains("No hay desvíos registrados para los filtros seleccionados."));
+            Assert.Equal(!tieneJustificacion, seccionJustificaciones.Contains("No hay datos para los filtros seleccionados."));
+            Assert.DoesNotContain("No hay datos para los filtros seleccionados.", seccionDesvios);
+            Assert.DoesNotContain("No hay desvíos registrados para los filtros seleccionados.", seccionJustificaciones);
+            Assert.Equal(!tieneDesvio, texto.Contains("No hay desvíos registrados para los filtros seleccionados."));
+            Assert.Equal(!tieneJustificacion, texto.Contains("No hay datos para los filtros seleccionados."));
+            if (tieneJustificacion)
+                foreach (var valor in new[] { "2025-01-02 13:14:15", "orden-42", "Jabón", "2.5", "ml", "Derrame" }) Assert.Contains(valor, texto);
+            else Assert.DoesNotContain("orden-42", texto);
+            if (tieneDesvio)
+            {
+                Assert.Contains("2025-01-02", texto);
+                Assert.Contains("13:14:15", texto);
+                Assert.Matches(@"(?s)orden-cero\s+Champú\s+7\.25\s+0\s+ml\s+Sin uso", texto);
+                Assert.Matches(@"(?s)orden-extra\s+Cera\s+4\s+9\.5\s+ml\s+Uso extra", texto);
+            }
+            else Assert.DoesNotContain("orden-cero", texto);
+        }
+        finally { Directory.Delete(directorio, true); }
+    }
+
+    [Fact]
+    public void ExcelExportaJustificacionesDeLaVistaPrevia()
+    {
+        var informe = new InformeVista { Tipo = "desvios", Justificaciones = [new(new DateTime(2025, 1, 2, 13, 14, 15), "orden-42", "Jabón", "ml", 2.5m, "Derrame")] };
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExportacionInformesService().Generar(informe, "excel")));
+        var hoja = libro.Worksheet(1);
+        Assert.StartsWith("Informe Desvíos confirmados y justificaciones de consumo", hoja.Cell(1, 1).GetString());
+        var fila = hoja.CellsUsed().Single(c => c.GetString() == "orden-42").Address.RowNumber;
+        Assert.Equal("2025-01-02 13:14:15", hoja.Cell(fila, 1).GetString());
+        Assert.Equal("orden-42", hoja.Cell(fila, 2).GetString());
+        Assert.Equal("Jabón", hoja.Cell(fila, 3).GetString());
+        Assert.Equal(2.5, hoja.Cell(fila, 4).GetDouble());
+        Assert.Equal("ml", hoja.Cell(fila, 5).GetString());
+        Assert.Equal("Derrame", hoja.Cell(fila, 6).GetString());
+        Assert.Contains(hoja.CellsUsed(), c => c.GetString().Contains("no identifican necesariamente desvíos"));
+    }
+
+    [Fact]
+    public void ExcelExportaDesvioCeroYJustificacionHistoricaPorSeparado()
+    {
+        var informe = new InformeVista { Tipo = "desvios", Desvios = [new(new DateTime(2025, 1, 2), "orden", "Jabón", "ml", 2, 0, "No usado")], Justificaciones = [new(new DateTime(2025, 1, 1), "histórico", "Jabón", "ml", 1, "Texto")] };
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExportacionInformesService().Generar(informe, "excel")));
+        var hoja = libro.Worksheet(1);
+        var historico = hoja.CellsUsed().Single(c => c.GetString() == "histórico").Address.RowNumber;
+        var desvio = hoja.CellsUsed().Single(c => c.GetString() == "orden").Address.RowNumber;
+        Assert.True(desvio < historico);
+        Assert.Equal(2, hoja.Cell(desvio, 4).GetDouble());
+        Assert.Equal(0, hoja.Cell(desvio, 5).GetDouble());
+        Assert.Equal("No usado", hoja.Cell(desvio, 7).GetString());
+        Assert.Contains(hoja.CellsUsed(), c => c.GetString().Contains("desvío desconocido"));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ExcelDistingueSeccionesYEstadosVacios(bool tieneDesvio, bool tieneJustificacion)
+    {
+        var informe = new InformeVista { Tipo = "desvios", Desvios = tieneDesvio ? [new(new DateTime(2025, 1, 2), "orden", "Jabón", "ml", 2, 0, "No usado")] : [], Justificaciones = tieneJustificacion ? [new(new DateTime(2025, 1, 1), "histórico", "Cera", "kg", 1.5m, "Texto")] : [] };
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExportacionInformesService().Generar(informe, "excel")));
+        var celdas = libro.Worksheet(1).CellsUsed().Select(c => c.GetString()).ToArray();
+        Assert.Contains("Desvíos de consumo registrados", celdas);
+        Assert.Contains("Justificaciones de consumo registradas (desvío no inferido)", celdas);
+        Assert.Contains(InformeVista.LimitacionDesvios, celdas);
+        var hoja = libro.Worksheet(1);
+        var filaLimitacion = hoja.CellsUsed().Single(c => c.GetString() == InformeVista.LimitacionDesvios).Address.RowNumber;
+        var filaDesvios = hoja.CellsUsed().Single(c => c.GetString() == "Desvíos de consumo registrados").Address.RowNumber;
+        Assert.True(filaLimitacion < filaDesvios);
+        var filaJustificaciones = hoja.CellsUsed().Single(c => c.GetString() == "Justificaciones de consumo registradas (desvío no inferido)").Address.RowNumber;
+        Assert.True(filaDesvios < filaJustificaciones);
+        var seccionDesvios = hoja.CellsUsed().Where(c => c.Address.RowNumber > filaDesvios && c.Address.RowNumber < filaJustificaciones).Select(c => c.GetString()).ToArray();
+        var seccionJustificaciones = hoja.CellsUsed().Where(c => c.Address.RowNumber > filaJustificaciones).Select(c => c.GetString()).ToArray();
+        Assert.Equal(!tieneDesvio, seccionDesvios.Contains("No hay desvíos registrados para los filtros seleccionados."));
+        Assert.Equal(!tieneJustificacion, seccionJustificaciones.Contains("No hay datos para los filtros seleccionados."));
+        Assert.DoesNotContain("No hay datos para los filtros seleccionados.", seccionDesvios);
+        Assert.DoesNotContain("No hay desvíos registrados para los filtros seleccionados.", seccionJustificaciones);
+        Assert.Equal(!tieneDesvio, celdas.Contains("No hay desvíos registrados para los filtros seleccionados."));
+        Assert.Equal(!tieneJustificacion, celdas.Contains("No hay datos para los filtros seleccionados."));
+        if (tieneDesvio) foreach (var valor in new[] { "2025-01-02 00:00:00", "orden", "Jabón", "2", "0", "ml", "No usado" }) Assert.Contains(valor, celdas);
+        if (tieneJustificacion)
+        {
+            foreach (var valor in new[] { "2025-01-01 00:00:00", "histórico", "Cera", "kg", "Texto" }) Assert.Contains(valor, celdas);
+            var fila = hoja.CellsUsed().Single(c => c.GetString() == "histórico").Address.RowNumber;
+            Assert.Equal(1.5, hoja.Cell(fila, 4).GetDouble());
+        }
+    }
+
+    [Fact]
+    public void ExcelVacioInformaAusenciaDeDatos()
+    {
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExportacionInformesService().Generar(new InformeVista(), "excel")));
+        Assert.Contains(libro.Worksheet(1).CellsUsed(), c => c.GetString() == "No hay datos para los filtros seleccionados.");
+    }
+
+    [Fact]
+    public void ExcelConservaDatosYValoresNumericos()
+    {
+        var informe = new InformeVista { Tipo = "inventario", Desde = new DateTime(2025, 1, 1), Hasta = new DateTime(2025, 1, 2), Balances = new[] { new BalanceInforme("Jabón", "ml", 10, 5, 3, 12) } };
+        var bytes = new ExportacionInformesService().Generar(informe, "excel");
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(bytes));
+        var hoja = libro.Worksheet(1);
+        Assert.Contains("01/01/2025", hoja.Cell(1, 1).GetString());
+        Assert.Equal("Jabón", hoja.Cell(3, 1).GetString());
+        Assert.Equal("ml", hoja.Cell(3, 2).GetString());
+        Assert.Equal(ClosedXML.Excel.XLDataType.Number, hoja.Cell(3, 3).DataType);
+        Assert.Equal(10, hoja.Cell(3, 3).GetDouble());
+        Assert.Equal(5, hoja.Cell(3, 4).GetDouble());
+        Assert.Equal(3, hoja.Cell(3, 5).GetDouble());
+        Assert.Equal(12, hoja.Cell(3, 6).GetDouble());
+    }
+}
