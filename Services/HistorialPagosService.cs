@@ -6,14 +6,35 @@ namespace Firebase.Services;
 
 public sealed class HistorialPagosService
 {
+    private static readonly Dictionary<FirestoreDb, Task<IEnumerable<Lavado>>> lecturas = new(ReferenceEqualityComparer.Instance);
     private readonly FirestoreDb db;
-    public HistorialPagosService(FirestoreDb db) => this.db = db;
+    private readonly Func<FirestoreDb, Task<IEnumerable<Lavado>>> leer;
+    public HistorialPagosService(FirestoreDb db) : this(db, async database =>
+        (await database.Collection("lavados").GetSnapshotAsync()).Documents.Select(d => d.ConvertTo<Lavado>()).ToArray()) { }
+    internal HistorialPagosService(FirestoreDb db, Func<FirestoreDb, Task<IEnumerable<Lavado>>> leer) { this.db = db; this.leer = leer; }
 
     public async Task<HistorialPagos> Obtener(FiltrosHistorialPagos filtros)
     {
         // shortcut: los pagos anidados requieren leer lavados completos, migrar a pagos indexados cuando crezca el volumen.
-        var snapshot = await db.Collection("lavados").GetSnapshotAsync();
-        return Calcular(snapshot.Documents.Select(d => d.ConvertTo<Lavado>()), filtros);
+        Task<IEnumerable<Lavado>> lectura;
+        lock (lecturas)
+        {
+            if (!lecturas.TryGetValue(db, out lectura!) || lectura.IsCompleted)
+            {
+                lectura = leer(db);
+                if (!lectura.IsCompleted)
+                {
+                    lecturas[db] = lectura;
+                    _ = lectura.ContinueWith(completada => {
+                        lock (lecturas)
+                            if (lecturas.TryGetValue(db, out var actual) && ReferenceEquals(actual, completada))
+                                lecturas.Remove(db);
+                    }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
+                else lecturas.Remove(db);
+            }
+        }
+        return Calcular(await lectura, filtros);
     }
 
     public static HistorialPagos Calcular(IEnumerable<Lavado> lavados, FiltrosHistorialPagos filtros)

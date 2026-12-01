@@ -19,8 +19,33 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Firebase.Tests.Controllers;
 
+public sealed class PagosBenchmarkFactAttribute : FactAttribute
+{
+    public PagosBenchmarkFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("PAGOS_BENCHMARK") != "1")
+            Skip = "Requires explicit standalone PAGOS_BENCHMARK=1.";
+    }
+}
+
 public class PagosReportesTests
 {
+    private sealed class TimingFilter : Microsoft.AspNetCore.Mvc.Filters.IAsyncActionFilter, Microsoft.AspNetCore.Mvc.Filters.IAsyncResultFilter
+    {
+        public async Task OnActionExecutionAsync(Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext context, Microsoft.AspNetCore.Mvc.Filters.ActionExecutionDelegate next)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try { await next(); }
+            finally { Console.WriteLine($"Stage {context.HttpContext.Request.Headers["X-Timing-Id"]}: MVC action (includes Firestore and calculation): {watch.Elapsed.TotalMilliseconds:F2} ms"); }
+        }
+        public async Task OnResultExecutionAsync(Microsoft.AspNetCore.Mvc.Filters.ResultExecutingContext context, Microsoft.AspNetCore.Mvc.Filters.ResultExecutionDelegate next)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try { await next(); }
+            finally { Console.WriteLine($"Stage {context.HttpContext.Request.Headers["X-Timing-Id"]}: MVC result (includes view rendering and response writes): {watch.Elapsed.TotalMilliseconds:F2} ms"); }
+        }
+    }
+
     public sealed class HeaderAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
         : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
     {
@@ -206,6 +231,124 @@ public class PagosReportesTests
             Assert.Equal("10.25", query["MontoMinimo"].ToString());
             Assert.Equal("10.75", query["MontoMaximo"].ToString());
             Assert.Equal("montoAsc", query["Orden"].ToString());
+        }
+    }
+
+    [Fact]
+    public void BenchmarkSeOmitePorDefectoEnDiscovery()
+    {
+        if (Environment.GetEnvironmentVariable("PAGOS_BENCHMARK") == "1") return;
+        var fact = Assert.Single(typeof(PagosReportesTests).GetMethod(nameof(PagosReportesRendimientoMilLavados))!.GetCustomAttributes(typeof(FactAttribute), false).Cast<FactAttribute>());
+        Assert.NotNull(fact.Skip);
+    }
+
+    [PagosBenchmarkFact]
+    public async Task PagosReportesRendimientoMilLavados()
+    {
+        var java = Environment.GetEnvironmentVariable("PAGOS_BENCHMARK_JAVA");
+        var jar = Environment.GetEnvironmentVariable("PAGOS_BENCHMARK_JAR");
+        Assert.True(Path.IsPathFullyQualified(java ?? "") && File.Exists(java) && Path.IsPathFullyQualified(jar ?? "") && File.Exists(jar), "Set PAGOS_BENCHMARK_JAVA and PAGOS_BENCHMARK_JAR to existing absolute paths; downloads forbidden.");
+        Assert.DoesNotContain(System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners(), e => e.Port == 8190);
+        var previous = Environment.GetEnvironmentVariable("FIRESTORE_EMULATOR_HOST");
+        using var emulator = new System.Diagnostics.Process { StartInfo = new System.Diagnostics.ProcessStartInfo(java!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true } };
+        foreach (var arg in new[] { "-jar", jar!, "--host=127.0.0.1", "--port=8190", "--project_id=demo-local" }) emulator.StartInfo.ArgumentList.Add(arg);
+        var started = false;
+        try
+        {
+            started = emulator.Start();
+            Assert.True(started);
+            var stderr = emulator.StandardError.ReadToEndAsync();
+            async Task<bool> WaitForReady()
+            {
+                while (await emulator.StandardOutput.ReadLineAsync() is { } line)
+                    if (line.Contains("Dev App Server is now running.", StringComparison.Ordinal)) return true;
+                return false;
+            }
+            Assert.True(await WaitForReady().WaitAsync(TimeSpan.FromSeconds(60)), "Own Firestore emulator did not become ready within 60 seconds.");
+            _ = emulator.StandardOutput.ReadToEndAsync();
+            Environment.SetEnvironmentVariable("FIRESTORE_EMULATOR_HOST", "127.0.0.1:8190");
+            var db = new FirestoreDbBuilder { ProjectId = "demo-perf-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+            var date = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+            for (var start = 0; start < 1000; start += 500)
+            {
+                var batch = db.StartBatch();
+                for (var i = start; i < start + 500; i++)
+                {
+                    var id = i.ToString("D4");
+                    batch.Set(db.Collection("lavados").Document(id), new Dictionary<string, object> {
+                        ["Id"] = id, ["Estado"] = "Realizado", ["ClienteId"] = "c", ["VehiculoId"] = "v", ["ClienteNombre"] = "Cliente sintetico", ["FechaCreacion"] = date,
+                        ["Pago"] = new Dictionary<string, object> { ["Pagos"] = new object[] { new Dictionary<string, object> { ["Id"] = "p", ["Fecha"] = date, ["Monto"] = 10.0, ["MedioPago"] = "Efectivo" } } }
+                    });
+                }
+                await batch.CommitAsync();
+            }
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+            builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
+            builder.Services.AddControllersWithViews(options => options.Filters.Add(new TimingFilter())).AddApplicationPart(typeof(PagosReportesController).Assembly);
+            builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, HeaderAuth>("Test", _ => { });
+            builder.Services.AddAuthorization();
+            builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermisoPolicyProvider>();
+            builder.Services.AddSingleton<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+            builder.Services.Configure<Microsoft.AspNetCore.Builder.RequestLocalizationOptions>(o => o.SetDefaultCulture("es-AR").AddSupportedCultures("es-AR").AddSupportedUICultures("es-AR"));
+            builder.Services.AddSingleton(db);
+            builder.Services.AddSingleton<HistorialPagosService>();
+            builder.Services.AddMemoryCache();
+            builder.Services.AddScoped<InsumoService>();
+            builder.Services.AddScoped<ConfiguracionService>();
+            await using var app = builder.Build();
+            app.Use(async (context, next) =>
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                try { await next(context); }
+                finally { Console.WriteLine($"Stage {context.Request.Headers["X-Timing-Id"]}: server pipeline (authentication through MVC result): {watch.Elapsed.TotalMilliseconds:F2} ms; status={context.Response.StatusCode}"); }
+            });
+            app.UseAuthentication(); app.UseAuthorization(); app.UseRequestLocalization();
+            app.MapControllerRoute("default", "{controller=Home}/{action=Index}/{id?}");
+            await app.StartAsync();
+            using var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { BaseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single()), Timeout = TimeSpan.FromSeconds(60) };
+            client.DefaultRequestHeaders.Add("X-User", "solo-pagos");
+            async Task<(double Ms, string Error)> Request(int i, string batch)
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, "/PagosReportes?Desde=2025-01-01&Hasta=2025-01-01");
+                    request.Headers.Add("X-Timing-Id", $"{batch}-{i}");
+                    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead);
+                    var body = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+                    watch.Stop();
+                    var valid = response.StatusCode == HttpStatusCode.OK && body.Contains("Página 1 de 40") && body.Contains("10.000,00") && System.Text.RegularExpressions.Regex.Matches(body, "Cliente sintetico").Count == 25;
+                    return (watch.Elapsed.TotalMilliseconds, valid ? "none" : $"status={(int)response.StatusCode}, content invalid");
+                }
+                catch (Exception ex) { watch.Stop(); return (watch.Elapsed.TotalMilliseconds, ex.GetType().Name + ": " + ex.Message); }
+            }
+            var results = await Task.WhenAll(Enumerable.Range(1, 10).Select(i => Request(i, "cold")));
+            Console.WriteLine($"Machine: {Environment.OSVersion}; {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}; CPUs={Environment.ProcessorCount}; .NET={Environment.Version}. Synthetic data: 1000 completed lavados, one identical 10 ARS efectivo payment each, same date; no other records. 10 initial concurrent GETs, no HTTP warmup; test header auth, no Auth emulator. Time: client request start through complete buffered response and body read, ms; excludes validation, seeding and startup; local Firestore emulator only, not production or browser performance.");
+            for (var i = 0; i < results.Length; i++) Console.WriteLine($"Request {i + 1}: {results[i].Ms:F2} ms; error={results[i].Error}");
+            Console.WriteLine($"Max: {results.Max(r => r.Ms):F2} ms; errors: {results.Count(r => r.Error != "none")}; threshold: 1000 ms per response.");
+            Console.WriteLine($"First cold batch request: {results[0].Ms:F2} ms; error={results[0].Error}. It was concurrent, not a standalone request.");
+            var fetchWatch = System.Diagnostics.Stopwatch.StartNew();
+            var snapshot = await db.Collection("lavados").GetSnapshotAsync();
+            fetchWatch.Stop();
+            Console.WriteLine($"Separate warmed Firestore fetch: {fetchWatch.Elapsed.TotalMilliseconds:F2} ms; documents={snapshot.Count}; not a stage timing for any HTTP request. Not subtracted from HTTP timings; action timing includes the actual Firestore call but cannot separate it from calculation.");
+            Assert.Equal(1000, snapshot.Count);
+            var warmed = await Task.WhenAll(Enumerable.Range(1, 10).Select(i => Request(i, "warm")));
+            for (var i = 0; i < warmed.Length; i++) Console.WriteLine($"Warm request {i + 1}: {warmed[i].Ms:F2} ms; error={warmed[i].Error}");
+            Console.WriteLine($"Warm max: {warmed.Max(r => r.Ms):F2} ms; errors: {warmed.Count(r => r.Error != "none")}; diagnostic only, not a substitute for cold threshold.");
+            Assert.All(warmed, r => Assert.Equal("none", r.Error));
+            Assert.All(results, r => Assert.Equal("none", r.Error));
+            Assert.All(results, r => Assert.True(r.Ms <= 1000, $"HTTP response exceeded 1000 ms: {r.Ms:F2} ms"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("FIRESTORE_EMULATOR_HOST", previous);
+            if (started)
+            {
+                try { emulator.Kill(); }
+                catch (InvalidOperationException) when (emulator.HasExited) { }
+                catch (System.ComponentModel.Win32Exception) when (emulator.HasExited) { }
+                await emulator.WaitForExitAsync();
+            }
         }
     }
 

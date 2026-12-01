@@ -13,6 +13,62 @@ public class HistorialPagosServiceTests
         } } }
     };
 
+    private static Google.Cloud.Firestore.FirestoreDb Db() =>
+        (Google.Cloud.Firestore.FirestoreDb)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Google.Cloud.Firestore.FirestoreDb));
+
+    [Fact]
+    public async Task LecturasConcurrentesCompartenSoloLaBaseYAplicanFiltrosIndependientes()
+    {
+        var db = Db();
+        var otraDb = Db();
+        var gate = new TaskCompletionSource<IEnumerable<Lavado>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var otraGate = new TaskCompletionSource<IEnumerable<Lavado>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var otras = 0;
+        Task<IEnumerable<Lavado>> Leer(Google.Cloud.Firestore.FirestoreDb current) {
+            if (ReferenceEquals(current, db)) { Interlocked.Increment(ref reads); return gate.Task; }
+            Interlocked.Increment(ref otras); return otraGate.Task;
+        }
+        var a = new HistorialPagosService(db, Leer).Obtener(new() { MedioPago = "Efectivo" });
+        var b = new HistorialPagosService(db, Leer).Obtener(new() { MedioPago = "Transferencia" });
+        var c = new HistorialPagosService(otraDb, Leer).Obtener(new());
+        Assert.Equal(1, reads);
+        Assert.Equal(1, otras);
+        gate.SetResult(Datos());
+        otraGate.SetResult(Array.Empty<Lavado>());
+        var efectivo = await a;
+        var transferencia = await b;
+        Assert.Equal(30, efectivo.Total);
+        Assert.Equal(new[] { "2", "1" }, efectivo.Pagos.Select(p => p.Pago.Id));
+        Assert.Equal(30, transferencia.Total);
+        Assert.Equal(new[] { "3" }, transferencia.Pagos.Select(p => p.Pago.Id));
+        Assert.Equal(0, (await c).Total);
+    }
+
+    [Fact]
+    public async Task FalloCompartidoPermiteReintentoYLecturaFrescaInclusoSincrona()
+    {
+        var db = Db();
+        var gate = new TaskCompletionSource<IEnumerable<Lavado>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        Task<IEnumerable<Lavado>> Leer(Google.Cloud.Firestore.FirestoreDb _) => ++reads switch {
+            1 => gate.Task,
+            2 => throw new InvalidOperationException("sincrono"),
+            3 => Task.FromResult<IEnumerable<Lavado>>(Datos()),
+            _ => Task.FromResult<IEnumerable<Lavado>>(Array.Empty<Lavado>())
+        };
+        var servicio = new HistorialPagosService(db, Leer);
+        var a = servicio.Obtener(new());
+        var b = servicio.Obtener(new());
+        gate.SetException(new InvalidOperationException("fallo"));
+        Assert.Equal("fallo", (await Assert.ThrowsAsync<InvalidOperationException>(() => a)).Message);
+        Assert.Equal("fallo", (await Assert.ThrowsAsync<InvalidOperationException>(() => b)).Message);
+        Assert.Equal("sincrono", (await Assert.ThrowsAsync<InvalidOperationException>(() => servicio.Obtener(new()))).Message);
+        Assert.Equal(60, (await servicio.Obtener(new())).Total);
+        Assert.Equal(0, (await servicio.Obtener(new())).Total);
+        Assert.Equal(4, reads);
+    }
+
     [Fact]
     public void PaginaResultadosFiltradosSinAlterarElTotal()
     {

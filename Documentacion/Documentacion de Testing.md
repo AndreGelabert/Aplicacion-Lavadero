@@ -1,5 +1,20 @@
 # Documentación de Testing y Aseguramiento de Calidad - LavaFácil
 
+## Benchmark aislado de pagos
+
+Se omite por defecto durante discovery. Requiere .NET 9 y que el usuario suministre en `PAGOS_BENCHMARK_JAVA` y `PAGOS_BENCHMARK_JAR` rutas absolutas existentes, adecuadas a su plataforma, al ejecutable Java y al JAR de Firestore en caché; no descarga ni copia emuladores. Ejecutar el filtro de forma independiente y exclusiva, sin otros emuladores ni pruebas concurrentes y con el puerto 8190 libre. La comprobación del puerto no garantiza exclusividad: existe una ventana entre la comprobación y el arranque (TOCTOU). Usa un proceso Firestore descartable, sin Auth; restaura `FIRESTORE_EMULATOR_HOST` del proceso y termina únicamente el proceso iniciado. No ejecutar con la suite: modifica el entorno global del proceso de pruebas.
+
+Ejemplo para PowerShell en Windows, desde la raíz, si existen estas rutas locales (adaptarlas a la instalación y plataforma):
+
+```powershell
+$env:PAGOS_BENCHMARK_JAVA = (Resolve-Path '.local/firebase-emulator/jdk/jdk-21.0.13.0.2+1/bin/java.exe').Path
+$env:PAGOS_BENCHMARK_JAR = (Resolve-Path '.local/firebase-emulator/home/.cache/firebase/emulators/cloud-firestore-emulator-v1.22.0.jar').Path
+$env:PAGOS_BENCHMARK = '1'
+dotnet test Firebase.Tests/Firebase.Tests.csproj --no-restore --filter "FullyQualifiedName~PagosReportesRendimientoMilLavados" --logger "console;verbosity=normal"
+```
+
+Al terminar, quitar `PAGOS_BENCHMARK` del entorno de la consola para las ejecuciones normales. Una muestra local de 1.000 lavados y 10 solicitudes HTTP iniciales concurrentes no acredita rendimiento en producción.
+
 ## 1. Resumen Ejecutivo
 
 Este documento constituye el informe técnico y ejecutivo del estado actual del aseguramiento de calidad (QA) y la infraestructura de pruebas del sistema **LavaFácil**. Reemplaza las estimaciones históricas anteriores para reflejar con fidelidad la totalidad del código de prueba existente en el repositorio, incluyendo las pruebas agregadas para el **Módulo de Turnos, Agenda, Ofertas de Adelanto y No-Show**, el **Módulo de Notificaciones al Cliente** (`ClienteNotificationService`) y las preferencias de entrega en cotizaciones de insumos.
