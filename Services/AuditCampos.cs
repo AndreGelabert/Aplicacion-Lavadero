@@ -84,7 +84,7 @@ public static class AuditCampos
     /// <summary>Campos auditables de TipoInsumo.</summary>
     public static readonly IReadOnlyList<string> TipoInsumo = new[]
     {
-        "Nombre", "Categoria", "UnidadResumen", "EsProtegido", "Estado"
+        "Nombre", "Categoria", "UnidadResumen", "EsProtegido", "EsReutilizable", "Estado"
     };
 
     // ── Capturadores ────────────────────────────────────────────────────────
