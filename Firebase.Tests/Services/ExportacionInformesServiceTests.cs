@@ -39,6 +39,36 @@ public class ExportacionInformesServiceTests
     }
 
     [Fact]
+    public async Task PdfPaginaMuchasFilasYConservaPrimeraYUltima()
+    {
+        var informe = new InformeVista { Tipo = "consumo", Consumos = Enumerable.Range(1, 150).Select(i => new ConsumoInforme($"orden-{i:D3}", "Lavado", "Jabón", "ml", i)).ToArray() };
+        var bytes = new ExportacionInformesService().Generar(informe, "pdf");
+        using var documento = PdfSharp.Pdf.IO.PdfReader.Open(new MemoryStream(bytes), PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+        Assert.True(documento.PageCount > 1);
+
+        var directorio = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directorio);
+        try
+        {
+            var archivo = Path.Combine(directorio, "informe.pdf");
+            await File.WriteAllBytesAsync(archivo, bytes);
+            var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+            inicio.ArgumentList.Add("-enc"); inicio.ArgumentList.Add("UTF-8"); inicio.ArgumentList.Add(archivo); inicio.ArgumentList.Add("-");
+            using var proceso = System.Diagnostics.Process.Start(inicio)!;
+            var textoTask = proceso.StandardOutput.ReadToEndAsync();
+            var errorTask = proceso.StandardError.ReadToEndAsync();
+            await proceso.WaitForExitAsync();
+            var texto = await textoTask;
+            Assert.True(proceso.ExitCode == 0, await errorTask);
+            var paginas = texto.Split('\f', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(documento.PageCount, paginas.Length);
+            Assert.Contains("orden-001", paginas[0]);
+            Assert.Contains("orden-150", paginas[^1]);
+        }
+        finally { Directory.Delete(directorio, true); }
+    }
+
+    [Fact]
     public void ExportacionNoDependeDeQuestPdfCommunity()
     {
         Assert.DoesNotContain(typeof(ExportacionInformesService).Assembly.GetReferencedAssemblies(), x => x.Name == "QuestPDF");

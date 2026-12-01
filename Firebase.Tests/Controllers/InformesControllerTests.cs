@@ -74,6 +74,15 @@ public class InformesControllerTests
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
             Assert.Equal("La vista previa venció o no es válida. Genérela nuevamente.", await response.Content.ReadAsStringAsync());
         }
+        var posicion = token.Length / 2;
+        var manipulado = token[..posicion] + (token[posicion] == 'A' ? 'B' : 'A') + token[(posicion + 1)..];
+        foreach (var formato in new[] { "excel", "pdf" })
+        {
+            using var rechazado = await Export("admin", manipulado, formato);
+            Assert.Equal(HttpStatusCode.BadRequest, rechazado.StatusCode);
+            Assert.Equal("La vista previa venció o no es válida. Genérela nuevamente.", await rechazado.Content.ReadAsStringAsync());
+            Assert.Null(rechazado.Content.Headers.ContentDisposition);
+        }
         foreach (var formato in new[] { "excel", "pdf" })
         {
             var response = await Export("admin", token, formato);
