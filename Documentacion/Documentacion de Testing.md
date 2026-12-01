@@ -322,6 +322,27 @@ El módulo de **Turnos** concentra la mayor expansión reciente de pruebas en el
 
 ---
 
+### 3.13 Estadísticas, historial de pagos e informes
+
+| Componente / archivos | Tipo y alcance | Límites relevantes |
+|---|---|---|
+| `Firebase.Tests/Services/EstadisticasCalculoTests.cs`, `EstadisticasPanelTests.cs` y `Controllers/ReportesDashboardTests.cs` | Cálculos de alertas, consumo y rotación estimada, incluidos movimientos positivos de tipo `ConsumoEtapa` y consumo neto negativo no disponible; otros tipos de ajuste no compensan el consumo, indicadores, validación de rango y navegación autenticada. La consistencia de movimientos registrados no descarta historia no registrada. | Los cálculos en memoria no establecen tiempos de respuesta en producción. |
+| `Firebase.Tests/Services/HistorialPagosServiceTests.cs` y `Controllers/PagosReportesTests.cs` | Filtros, orden y totales; controles HTTP y casos con Firestore. | Los casos con Firestore requieren el entorno de emulación correspondiente. |
+| `Firebase.Tests/Services/InformesServiceTests.cs`, `ExportacionInformesServiceTests.cs` y `Controllers/InformesControllerTests.cs` | Consumo, desvíos, justificaciones y balance, exportación PDF/Excel y controles del informe. | Las justificaciones no prueban desvíos; la historia sin comparación y algunos saldos son desconocidos, sin marcadores individuales para cada consumo histórico. |
+| `Firebase.Tests/Integration/InsumosStockIntegrationTests.cs` | Casos de desvíos prospectivos, incluido consumo real cero, rechazo atómico, concurrencia y conversión de unidades. | Requiere Firestore Emulator; la existencia de los casos no demuestra una ejecución aprobada. |
+
+Las fechas de filtro usan la zona de Argentina y los extremos son inclusivos; las fechas de justificaciones en vista previa y archivos están en UTC. La documentación funcional está en [Estadísticas, pagos e informes](Manual%20de%20Usuario.md#12-estadísticas-pagos-e-informes). Costos de insumos y márgenes están fuera del alcance actual.
+
+**Rendimiento observado, no garantía:** en una muestra HTTP en emulador con 200 lavados, 400 pagos y 200 movimientos de stock, el panel tardó 483 ms y pagos 102 ms; las tres vistas previas 142/29/25 ms, las exportaciones Excel 523/9/28 ms y PDF 178/4/104 ms. Es una sola muestra con efectos de arranque en frío y ejecución en caliente, no una garantía de producción ni acreditación general de S8. Los requisitos indican 1 segundo para panel e historial y 5 segundos para generación y exportación; faltan mediciones en condiciones representativas. Los pagos anidados requieren leer lavados completos, por lo que el volumen puede afectar los tiempos.
+
+Los desvíos confirmados se registran prospectivamente en la transacción de consumo, incluso con real cero; las justificaciones se muestran por separado. El selector y la vista previa usan «Desvíos confirmados y justificaciones de consumo»; el título dentro del documento exportado antepone «Informe» y añade el período; el nombre de descarga es `informe-justificaciones-de-consumo.pdf` o `informe-justificaciones-de-consumo.xlsx`. El selector dice «Balance de inventario» y su vista previa «Balance de movimientos registrados del período». Si no hay movimientos, la advertencia «No se registraron movimientos en el período.» no oculta las filas de insumos y también se incluye en PDF y Excel.
+
+Los roles base Administrador y Empleado creados nuevos incluyen los permisos de consulta de estadísticas e historial de pagos; los roles ya persistidos requieren asignación manual. La exportación limita el valor del campo de formulario del token a 16 MiB, no el archivo generado; el servidor o los intermediarios del despliegue pueden imponer límites adicionales a la solicitud.
+
+**Evidencia y límites:** pruebas de paridad de exportación fueron verificadas independientemente; ello no implica cobertura integral ni conclusión sobre todo el candidato. El seguimiento también registra pruebas aisladas aprobadas de desvíos. El seguimiento registra una ejecución de suite completa con 12 fallos, sin fecha ni comando consignados allí; el análisis estático no probó su atribución al candidato. Es una ejecución distinta de la corrida del 25 de noviembre de 2026 con 216 fallos documentada en las secciones 1 y 6.2.4; no se ha establecido una comparación directa entre ellas. Hubo un agotamiento de tiempo del verificador independiente y la evaluación nativa no estuvo disponible por la selección de archivos no rastreados. Hay una restricción de espacio en disco. Esta actualización documental no afirma una ejecución nueva ni cobertura integral de navegador o rendimiento.
+
+---
+
 ## 4. Pruebas de Navegador
 
 ### 4.1 Arquitectura y Modo de Operación

@@ -131,6 +131,7 @@ LavaFácil centraliza y agiliza la gestión integral del lavadero:
   - [9.9 Alcance y limitaciones del canal de WhatsApp](#99-alcance-y-limitaciones-del-canal-de-whatsapp)
 - [10. Problemas frecuentes y recomendaciones](#10-problemas-frecuentes-y-recomendaciones)
 - [11. Glosario de términos](#11-glosario-de-términos)
+- [12. Estadísticas, pagos e informes](#12-estadísticas-pagos-e-informes)
 
 ---
 
@@ -249,17 +250,20 @@ LavaFácil implementa un esquema de control de acceso basado en roles con permis
 El sistema cuenta con dos roles protegidos predeterminados que no pueden ser eliminados ni renombrados:
 
 1. **Administrador (`rol-administrador`):**
-   - Posee acceso irrestricto y completo a todas las funcionalidades del sistema (catálogo completo de permisos).
+   - Al crearse, recibe el catálogo completo de permisos. Un rol ya persistido conserva sus permisos y no recibe automáticamente los nuevos; su acceso depende de los permisos asignados.
    - Posee permisos críticos protegidos (`Roles.Consultar`, `Roles.Crear`, `Roles.Modificar`, `Roles.Eliminar`) que no pueden serle retirados bajo ninguna circunstancia, evitando bloqueos accidentales de administración.
 2. **Empleado (`rol-empleado`):**
    - Rol de perfil operativo diseñado para el trabajo diario en la recepción y nave de lavado.
-   - Incluye de manera predeterminada los siguientes permisos:
+   - Al crearse, incluye de manera predeterminada los siguientes permisos; un rol ya persistido conserva los asignados:
      - **Clientes:** Consultar, Crear y Modificar.
      - **Vehículos:** Consultar, Crear y Modificar.
      - **Servicios:** Consultar.
      - **Paquetes:** Consultar.
      - **Lavados:** Consultar, Crear y Modificar.
+     - **Turnos:** Consultar, Crear, Modificar y Cancelar.
      - **Insumos:** Consultar y Recepcionar (permite verificar stock y dar ingreso a mercadería de órdenes de compra recibidas).
+     - **Estadísticas y reportes:** Consultar.
+     - **Historial de pagos:** Consultar.
 
 Adicionalmente, el personal administrativo puede definir **Roles Personalizados** (por ejemplo: Encargado de Compras, Supervisor de Calidad, Auditor) asignándoles combinaciones específicas de permisos.
 
@@ -277,6 +281,8 @@ Los permisos del sistema se configuran mediante la nomenclatura `Módulo.Acción
 | **Personal** | `Consultar`, `Modificar` | Listado de empleados, asignación y cambio de roles, y activación o desactivación de cuentas. |
 | **Configuración** | `Consultar`, `Modificar` | Consulta y actualización de parámetros globales del lavadero, horarios comerciales y directivas. |
 | **Auditoría** | `Consultar` | Búsqueda y visualización detallada del historial de cambios antes/después del sistema. |
+| **Estadísticas y reportes** | `Consultar` | Acceso al panel de estadísticas. |
+| **Historial de pagos** | `Consultar` | Acceso al historial de cobros. |
 | **Roles** | `Consultar`, `Crear`, `Modificar`, `Eliminar` | Gestión completa de la matriz de roles y permisos del personal. |
 | **Insumos** | `Consultar`, `Crear`, `Modificar`, `Eliminar`, `AjustarStock`, `Recepcionar`, `Kardex` | Catálogo de productos, proveedores, órdenes, cotizaciones, ajustes manuales, recepción de compras e historial Kardex. |
 
@@ -1296,3 +1302,31 @@ La siguiente tabla detalla situaciones habituales, mensajes de error emitidos po
 - **Tipo de Insumo:** Clasificación o familia de productos (ej: Químicos, Físicos, Herramientas).
 - **Tipo de Servicio:** Categoría funcional de la tarea realizada (ej: Lavado Básico, Lavado Premium, Encerado, Limpieza Interior).
 - **Tipo de Vehículo:** Segmentación vehicular (ej: Automóvil, Camioneta, SUV, Motocicleta) que determina la compatibilidad de servicios, paquetes y tarifas.
+
+---
+
+## 12. Estadísticas, pagos e informes
+
+### 12.1 Panel de estadísticas
+
+El personal autenticado con permiso **Estadísticas y reportes · Consultar** puede abrir **Estadísticas y reportes** (`/Reportes`). En instalaciones existentes, un administrador debe agregar manualmente este permiso y **Historial de pagos · Consultar** a los roles que deban usarlos, incluidos Empleado y Administrador; los roles existentes no se modifican automáticamente. Los roles base Administrador y Empleado creados nuevos incluyen ambos permisos por defecto. Los informes analíticos siguen reservados al Administrador. Seleccione **Desde** y **Hasta** y pulse **Actualizar**; por defecto se muestran los últimos 30 días, incluido el actual. El rango incluye ambos días y utiliza la zona horaria de Argentina (`America/Argentina/Buenos_Aires`). La fecha inicial no puede ser posterior a la final.
+
+El panel cuenta lavados por fecha de creación y suma los pagos registrados en el período como facturación. También muestra el número actual de insumos activos, los que tienen stock actual en o bajo el mínimo y el consumo de insumos del período, ordenado de mayor a menor. El consumo neto suma únicamente movimientos de tipo `ConsumoEtapa`, incluidos los positivos de ese tipo; los ajustes de otros tipos no lo compensan. Si el total neto es negativo, el insumo se muestra como «No disponible» fuera del ranking. La rotación estimada por insumo divide el consumo registrado por el stock promedio ponderado por tiempo según las fechas de los movimientos. Se muestra «No disponible» si falta un saldo anterior al período, la cadena de movimientos no es consistente con el stock actual, hay fechas simultáneas ambiguas, el promedio es cero o el consumo neto es negativo. Se ignoran movimientos de cantidad cero para verificar saldos. Es una estimación de los registros, no una garantía: puede existir historia no registrada. Sin lavados ni pagos en el período, esos indicadores son cero; sin consumos o alertas se informa su ausencia. El inventario y las alertas son actuales, no una fotografía histórica del período.
+
+### 12.2 Historial de pagos
+
+El personal autenticado con permiso **Historial de pagos · Consultar** puede abrir **Historial de pagos** (`/PagosReportes`). Por defecto muestra todos los pagos, del más reciente al más antiguo. Use **Desde**, **Hasta**, **Medio de pago**, **Monto mínimo** y **Monto máximo**, elija el orden por fecha o monto y pulse **Filtrar**. Las fechas son inclusivas y se interpretan en la zona de Argentina; el medio debe coincidir con el registrado, sin distinguir mayúsculas. Los montos deben ser no negativos y el mínimo no puede superar el máximo. La tabla muestra fecha local, cliente, vehículo, medio y monto; el total corresponde a los pagos filtrados. Si no hay coincidencias, se informa y el total es cero.
+
+### 12.3 Informes y exportación
+
+Solo el rol **Administrador** puede abrir **Informes analíticos** (`/Informes`) y exportar. Seleccione un tipo, indique fechas inclusivas en la zona de Argentina y pulse **Generar vista previa**. Por defecto se seleccionan consumo y los últimos 30 días, incluido el actual.
+
+- **Consumo por orden y servicio:** cantidades de insumos registradas en movimientos de consumo; una referencia sin correspondencia aparece con servicio «No identificado».
+- **Desvíos confirmados y justificaciones de consumo:** muestra por separado los desvíos confirmados con cantidades esperada y real, y los movimientos con justificación. Los desvíos se registran prospectivamente al confirmar el consumo, en la misma transacción, incluso cuando la cantidad real es cero. Una justificación no confirma un desvío; en consumos históricos sin comparación registrada el desvío es desconocido y no se muestra un marcador individual por cada consumo histórico. Las fechas de las filas se muestran en UTC. El título dentro del documento exportado es «Informe Desvíos confirmados y justificaciones de consumo», seguido del período; el archivo descargado se llama `informe-justificaciones-de-consumo.pdf` o `informe-justificaciones-de-consumo.xlsx`.
+- **Balance de inventario:** la vista previa se titula **Balance de movimientos registrados del período** y muestra entradas y salidas del período y saldos calculados a partir de movimientos registrados coherentes. Los saldos sin datos suficientes o con inconsistencias se indican como **Desconocido**; la historia faltante o no registrada no puede verificarse. Si no hay movimientos, se advierte «No se registraron movimientos en el período.» sin ocultar las filas de insumos disponibles; la advertencia también aparece en PDF y Excel.
+
+Si no hay filas para los filtros se muestra un mensaje informativo. Los costos de insumos y márgenes no están incluidos.
+
+Para exportar, primero genere la vista previa, elija **PDF** o **Excel** y pulse **Confirmar exportación** para descargarla. La exportación corresponde a esa vista previa, que vence a los 20 minutos y está vinculada al usuario; si venció o no es válida, vuelva a generarla. Si ocurre un error al generar el archivo, el sistema lo informa y puede intentarlo nuevamente. El valor del campo de formulario que contiene el token de exportación tiene un límite de 16 MiB; no es un límite del archivo generado. El servidor o los intermediarios del despliegue pueden imponer límites adicionales al tamaño de la solicitud.
+
+---
