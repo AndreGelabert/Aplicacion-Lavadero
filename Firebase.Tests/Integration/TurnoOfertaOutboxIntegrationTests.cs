@@ -68,7 +68,7 @@ public class TurnoOfertaOutboxIntegrationTests
         var claim = await TurnoOutboxPersistence.ClaimBound(db, intent.Id, "worker", T, TimeSpan.FromMinutes(1));
         Assert.NotNull(claim);
         await persistence.Create(Request());
-        Assert.True(await TurnoOutboxPersistence.BeginSendBound(db, intent.Id, "worker", claim!, T));
+        Assert.NotNull(await TurnoOutboxPersistence.BeginEmailOffer(db, intent.Id, "worker", claim!, T, new TurnoOfertaEmail(new NullSender(), "https://example.com")));
         await persistence.Create(Request());
         Assert.True(await TurnoOutboxPersistence.Complete(db, intent.Id, "worker", claim!.Generation));
         await persistence.Create(Request());
@@ -93,7 +93,7 @@ public class TurnoOfertaOutboxIntegrationTests
         var db = Setup(); await Seed(db, Client()); await new TurnoOfertaPersistence(db).Create(Request());
         var id = TurnoOutboxPersistence.OfferIntentId("offer", TurnoOutboxPersistence.Channel.Email);
         var claim = (await TurnoOutboxPersistence.ClaimBound(db, id, "worker", T, TimeSpan.FromMinutes(1)))!;
-        var sender = new NullSender(); var resolver = new TurnoOfertaEmail(sender);
+        var sender = new NullSender(); var resolver = new TurnoOfertaEmail(sender, "https://example.com");
         var doc = db.Collection("turno_outbox").Document(id); var before = await doc.GetSnapshotAsync();
         Assert.Null(await TurnoOutboxPersistence.BeginEmailOffer(db, id, "worker", claim with { Generation = 2 }, T, resolver));
         Assert.Null(await TurnoOutboxPersistence.BeginEmailOffer(db, id, "worker", claim, T.AddMinutes(1), resolver));
@@ -117,7 +117,7 @@ public class TurnoOfertaOutboxIntegrationTests
     {
         var db = Setup(); await Seed(db, Client()); await new TurnoOfertaPersistence(db).Create(Request());
         var id = TurnoOutboxPersistence.OfferIntentId("offer", TurnoOutboxPersistence.Channel.Email);
-        var doc = db.Collection("turno_outbox").Document(id); var resolver = new TurnoOfertaEmail(new NullSender());
+        var doc = db.Collection("turno_outbox").Document(id); var resolver = new TurnoOfertaEmail(new NullSender(), "https://example.com");
         int sends = 0;
         var dispatcher = new TurnoEmailOutboxDispatcher(
             (i, token, now, lease) => TurnoOutboxPersistence.ClaimBound(db, i, token, now, lease),
@@ -128,8 +128,8 @@ public class TurnoOfertaOutboxIntegrationTests
                 Assert.Equal("Indeterminate", (await doc.GetSnapshotAsync()).GetValue<string>("State"));
                 await db.Collection("clientes").Document("client").UpdateAsync("Email", "changed@example.com");
                 Assert.Equal("client@example.com", message.To);
-                Assert.Equal("Oferta para adelantar su turno", message.Subject);
-                Assert.Contains("2030-01-09 12:00 UTC", message.Html);
+                Assert.Equal("Oferta de Lavadero AutoClean para adelantar su turno", message.Subject);
+                Assert.Contains("2030-01-09 09:00 (hora de Buenos Aires)", message.Html);
                 sends++; return new ResultadoEnvioEmail(true, "accepted");
             }, () => T, TimeSpan.FromMinutes(1));
         Assert.Equal(TurnoEmailOutboxDispatcher.Result.Completed, await dispatcher.Dispatch(id, "worker"));
@@ -145,7 +145,7 @@ public class TurnoOfertaOutboxIntegrationTests
         var id = TurnoOutboxPersistence.OfferIntentId("offer", TurnoOutboxPersistence.Channel.Email);
         var claim = (await TurnoOutboxPersistence.ClaimBound(db, id, "worker", T, TimeSpan.FromHours(1)))!;
         var doc = db.Collection("turno_outbox").Document(id); var offer = db.Collection("turno_ofertas").Document("offer");
-        var resolver = new TurnoOfertaEmail(new NullSender());
+        var resolver = new TurnoOfertaEmail(new NullSender(), "https://example.com");
         foreach (var invalid in new object[] { FieldValue.Delete, 0L, 1L, 4L, "2" })
         {
             await offer.UpdateAsync("OutboxChannelsV1", invalid); var before = await doc.GetSnapshotAsync();
