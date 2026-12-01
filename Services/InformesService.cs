@@ -68,7 +68,7 @@ public sealed class InformesService
             var entradas = lista.Where(m => m.Cantidad > 0).Sum(m => m.Cantidad);
             var salidas = -lista.Where(m => m.Cantidad < 0).Sum(m => m.Cantidad);
             var efectivos = lista.Where(m => m.Cantidad != 0).OrderBy(m => m.Fecha).ToArray();
-            var consistente = efectivos.Length > 0 && efectivos.Zip(efectivos.Skip(1), (anterior, actual) =>
+            var consistente = efectivos.Length > 0 && efectivos[0].SaldoResultante - efectivos[0].Cantidad >= 0 && efectivos.All(m => m.SaldoResultante >= 0) && efectivos.Zip(efectivos.Skip(1), (anterior, actual) =>
                 anterior.Fecha != actual.Fecha && anterior.SaldoResultante + actual.Cantidad == actual.SaldoResultante).All(x => x);
             decimal? inicial = consistente ? efectivos[0].SaldoResultante - efectivos[0].Cantidad : null;
             return new BalanceInforme(insumo?.Nombre ?? id, insumo?.UnidadMedida ?? "", inicial, entradas, salidas, inicial + entradas - salidas);

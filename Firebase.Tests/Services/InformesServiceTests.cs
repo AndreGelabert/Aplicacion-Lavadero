@@ -80,6 +80,29 @@ public class InformesServiceTests
     }
 
     [Fact]
+    public void InventarioRechazaSaldoInicialNegativo()
+    {
+        var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var fila = Assert.Single(InformesService.Inventario([new MovimientoStock { InsumoId = "i", Fecha = inicio, Cantidad = 5, SaldoResultante = 3 }], [], inicio, inicio.AddDays(1)));
+        Assert.Null(fila.Inicial); Assert.Null(fila.Final);
+        Assert.Equal(5, fila.Entradas); Assert.Equal(0, fila.Salidas);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void InventarioNoInfiereSaldosDeMovimientosCero(int caso)
+    {
+        var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var movimientos = new List<MovimientoStock> { new() { InsumoId = "i", Fecha = inicio, Tipo = "IngresoManual", Cantidad = 0, SaldoResultante = 7 } };
+        if (caso != 0) movimientos.Add(new MovimientoStock { InsumoId = "i", Fecha = inicio.AddHours(1), Tipo = caso == 1 ? "EgresoManual" : "MermaCancelacion", Cantidad = 0, SaldoResultante = 7 });
+        var fila = Assert.Single(InformesService.Inventario(movimientos, [], inicio, inicio.AddDays(1)));
+        Assert.Null(fila.Inicial); Assert.Null(fila.Final);
+        Assert.Equal(0, fila.Entradas); Assert.Equal(0, fila.Salidas);
+    }
+
+    [Fact]
     public void JustificacionesIncluyenSoloConsumosConTextoEnElPeriodo()
     {
         var inicio = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
