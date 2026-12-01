@@ -46,6 +46,50 @@ public class HistorialPagosServiceTests
     }
 
     [Fact]
+    public async Task InicioSincronoLentoNoBloqueaOtraBase()
+    {
+        var db = Db();
+        var otraDb = Db();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var pending = new TaskCompletionSource<IEnumerable<Lavado>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<IEnumerable<Lavado>> Leer(Google.Cloud.Firestore.FirestoreDb current)
+        {
+            if (ReferenceEquals(current, db)) { entered.Set(); release.Wait(); return pending.Task; }
+            return Task.FromResult<IEnumerable<Lavado>>(Datos());
+        }
+        var lenta = Task.Run(() => new HistorialPagosService(db, Leer).Obtener(new()));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            var otra = Task.Run(() => new HistorialPagosService(otraDb, Leer).Obtener(new()));
+            Assert.Same(otra, await Task.WhenAny(otra, Task.Delay(TimeSpan.FromSeconds(2))));
+            Assert.Equal(60, (await otra).Total);
+        }
+        finally { release.Set(); pending.TrySetResult(Array.Empty<Lavado>()); }
+        Assert.Equal(0, (await lenta).Total);
+    }
+
+    [Fact]
+    public async Task CancelacionCompartidaPermiteLecturaFresca()
+    {
+        var db = Db();
+        var gate = new TaskCompletionSource<IEnumerable<Lavado>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        Task<IEnumerable<Lavado>> Leer(Google.Cloud.Firestore.FirestoreDb _) =>
+            Interlocked.Increment(ref reads) == 1 ? gate.Task : Task.FromResult<IEnumerable<Lavado>>(Datos());
+        var servicio = new HistorialPagosService(db, Leer);
+        var a = servicio.Obtener(new());
+        var b = servicio.Obtener(new());
+        Assert.Equal(1, reads);
+        gate.SetCanceled();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => a);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b);
+        Assert.Equal(60, (await servicio.Obtener(new())).Total);
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
     public async Task FalloCompartidoPermiteReintentoYLecturaFrescaInclusoSincrona()
     {
         var db = Db();

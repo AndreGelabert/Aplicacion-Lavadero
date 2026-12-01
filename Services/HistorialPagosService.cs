@@ -17,21 +17,29 @@ public sealed class HistorialPagosService
     {
         // shortcut: los pagos anidados requieren leer lavados completos, migrar a pagos indexados cuando crezca el volumen.
         Task<IEnumerable<Lavado>> lectura;
+        TaskCompletionSource<IEnumerable<Lavado>>? inicio = null;
         lock (lecturas)
         {
-            if (!lecturas.TryGetValue(db, out lectura!) || lectura.IsCompleted)
+            if (!lecturas.TryGetValue(db, out lectura!))
             {
-                lectura = leer(db);
-                if (!lectura.IsCompleted)
-                {
-                    lecturas[db] = lectura;
-                    _ = lectura.ContinueWith(completada => {
-                        lock (lecturas)
-                            if (lecturas.TryGetValue(db, out var actual) && ReferenceEquals(actual, completada))
-                                lecturas.Remove(db);
-                    }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                }
-                else lecturas.Remove(db);
+                inicio = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                lecturas[db] = lectura = inicio.Task;
+            }
+        }
+        if (inicio != null)
+        {
+            try
+            {
+                var resultado = await leer(db);
+                lock (lecturas) { lecturas.Remove(db); inicio.SetResult(resultado); }
+            }
+            catch (OperationCanceledException ex)
+            {
+                lock (lecturas) { lecturas.Remove(db); inicio.SetCanceled(ex.CancellationToken); }
+            }
+            catch (Exception ex)
+            {
+                lock (lecturas) { lecturas.Remove(db); inicio.SetException(ex); }
             }
         }
         return Calcular(await lectura, filtros);
