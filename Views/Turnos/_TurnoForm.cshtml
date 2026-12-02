@@ -1,8 +1,12 @@
 @model Firebase.Models.TurnoWebForm
 @using Firebase.Security
-<form id="turno-form" method="post" asp-action="Crear">
+@using Firebase.Utils
+<form id="turno-form" method="post" asp-action="Crear"
+      data-horarios="@(ViewBag.HorariosOperacionJson ?? "{}")"
+      data-intervalo-minutos="@(ViewBag.IntervaloInicioTurnosMinutos ?? 15)">
     @Html.AntiForgeryToken()
     <input asp-for="FormIdentity" type="hidden" />
+    <div id="turnoMensaje" class="hidden m-4 p-3 text-sm rounded-lg" role="alert"></div>
     <p id="turnoEdicionAviso" class="m-4 text-sm text-gray-700 dark:text-gray-300" hidden></p>
 
     <div class="grid gap-4 m-4 grid-cols-1 lg:grid-cols-2">
@@ -78,13 +82,14 @@
                 <div class="grid gap-4 grid-cols-1 sm:grid-cols-2">
                     <div>
                         <label asp-for="Fecha" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Fecha del Turno <span class="text-red-600">*</span></label>
-                        <input asp-for="Fecha" type="date" required min="@DateTime.UtcNow.AddHours(-3).ToString("yyyy-MM-dd")"
+                        <input asp-for="Fecha" type="date" required min="@TimeZoneHelper.ConvertirUtcAZonaApp(DateTime.UtcNow).ToString("yyyy-MM-dd")"
                                class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-primary-600 focus:border-primary-600 block w-full p-2.5 dark:bg-gray-600 dark:border-gray-500 dark:placeholder-gray-400 dark:text-white" />
                     </div>
                     <div>
                         <label asp-for="Hora" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Hora del Turno <span class="text-red-600">*</span></label>
                         <input asp-for="Hora" type="time" required
                                class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-primary-600 focus:border-primary-600 block w-full p-2.5 dark:bg-gray-600 dark:border-gray-500 dark:placeholder-gray-400 dark:text-white" />
+                        <p id="hora-error" class="hidden mt-1 text-xs font-medium text-red-600 dark:text-red-400" role="alert"></p>
                     </div>
                 </div>
             </div>
