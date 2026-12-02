@@ -1746,51 +1746,23 @@
                 console.log('📝 Modo edición:', isEditMode);
 
                 if (!isEditMode) {
-                    // Verificar si el script ya existe
                     const existingScript = document.querySelector('script[src*="vehiculo-api.js"]');
-                    if (existingScript) {
-                        console.log('?? Script ya existe, REMOVIENDO y recargando...');
-                        // REMOVER el script viejo
-                        existingScript.remove();
-
-                        // Cargar script fresco
+                    if (existingScript && window.initVehiculoApiSelects) {
+                        setTimeout(() => {
+                            window.initVehiculoApiSelects();
+                        }, 50);
+                    } else if (!existingScript) {
                         const script = document.createElement('script');
                         script.src = '/js/vehiculo-api.js?v=' + new Date().getTime();
                         script.onload = function () {
-                            console.log('? Script RECARGADO, inicializando...');
                             setTimeout(() => {
                                 if (window.initVehiculoApiSelects) {
-                                    console.log('?? Llamando initVehiculoApiSelects()');
                                     window.initVehiculoApiSelects();
-                                } else {
-                                    console.error('? initVehiculoApiSelects TODAVÍA no encontrado');
-                                    console.log('window.VehiculoApi:', window.VehiculoApi);
-                                    console.log('window.initVehiculoApiSelects:', window.initVehiculoApiSelects);
                                 }
-                            }, 300);
+                            }, 50);
                         };
                         script.onerror = function () {
-                            console.error('?? Error al RECARGAR vehiculo-api.js');
-                        };
-                        document.head.appendChild(script);
-                    } else {
-                        console.log('?? Cargando script por primera vez...');
-                        // Si no existe, cargarlo
-                        const script = document.createElement('script');
-                        script.src = '/js/vehiculo-api.js?v=' + new Date().getTime();
-                        script.onload = function () {
-                            console.log('? Script cargado, inicializando...');
-                            setTimeout(() => {
-                                if (window.initVehiculoApiSelects) {
-                                    console.log('?? Llamando initVehiculoApiSelects()');
-                                    window.initVehiculoApiSelects();
-                                } else {
-                                    console.error('? initVehiculoApiSelects no encontrado');
-                                }
-                            }, 300);
-                        };
-                        script.onerror = function () {
-                            console.error('?? Error al cargar vehiculo-api.js');
+                            console.error('Error al cargar vehiculo-api.js');
                         };
                         document.head.appendChild(script);
                     }
@@ -2394,7 +2366,11 @@
         const modelo = form.querySelector('#Modelo')?.value?.trim();
         const marcaInput = form.querySelector('#Marca');
         const modeloInput = form.querySelector('#Modelo');
-        const color = form.querySelector('#Color')?.value?.trim();
+        const isCustomColor = form.querySelector('#color-custom-toggle')?.checked;
+        const color = (isCustomColor
+            ? form.querySelector('#ColorCustom')?.value
+            : form.querySelector('#Color')?.value)?.trim()
+            || form.querySelector('[name="Color"]')?.value?.trim();
         const tipoVehiculo = form.querySelector('#TipoVehiculo')?.value;
 
         // Validaciones básicas

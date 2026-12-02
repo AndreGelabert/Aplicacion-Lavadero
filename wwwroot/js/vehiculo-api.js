@@ -1011,14 +1011,17 @@
                 }
             }
         } else {
-            if (toggle) toggle.checked = false;
-            colorSelect.style.display = 'block';
-            colorSelect.setAttribute('required', 'required');
-            colorSelect.setAttribute('name', 'Color');
-            if (colorInput) {
-                colorInput.style.display = 'none';
-                colorInput.removeAttribute('required');
-                colorInput.removeAttribute('name');
+            const keepCustom = toggle && toggle.checked && colorInput && (document.activeElement === colorInput || colorInput.value.trim().length > 0);
+            if (!keepCustom) {
+                if (toggle) toggle.checked = false;
+                colorSelect.style.display = 'block';
+                colorSelect.setAttribute('required', 'required');
+                colorSelect.setAttribute('name', 'Color');
+                if (colorInput) {
+                    colorInput.style.display = 'none';
+                    colorInput.removeAttribute('required');
+                    colorInput.removeAttribute('name');
+                }
             }
         }
     }
@@ -1029,6 +1032,14 @@
         const colorSelect = document.getElementById('Color');
         const colorInput = document.getElementById('ColorCustom');
         if (!colorSelect || !colorInput) return;
+
+        const colorError = document.getElementById('Color-validation-error');
+        if (colorError) {
+            colorError.textContent = '';
+            colorError.classList.add('hidden');
+        }
+        colorSelect.classList.remove('border-red-500');
+        colorInput.classList.remove('border-red-500');
 
         if (toggle.checked) {
             // Activar modo personalizado
