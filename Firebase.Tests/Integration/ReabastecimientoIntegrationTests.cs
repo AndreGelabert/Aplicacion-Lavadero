@@ -14,6 +14,7 @@ public sealed class ReabastecimientoIntegrationTests
         var anteriores = (await compras.ObtenerSolicitudes()).Select(s => s.Id).ToHashSet();
         Assert.True((await compras.CrearSolicitudes(new() { solicitud.ProveedorId }, solicitud.Items, null)).EsExitoso);
         solicitud = Assert.Single((await compras.ObtenerSolicitudes()).Where(s => !anteriores.Contains(s.Id)));
+        Assert.True((await compras.MarcarEmailSolicitudEnviado(solicitud.Id)).EsExitoso);
         var respuesta = new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "2", Items = orden.Items.Select(x => new OrdenCompraItem { InsumoId = x.InsumoId, PrecioUnitario = x.PrecioUnitario }).ToList() };
         Assert.True((await compras.RegistrarRespuesta(respuesta)).EsExitoso);
         Assert.True((await compras.Adjudicar(solicitud.Id, respuesta.Id, new Sender())).EsExitoso);
@@ -257,6 +258,7 @@ public sealed class ReabastecimientoIntegrationTests
             var solicitud = new SolicitudCotizacion { ProveedorId = proveedor.Id, Items = new() { new OrdenCompraItem { InsumoId = insumo.Id, Cantidad = 5 } } };
             Assert.True((await compras.CrearSolicitudes(new() { proveedor.Id }, solicitud.Items, null)).EsExitoso);
             solicitud = Assert.Single((await compras.ObtenerSolicitudes()).Where(s => s.Items.Any(x => x.InsumoId == insumo.Id)));
+            Assert.True((await compras.MarcarEmailSolicitudEnviado(solicitud.Id)).EsExitoso);
             var respuesta = new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "2", Items = new() { new OrdenCompraItem { InsumoId = insumo.Id, PrecioUnitario = 5 } } };
             Assert.True((await compras.RegistrarRespuesta(respuesta)).EsExitoso);
             var previas = (await compras.ObtenerSolicitudes()).Where(s => s.Items.Any(x => x.InsumoId == insumo.Id)).Select(s => s.Id).ToHashSet();

@@ -33,7 +33,9 @@ public sealed class InsumoCatalogIntegrationTests
     {
         var anteriores = (await compras.ObtenerSolicitudes()).Select(x => x.Id).ToHashSet();
         Assert.True((await compras.CrearSolicitudes(new() { proveedorId }, new() { new OrdenCompraItem { InsumoId = insumoId, Cantidad = 1 } }, null)).EsExitoso);
-        return Assert.Single((await compras.ObtenerSolicitudes()).Where(x => !anteriores.Contains(x.Id)));
+        var solicitud = Assert.Single((await compras.ObtenerSolicitudes()).Where(x => !anteriores.Contains(x.Id)));
+        Assert.True((await compras.MarcarEmailSolicitudEnviado(solicitud.Id)).EsExitoso);
+        return solicitud;
     }
 
     private static IEmailSender TransporteAceptado()

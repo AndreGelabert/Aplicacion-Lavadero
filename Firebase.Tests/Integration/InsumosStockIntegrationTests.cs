@@ -676,6 +676,7 @@ public sealed class InsumosStockIntegrationTests
             new() { InsumoId = b.Id, NombreInsumo = b.Nombre, Cantidad = 3 } };
         Assert.True((await compras.CrearSolicitudes(new() { proveedor.Id }, items, null)).EsExitoso);
         var solicitud = Assert.Single(await compras.ObtenerSolicitudes());
+        Assert.True((await compras.MarcarEmailSolicitudEnviado(solicitud.Id)).EsExitoso);
         var respuesta = new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "1", Items = items.Select(i => new OrdenCompraItem { InsumoId = i.InsumoId, NombreInsumo = i.NombreInsumo, Cantidad = i.Cantidad, PrecioUnitario = 1 }).ToList() };
         Assert.True((await compras.RegistrarRespuesta(respuesta)).EsExitoso);
         var sender = new FakeEmailSender();
