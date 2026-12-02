@@ -52,6 +52,13 @@
                             }
                             else if (o.Estado == "RecibidaParcial") { <p>Estado actual: Recibida parcialmente (orden cerrada)</p> }
                             else { <p>Estado actual: @o.Estado</p> }
+                            @if (o.Estado == "Cancelada")
+                            {
+                                <div class="p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg text-sm text-red-800 dark:text-red-200" data-order-cancel-reason>
+                                    <span class="font-semibold">Motivo de cancelación:</span>
+                                    @(string.IsNullOrWhiteSpace(o.MotivoCancelacion) ? "No especificado" : o.MotivoCancelacion)
+                                </div>
+                            }
                             @{
                                 var puedeRecepcionar = User.TienePermiso("Insumos.Recepcionar") && o.Estado == "Despachada";
                             }
@@ -95,9 +102,20 @@
                                             </tbody>
                                         </table>
                                     </div>
-                                    @if (!string.IsNullOrWhiteSpace(o.GrupoCotizacionId))
+                                    @{
+                                        var concurrentesActivas = string.IsNullOrWhiteSpace(o.GrupoCotizacionId)
+                                            ? 0
+                                            : Model.Count(other =>
+                                                other.Id != o.Id
+                                                && other.GrupoCotizacionId == o.GrupoCotizacionId
+                                                && other.Estado is not ("Recibida" or "RecibidaParcial" or "Cancelada" or "RevisionManual"));
+                                    }
+                                    @if (concurrentesActivas > 0)
                                     {
-                                        <label class="block"><input type="checkbox" name="cancelarConcurrentes" value="true" /> Cancelar órdenes concurrentes al completar la recepción</label>
+                                        <label class="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
+                                            <input type="checkbox" name="cancelarConcurrentes" value="true" class="mt-0.5 w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500" />
+                                            <span>Cancelar órdenes concurrentes al completar la recepción (@concurrentesActivas orden(es) activa(s) en este grupo; no aplica si la recepción es parcial)</span>
+                                        </label>
                                     }
                                     <div class="flex justify-end">
                                         <button type="submit" class="app-button app-button--success">
