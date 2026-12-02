@@ -2854,6 +2854,7 @@ public sealed class ComprasService(FirestoreDb firestore, IInterceptorAuditoriaC
             if (!solicitud.Exists) return ResultadoOperacion.CrearError("La solicitud de cotización no existe.");
             var datos = solicitud.ConvertTo<SolicitudCotizacion>();
             if (datos.Estado != "Pendiente") return ResultadoOperacion.CrearError("La solicitud ya no está pendiente.");
+            if (!datos.EmailEnviado) return ResultadoOperacion.CrearError("Debe enviar el correo al proveedor antes de registrar su respuesta.");
             var validacion = ValidarYNormalizarRespuesta(datos, respuesta);
             if (!validacion.EsExitoso) return validacion;
             var anteriores = await transaction.GetSnapshotAsync(firestore.Collection("cotizacionesRespuestas").WhereEqualTo("SolicitudId", respuesta.SolicitudId));
