@@ -16,7 +16,7 @@ public sealed class EstadisticasPanel
         var movimientos = db.Collection("movimientosStock").GetSnapshotAsync();
         await Task.WhenAll(lavados, insumos, movimientos);
         return Calcular((await lavados).Documents.Select(d => d.ConvertTo<Lavado>()),
-            (await insumos).Documents.Select(d => d.ConvertTo<Insumo>()),
+            (await insumos).Documents.Select(d => { var i = d.ConvertTo<Insumo>(); if (string.IsNullOrWhiteSpace(i.Id)) i.Id = d.Id; return i; }),
             (await movimientos).Documents.Select(d => d.ConvertTo<MovimientoStock>()), desde, hasta);
     }
 

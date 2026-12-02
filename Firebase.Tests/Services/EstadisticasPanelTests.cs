@@ -25,7 +25,7 @@ public class EstadisticasPanelTests
         }
         Assert.Equal(0.5m, Rotacion(movimientos, insumo));
         Assert.Null(Rotacion(movimientos, new Insumo { Id = "a", StockActual = 7 }));
-        Assert.Null(Rotacion(new[] { movimientos[1] }, insumo));
+        Assert.Equal(0.5m, Rotacion(new[] { movimientos[1] }, insumo));
         Assert.Null(Rotacion(new[] { movimientos[0], movimientos[1], new MovimientoStock { InsumoId = "a", Fecha = movimientos[1].Fecha, Cantidad = 1, SaldoResultante = 7 } }, new Insumo { Id = "a", StockActual = 7 }));
         Assert.Null(Rotacion(new[] { new MovimientoStock { InsumoId = "a", Fecha = desde.AddDays(-1), Cantidad = 1, SaldoResultante = 0 } }, new Insumo { Id = "a", StockActual = 0 }));
     }
@@ -82,7 +82,7 @@ public class EstadisticasPanelTests
             Array.Empty<Lavado>(), new[] { new Insumo { Id = "a", StockActual = stock } }, ms, desde, desde.AddDays(1)).Rotaciones).Valor;
         MovimientoStock M(DateTime fecha, decimal cantidad, decimal saldo) => new() { InsumoId = "a", Fecha = fecha, Cantidad = cantidad, SaldoResultante = saldo };
         Assert.Null(Calcular(0));
-        Assert.Null(Calcular(2, M(desde, 2, 2)));
+        Assert.Equal(0m, Calcular(2, M(desde, 2, 2)));
         Assert.Equal(0m, Calcular(2, M(desde.AddDays(-1), 2, 2)));
         Assert.Null(Calcular(0, M(desde.AddDays(-2), 2, 2), M(desde.AddDays(-1), -2, 0)));
         Assert.Null(Calcular(3, M(desde.AddDays(-1), 2, 2), M(desde.AddHours(1), 1, 3), M(desde.AddHours(1), -1, 2), M(desde.AddHours(2), 1, 3)));
@@ -184,5 +184,54 @@ public class EstadisticasPanelTests
         Assert.Equal(0, panel.InsumosActivos);
         Assert.Empty(panel.Alertas);
         Assert.Empty(panel.Consumos);
+    }
+
+    [Fact]
+    public void RotacionCalculaCuandoPrimerMovimientoOcurreDentroDelPeriodo()
+    {
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var hasta = desde.AddDays(30);
+        var insumo = new Insumo { Id = "shampoo", Nombre = "Shampoo neutro pH balanceado", StockActual = 13.78m };
+        var movimientos = new[]
+        {
+            new MovimientoStock { InsumoId = "shampoo", Fecha = desde.AddDays(5), Tipo = "IngresoManual", Cantidad = 20m, SaldoResultante = 20m },
+            new MovimientoStock { InsumoId = "shampoo", Fecha = desde.AddDays(15), Tipo = "ConsumoEtapa", Cantidad = -6.22m, SaldoResultante = 13.78m }
+        };
+
+        var panel = EstadisticasPanel.Calcular(Array.Empty<Lavado>(), new[] { insumo }, movimientos, desde, hasta);
+
+        Assert.Equal(6.22m, Assert.Single(panel.Consumos).Cantidad);
+        var rotacion = Assert.Single(panel.Rotaciones).Valor;
+        Assert.NotNull(rotacion);
+        Assert.True(rotacion > 0m);
+    }
+
+    [Fact]
+    public void RotacionSinMovimientosRetornaCeroConStockPositivoONullSinStock()
+    {
+        var desde = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var hasta = desde.AddDays(1);
+
+        Assert.Equal(0m, EstadisticasCalculo.Rotacion(new Insumo { Id = "a", StockActual = 5m }, Array.Empty<MovimientoStock>(), desde, hasta));
+        Assert.Null(EstadisticasCalculo.Rotacion(new Insumo { Id = "a", StockActual = 0m }, Array.Empty<MovimientoStock>(), desde, hasta));
+        Assert.Null(EstadisticasCalculo.Rotacion(new Insumo { Id = "a", StockActual = 5m }, new[] { new MovimientoStock { InsumoId = "a", Fecha = hasta.AddHours(1), Tipo = "IngresoManual", Cantidad = 5m, SaldoResultante = 5m } }, desde, hasta));
+    }
+
+    [Fact]
+    public void RotacionToleraDerivaDecimalDeFirestoreYRechazaDiscrepanciaReal()
+    {
+        var desde = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var hasta = desde.AddDays(1);
+        var movimientos = new[]
+        {
+            new MovimientoStock { InsumoId = "a", Fecha = desde.AddHours(1), Tipo = "IngresoManual", Cantidad = 10m, SaldoResultante = 10m },
+            new MovimientoStock { InsumoId = "a", Fecha = desde.AddHours(12), Tipo = "ConsumoEtapa", Cantidad = -6.22m, SaldoResultante = 3.78000001m }
+        };
+
+        var ok = EstadisticasCalculo.Rotacion(new Insumo { Id = "a", StockActual = 3.78m }, movimientos, desde, hasta);
+        var discrepancia = EstadisticasCalculo.Rotacion(new Insumo { Id = "a", StockActual = 3.90m }, movimientos, desde, hasta);
+
+        Assert.NotNull(ok);
+        Assert.Null(discrepancia);
     }
 }
