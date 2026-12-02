@@ -1,50 +1,120 @@
 @model Firebase.Models.InformeVista
 @{ ViewData["Title"] = "Informes analíticos"; }
 <section class="p-4 bg-white dark:bg-gray-800 dark:text-white rounded-lg">
-<h1>Informes analíticos</h1>
-<form method="get">
-    <label for="tipo">Tipo de informe</label>
-    <select id="tipo" name="tipo">
-        <option value="consumo" selected="@(Model.Tipo == "consumo")">Consumo por orden y servicio</option>
-        <option value="inventario" selected="@(Model.Tipo == "inventario")">Balance de inventario</option>
-        <option value="desvios" selected="@(Model.Tipo == "desvios")">Desvíos confirmados y justificaciones de consumo</option>
-    </select>
-    <label for="desde">Desde</label><input id="desde" name="desde" type="date" value="@Model.Desde.ToString("yyyy-MM-dd")" required />
-    <label for="hasta">Hasta</label><input id="hasta" name="hasta" type="date" value="@Model.Hasta.ToString("yyyy-MM-dd")" required />
-    <button type="submit">Generar vista previa</button>
-</form>
-@if (Model.ExportacionToken != null)
-{
-    <form asp-action="Exportar" method="post">
-        <input type="hidden" name="token" value="@Model.ExportacionToken" />
-        <label for="formato">Formato de exportación</label>
-        <select id="formato" name="formato"><option value="pdf">PDF</option><option value="excel">Excel</option></select>
-        <button type="submit">Confirmar exportación</button>
-    </form>
-}
-@if (Model.Tipo == "desvios")
-{
-    <h2>Desvíos confirmados y justificaciones de consumo</h2>
-    <p>@Firebase.Models.InformeVista.LimitacionDesvios</p>
-    <h3>Desvíos de consumo registrados</h3>
-    @if (!Model.Desvios.Any()) { <p>No hay desvíos registrados para los filtros seleccionados.</p> }
-    else { <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de desvíos"><table><caption>Desvíos de consumo registrados</caption><thead><tr><th scope="col">Fecha (UTC)</th><th scope="col">Referencia</th><th scope="col">Insumo</th><th scope="col">Esperado</th><th scope="col">Real</th><th scope="col">Justificación</th></tr></thead><tbody>@foreach (var fila in Model.Desvios) { <tr><td>@fila.Fecha.ToString("yyyy-MM-dd HH:mm:ss")</td><td>@fila.Referencia</td><td>@fila.Insumo</td><td>@fila.Esperado @fila.Unidad</td><td>@fila.Real @fila.Unidad</td><td>@fila.Justificacion</td></tr> }</tbody></table></div> }
-    <h3>Justificaciones de consumo registradas (desvío no inferido)</h3>
-    @if (!Model.Justificaciones.Any()) { <p>No hay datos para los filtros seleccionados.</p> }
-    else { <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de justificaciones"><table><caption>Justificaciones de consumo registradas (desvío no inferido)</caption><thead><tr><th scope="col">Fecha (UTC)</th><th scope="col">Referencia</th><th scope="col">Insumo</th><th scope="col">Cantidad</th><th scope="col">Justificación</th></tr></thead><tbody>@foreach (var fila in Model.Justificaciones) { <tr><td>@fila.Fecha.ToString("yyyy-MM-dd HH:mm:ss")</td><td>@fila.Referencia</td><td>@fila.Insumo</td><td>@fila.Cantidad @fila.Unidad</td><td>@fila.Justificacion</td></tr> }</tbody></table></div> }
-}
-else if (Model.Tipo == "consumo")
-{
-    <h2>Consumo por orden y servicio</h2>
-    @if (!Model.Consumos.Any()) { <p>No hay datos para los filtros seleccionados.</p> }
-    else { <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de consumos"><table><caption>Consumo por orden y servicio</caption><thead><tr><th scope="col">Orden</th><th scope="col">Servicio</th><th scope="col">Insumo</th><th scope="col">Cantidad</th></tr></thead><tbody>@foreach (var fila in Model.Consumos) { <tr><td>@fila.Orden</td><td>@fila.Servicio</td><td>@fila.Insumo</td><td>@fila.Cantidad @fila.Unidad</td></tr> }</tbody></table></div> }
-}
-else
-{
-    <h2>Balance de movimientos registrados del período</h2>
-    <p>@Firebase.Models.InformeVista.LimitacionInventario</p>
-    @if (!Model.HayMovimientosInventario) { <p>@Firebase.Models.InformeVista.SinMovimientosInventario</p> }
-    @if (!Model.Balances.Any()) { <p>No hay datos para los filtros seleccionados.</p> }
-    else { <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de inventario"><table><caption>Balance de movimientos registrados del período</caption><thead><tr><th scope="col">Insumo</th><th scope="col">Unidad</th><th scope="col">Saldo inicial</th><th scope="col">Entradas</th><th scope="col">Salidas</th><th scope="col">Saldo final</th></tr></thead><tbody>@foreach (var fila in Model.Balances) { <tr><td>@fila.Insumo</td><td>@fila.Unidad</td><td>@(fila.Inicial?.ToString() ?? "Desconocido")</td><td>@fila.Entradas</td><td>@fila.Salidas</td><td>@(fila.Final?.ToString() ?? "Desconocido")</td></tr> }</tbody></table></div> }
-}
+    <div class="flex flex-col gap-6">
+        <div class="border-b border-gray-200 dark:border-gray-700 pb-4">
+            <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Informes analíticos</h1>
+            <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Genere vistas previas de consumo, balance de inventario o desvíos y expórtelas a PDF o Excel.</p>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <form method="get" class="xl:col-span-2 flex flex-wrap items-end gap-4 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-700">
+                <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label for="tipo">Tipo de informe</label>
+                    <select id="tipo" name="tipo" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                        <option value="consumo" selected="@(Model.Tipo == "consumo")">Consumo por orden y servicio</option>
+                        <option value="inventario" selected="@(Model.Tipo == "inventario")">Balance de inventario</option>
+                        <option value="desvios" selected="@(Model.Tipo == "desvios")">Desvíos confirmados y justificaciones de consumo</option>
+                    </select>
+                </div>
+                <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label for="desde">Desde</label>
+                    <input id="desde" name="desde" type="date" value="@Model.Desde.ToString("yyyy-MM-dd")" required class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                </div>
+                <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label for="hasta">Hasta</label>
+                    <input id="hasta" name="hasta" type="date" value="@Model.Hasta.ToString("yyyy-MM-dd")" required class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                </div>
+                <button type="submit" class="app-button app-button--primary">Generar vista previa</button>
+            </form>
+
+            @if (Model.ExportacionToken != null)
+            {
+                <form asp-action="Exportar" method="post" class="flex flex-wrap items-end gap-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
+                    <input type="hidden" name="token" value="@Model.ExportacionToken" />
+                    <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                        <label for="formato">Formato de exportación</label>
+                        <select id="formato" name="formato" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                            <option value="pdf">PDF</option>
+                            <option value="excel">Excel</option>
+                        </select>
+                    </div>
+                    <button type="submit" class="app-button app-button--success">Confirmar exportación</button>
+                </form>
+            }
+        </div>
+
+        @if (Model.Tipo == "desvios")
+        {
+            <div class="space-y-4">
+                <div class="[&_h2]:text-xl [&_h2]:font-semibold [&_h2]:text-gray-900 [&_h2]:dark:text-white">
+                    <h2>Desvíos confirmados y justificaciones de consumo</h2>
+                </div>
+                <div class="p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-sm text-amber-800 dark:text-amber-200">
+                    <p>@Firebase.Models.InformeVista.LimitacionDesvios</p>
+                </div>
+                <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Desvíos de consumo registrados</h3>
+                @if (!Model.Desvios.Any())
+                {
+                    <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                        <p>No hay desvíos registrados para los filtros seleccionados.</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de desvíos"><table class="w-full text-sm text-left text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 [&_caption]:text-left [&_caption]:text-sm [&_caption]:font-semibold [&_caption]:text-gray-700 [&_caption]:dark:text-gray-200 [&_caption]:mb-2 [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3"><caption>Desvíos de consumo registrados</caption><thead class="text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-300"><tr><th scope="col">Fecha (UTC)</th><th scope="col">Referencia</th><th scope="col">Insumo</th><th scope="col">Esperado</th><th scope="col">Real</th><th scope="col">Justificación</th></tr></thead><tbody class="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800">@foreach (var fila in Model.Desvios) {<tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td>@fila.Fecha.ToString("yyyy-MM-dd HH:mm:ss")</td><td>@fila.Referencia</td><td>@fila.Insumo</td><td>@fila.Esperado @fila.Unidad</td><td>@fila.Real @fila.Unidad</td><td>@fila.Justificacion</td></tr>}</tbody></table></div>
+                }
+                <h3 class="text-lg font-semibold text-gray-900 dark:text-white pt-2">Justificaciones de consumo registradas (desvío no inferido)</h3>
+                @if (!Model.Justificaciones.Any())
+                {
+                    <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                        <p>No hay datos para los filtros seleccionados.</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de justificaciones"><table class="w-full text-sm text-left text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 [&_caption]:text-left [&_caption]:text-sm [&_caption]:font-semibold [&_caption]:text-gray-700 [&_caption]:dark:text-gray-200 [&_caption]:mb-2 [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3"><caption>Justificaciones de consumo registradas (desvío no inferido)</caption><thead class="text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-300"><tr><th scope="col">Fecha (UTC)</th><th scope="col">Referencia</th><th scope="col">Insumo</th><th scope="col">Cantidad</th><th scope="col">Justificación</th></tr></thead><tbody class="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800">@foreach (var fila in Model.Justificaciones) {<tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td>@fila.Fecha.ToString("yyyy-MM-dd HH:mm:ss")</td><td>@fila.Referencia</td><td>@fila.Insumo</td><td>@fila.Cantidad @fila.Unidad</td><td>@fila.Justificacion</td></tr>}</tbody></table></div>
+                }
+            </div>
+        }
+        else if (Model.Tipo == "consumo")
+        {
+            <div class="space-y-4">
+                <h2 class="text-xl font-semibold text-gray-900 dark:text-white">Consumo por orden y servicio</h2>
+                @if (!Model.Consumos.Any())
+                {
+                    <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                        <p>No hay datos para los filtros seleccionados.</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de consumos"><table class="w-full text-sm text-left text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 [&_caption]:text-left [&_caption]:text-sm [&_caption]:font-semibold [&_caption]:text-gray-700 [&_caption]:dark:text-gray-200 [&_caption]:mb-2 [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3"><caption>Consumo por orden y servicio</caption><thead class="text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-300"><tr><th scope="col">Orden</th><th scope="col">Servicio</th><th scope="col">Insumo</th><th scope="col">Cantidad</th></tr></thead><tbody class="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800">@foreach (var fila in Model.Consumos) {<tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td>@fila.Orden</td><td>@fila.Servicio</td><td>@fila.Insumo</td><td>@fila.Cantidad @fila.Unidad</td></tr>}</tbody></table></div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="space-y-4">
+                <h2 class="text-xl font-semibold text-gray-900 dark:text-white">Balance de movimientos registrados del período</h2>
+                <div class="p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-sm text-amber-800 dark:text-amber-200 space-y-1">
+                    <p>@Firebase.Models.InformeVista.LimitacionInventario</p>
+                    @if (!Model.HayMovimientosInventario)
+                    {
+                        <p>@Firebase.Models.InformeVista.SinMovimientosInventario</p>
+                    }
+                </div>
+                @if (!Model.Balances.Any())
+                {
+                    <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                        <p>No hay datos para los filtros seleccionados.</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de inventario"><table class="w-full text-sm text-left text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 [&_caption]:text-left [&_caption]:text-sm [&_caption]:font-semibold [&_caption]:text-gray-700 [&_caption]:dark:text-gray-200 [&_caption]:mb-2 [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3"><caption>Balance de movimientos registrados del período</caption><thead class="text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-300"><tr><th scope="col">Insumo</th><th scope="col">Unidad</th><th scope="col">Saldo inicial</th><th scope="col">Entradas</th><th scope="col">Salidas</th><th scope="col">Saldo final</th></tr></thead><tbody class="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800">@foreach (var fila in Model.Balances) {<tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td>@fila.Insumo</td><td>@fila.Unidad</td><td>@(fila.Inicial?.ToString() ?? "Desconocido")</td><td>@fila.Entradas</td><td>@fila.Salidas</td><td>@(fila.Final?.ToString() ?? "Desconocido")</td></tr>}</tbody></table></div>
+                }
+            </div>
+        }
+    </div>
 </section>

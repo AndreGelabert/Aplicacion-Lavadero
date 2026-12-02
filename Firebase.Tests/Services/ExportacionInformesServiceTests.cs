@@ -24,6 +24,7 @@ public class ExportacionInformesServiceTests
             var archivo = Path.Combine(directorio, "informe.pdf");
             await File.WriteAllBytesAsync(archivo, servicio.Generar(informe, "pdf"));
             var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+            inicio.ArgumentList.Add("-raw");
             inicio.ArgumentList.Add("-enc"); inicio.ArgumentList.Add("UTF-8"); inicio.ArgumentList.Add(archivo); inicio.ArgumentList.Add("-");
             using var proceso = System.Diagnostics.Process.Start(inicio)!;
             var textoTask = proceso.StandardOutput.ReadToEndAsync();
@@ -53,6 +54,7 @@ public class ExportacionInformesServiceTests
             var archivo = Path.Combine(directorio, "informe.pdf");
             await File.WriteAllBytesAsync(archivo, bytes);
             var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+            inicio.ArgumentList.Add("-raw");
             inicio.ArgumentList.Add("-enc"); inicio.ArgumentList.Add("UTF-8"); inicio.ArgumentList.Add(archivo); inicio.ArgumentList.Add("-");
             using var proceso = System.Diagnostics.Process.Start(inicio)!;
             var textoTask = proceso.StandardOutput.ReadToEndAsync();
@@ -133,6 +135,7 @@ public class ExportacionInformesServiceTests
             var archivo = Path.Combine(directorio, "informe.pdf");
             await File.WriteAllBytesAsync(archivo, bytes);
             var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+            inicio.ArgumentList.Add("-raw");
             inicio.ArgumentList.Add("-enc");
             inicio.ArgumentList.Add("UTF-8");
             inicio.ArgumentList.Add(archivo);
@@ -262,5 +265,40 @@ public class ExportacionInformesServiceTests
         Assert.Equal(5, hoja.Cell(3, 4).GetDouble());
         Assert.Equal(3, hoja.Cell(3, 5).GetDouble());
         Assert.Equal(12, hoja.Cell(3, 6).GetDouble());
+    }
+
+    [Fact]
+    public async Task PdfUsaPaisajeA4PieDePaginaYEnvuelveReferenciasLargas()
+    {
+        var referenciaLarga = "lavado_abc1234567890_servicio_xyz9876543210_etapa_1";
+        var informe = new InformeVista
+        {
+            Tipo = "desvios",
+            Desde = new DateTime(2025, 1, 1),
+            Hasta = new DateTime(2025, 1, 2),
+            Desvios = [new(new DateTime(2025, 1, 2, 10, 0, 0), referenciaLarga, "Jabón", "ml", 10, 12, "Ajuste")],
+            Justificaciones = []
+        };
+        var bytes = new ExportacionInformesService().Generar(informe, "pdf");
+        using var documento = PdfSharp.Pdf.IO.PdfReader.Open(new MemoryStream(bytes), PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+        Assert.True(documento.Pages[0].Width.Point > documento.Pages[0].Height.Point);
+
+        var directorio = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directorio);
+        try
+        {
+            var archivo = Path.Combine(directorio, "informe.pdf");
+            await File.WriteAllBytesAsync(archivo, bytes);
+            var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+            inicio.ArgumentList.Add("-raw");
+            inicio.ArgumentList.Add("-enc"); inicio.ArgumentList.Add("UTF-8"); inicio.ArgumentList.Add(archivo); inicio.ArgumentList.Add("-");
+            using var proceso = System.Diagnostics.Process.Start(inicio)!;
+            var texto = await proceso.StandardOutput.ReadToEndAsync();
+            await proceso.WaitForExitAsync();
+            Assert.True(proceso.ExitCode == 0, await proceso.StandardError.ReadToEndAsync());
+            Assert.Contains("Página 1 de 1", texto);
+            Assert.Contains("Ajuste", texto);
+        }
+        finally { Directory.Delete(directorio, true); }
     }
 }

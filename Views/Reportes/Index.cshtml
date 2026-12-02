@@ -1,28 +1,100 @@
 @model Firebase.Services.PanelEstadisticas
 @{ ViewData["Title"] = "Estadísticas y reportes"; }
 <section class="p-4 bg-white dark:bg-gray-800 dark:text-white rounded-lg">
-<h1>Estadísticas y reportes</h1>
-<form method="get">
-    <label for="desde">Desde</label>
-    <input id="desde" name="desde" type="date" value="@Model.Desde.ToString("yyyy-MM-dd")" required />
-    <label for="hasta">Hasta</label>
-    <input id="hasta" name="hasta" type="date" value="@Model.Hasta.ToString("yyyy-MM-dd")" required />
-    <button type="submit">Actualizar</button>
-</form>
-<h2>Indicadores del período</h2>
-<p>Lavados: @Model.Lavados</p>
-<p>Facturación: @Model.Facturacion.ToString("C")</p>
-<h2>Inventario actual</h2>
-<p>Insumos activos: @Model.InsumosActivos</p>
-<h3>Stock en o bajo el mínimo</h3>
-@if (!Model.Alertas.Any()) { <p>No hay alertas de stock.</p> }
-else { <ul>@foreach (var insumo in Model.Alertas) { <li>@insumo.Nombre: @insumo.StockActual @insumo.UnidadMedida (mínimo: @insumo.StockMinimo)</li> }</ul> }
-<h3>Consumo de insumos en el período</h3>
-@if (!Model.Consumos.Any()) { <p>No hay consumos en el período.</p> }
-else { <ol>@foreach (var consumo in Model.Consumos.Where(c => c.Cantidad.HasValue)) { <li>@consumo.Nombre: @consumo.Cantidad @consumo.Unidad</li> }</ol>
-@if (Model.Consumos.Any(c => !c.Cantidad.HasValue)) { <p>Consumo no disponible por total neto negativo:</p><ul>@foreach (var consumo in Model.Consumos.Where(c => !c.Cantidad.HasValue)) { <li>@consumo.Nombre: No disponible</li> }</ul> } }
-<h3>Rotación estimada de stock en el período</h3>
-<p>Consumo registrado dividido por stock promedio ponderado por tiempo según las fechas registradas. Es una estimación, no una garantía: puede existir historia no registrada. Una cadena ambigua o incompleta, un promedio cero o un consumo neto negativo se muestra como no disponible.</p>
-@if (!Model.Rotaciones.Any()) { <p>No hay insumos.</p> }
-else { <ul>@foreach (var rotacion in Model.Rotaciones) { <li>@rotacion.Nombre: @(rotacion.Valor?.ToString("0.##") ?? "No disponible")</li> }</ul> }
+    <div class="flex flex-col gap-6">
+        <div class="border-b border-gray-200 dark:border-gray-700 pb-4">
+            <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Estadísticas y reportes</h1>
+            <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Indicadores operativos de lavados, facturación, alertas de inventario y rotación estimada.</p>
+        </div>
+
+        <form method="get" class="flex flex-wrap items-end gap-4 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-700">
+            <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label for="desde">Desde</label>
+                <input id="desde" name="desde" type="date" value="@Model.Desde.ToString("yyyy-MM-dd")" required class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+            </div>
+            <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label for="hasta">Hasta</label>
+                <input id="hasta" name="hasta" type="date" value="@Model.Hasta.ToString("yyyy-MM-dd")" required class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+            </div>
+            <button type="submit" class="app-button app-button--primary">Actualizar</button>
+        </form>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="p-5 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
+                <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Indicadores del período</h2>
+                <p class="text-base text-gray-800 dark:text-gray-100 font-medium">Lavados: @Model.Lavados</p>
+                <p class="text-base text-gray-800 dark:text-gray-100 font-medium">Facturación: @Model.Facturacion.ToString("C")</p>
+            </div>
+            <div class="p-5 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
+                <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Inventario actual</h2>
+                <p class="text-base text-gray-800 dark:text-gray-100 font-medium">Insumos activos: @Model.InsumosActivos</p>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm">
+                <h3 class="text-base font-semibold text-gray-900 dark:text-white mb-3">Stock en o bajo el mínimo</h3>
+                @if (!Model.Alertas.Any())
+                {
+                    <p class="text-sm text-gray-600 dark:text-gray-300">No hay alertas de stock.</p>
+                }
+                else
+                {
+                    <ul class="divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+                        @foreach (var insumo in Model.Alertas)
+                        {
+                            <li class="py-2 flex items-center justify-between gap-2 text-amber-800 dark:text-amber-300">@insumo.Nombre: @insumo.StockActual @insumo.UnidadMedida (mínimo: @insumo.StockMinimo)</li>
+                        }
+                    </ul>
+                }
+            </div>
+
+            <div class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm">
+                <h3 class="text-base font-semibold text-gray-900 dark:text-white mb-3">Consumo de insumos en el período</h3>
+                @if (!Model.Consumos.Any())
+                {
+                    <p class="text-sm text-gray-600 dark:text-gray-300">No hay consumos en el período.</p>
+                }
+                else
+                {
+                    <ol class="list-decimal list-inside space-y-1.5 text-sm text-gray-800 dark:text-gray-200">
+                        @foreach (var consumo in Model.Consumos.Where(c => c.Cantidad.HasValue))
+                        {
+                            <li>@consumo.Nombre: @consumo.Cantidad @consumo.Unidad</li>
+                        }
+                    </ol>
+                    @if (Model.Consumos.Any(c => !c.Cantidad.HasValue))
+                    {
+                        <div class="mt-4 p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-lg text-sm text-amber-800 dark:text-amber-200">
+                            <p class="font-medium mb-1">Consumo no disponible por total neto negativo:</p>
+                            <ul class="list-disc list-inside space-y-1">
+                                @foreach (var consumo in Model.Consumos.Where(c => !c.Cantidad.HasValue))
+                                {
+                                    <li>@consumo.Nombre: No disponible</li>
+                                }
+                            </ul>
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+
+        <div class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
+            <h3 class="text-base font-semibold text-gray-900 dark:text-white">Rotación estimada de stock en el período</h3>
+            <p class="text-xs text-gray-600 dark:text-gray-300 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-3">Consumo registrado dividido por stock promedio ponderado por tiempo según las fechas registradas. Es una estimación, no una garantía: puede existir historia no registrada. Una cadena ambigua o incompleta, un promedio cero o un consumo neto negativo se muestra como no disponible.</p>
+            @if (!Model.Rotaciones.Any())
+            {
+                <p class="text-sm text-gray-600 dark:text-gray-300">No hay insumos.</p>
+            }
+            else
+            {
+                <ul class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-sm">
+                    @foreach (var rotacion in Model.Rotaciones)
+                    {
+                        <li class="p-2.5 bg-gray-50 dark:bg-gray-700/40 rounded border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-200">@rotacion.Nombre: @(rotacion.Valor?.ToString("0.##") ?? "No disponible")</li>
+                    }
+                </ul>
+            }
+        </div>
+    </div>
 </section>

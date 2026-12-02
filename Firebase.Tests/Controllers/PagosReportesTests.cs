@@ -177,9 +177,9 @@ public class PagosReportesTests
         Assert.Contains("Jabon prueba: 3 litros", dashboard);
         foreach (var (url, etiqueta) in new[] { ("/Reportes", "Estadísticas y reportes"), ("/PagosReportes", "Historial de pagos") })
         {
-            Assert.Matches($"<a\\s+[^>]*href=\"{url}\"[^>]*>{etiqueta}</a>", dashboard);
+            Assert.Matches($"<a\\s+[^>]*href=\"{url}\"[^>]*>[\\s\\S]*?{etiqueta}[\\s\\S]*?</a>", dashboard);
             var pagina = await Page(url);
-            Assert.Matches($"<a\\s+[^>]*href=\"{url}\"[^>]*aria-current=\"page\"[^>]*>{etiqueta}</a>", pagina);
+            Assert.Matches($"<a\\s+[^>]*href=\"{url}\"[^>]*aria-current=\"page\"[^>]*>[\\s\\S]*?{etiqueta}[\\s\\S]*?</a>", pagina);
         }
         var otroPeriodo = await Page("/Reportes?desde=2025-01-02&hasta=2025-01-02");
         Assert.Contains("Lavados: 0", otroPeriodo);
@@ -187,7 +187,10 @@ public class PagosReportesTests
         Assert.Contains("No hay consumos en el período.", otroPeriodo);
         var pagos = await Page("/PagosReportes?Desde=2025-01-01&Hasta=2025-01-01&MedioPago=Efectivo&MontoMinimo=10&MontoMaximo=10");
         Assert.Contains("<section class=\"p-4 bg-white dark:bg-gray-800 dark:text-white rounded-lg\">", pagos);
-        Assert.Contains("<label>Medio de pago <input", pagos);
+        Assert.Contains("<label for=\"MedioPago\">Medio de pago</label>", pagos);
+        Assert.Contains("<select id=\"MedioPago\" name=\"MedioPago\"", pagos);
+        foreach (var medio in new[] { "Efectivo", "Tarjeta de Débito", "Tarjeta de Crédito", "Transferencia Bancaria", "MercadoPago", "Otro" })
+            Assert.Contains($"value=\"{medio}\"", pagos);
         Assert.Contains("<div class=\"overflow-x-auto\" tabindex=\"0\" role=\"region\" aria-label=\"Tabla de pagos\">", pagos);
         Assert.Contains("<caption>Historial de pagos</caption>", pagos);
         foreach (var columna in new[] { "Fecha", "Cliente", "Vehículo", "Medio", "Monto" })

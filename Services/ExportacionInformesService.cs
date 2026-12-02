@@ -79,47 +79,211 @@ public sealed class ExportacionInformesService
         }
         if (formato != "pdf") throw new ArgumentException("Formato no válido.", nameof(formato));
         var documento = new Document();
-        documento.Styles["Normal"]!.Font.Name = "Lato";
+        var normal = documento.Styles["Normal"]!;
+        normal.Font.Name = "Lato";
+        normal.Font.Size = 9;
+        normal.Font.Color = Color.FromRgb(31, 41, 55);
+
         var seccion = documento.AddSection();
+        seccion.PageSetup.PageFormat = PageFormat.A4;
         seccion.PageSetup.Orientation = Orientation.Landscape;
-        seccion.AddParagraph(titulo).Format.Font.Size = 16;
+        seccion.PageSetup.LeftMargin = Unit.FromCentimeter(1.2);
+        seccion.PageSetup.RightMargin = Unit.FromCentimeter(1.2);
+        seccion.PageSetup.TopMargin = Unit.FromCentimeter(1.5);
+        seccion.PageSetup.BottomMargin = Unit.FromCentimeter(1.5);
+        seccion.PageSetup.FooterDistance = Unit.FromCentimeter(0.7);
+
+        var pie = seccion.Footers.Primary.AddParagraph();
+        pie.Format.Alignment = ParagraphAlignment.Right;
+        pie.Format.Font.Size = 8;
+        pie.Format.Font.Color = Color.FromRgb(107, 114, 128);
+        pie.AddText("Página ");
+        pie.AddPageField();
+        pie.AddText(" de ");
+        pie.AddNumPagesField();
+
+        var pTitulo = seccion.AddParagraph(titulo);
+        pTitulo.Format.Font.Size = 14;
+        pTitulo.Format.Font.Bold = true;
+        pTitulo.Format.Font.Color = Color.FromRgb(17, 24, 39);
+        pTitulo.Format.SpaceAfter = Unit.FromPoint(2);
+
+        var pSubtitulo = seccion.AddParagraph($"Generado: {DateTime.Now:dd/MM/yyyy HH:mm}");
+        pSubtitulo.Format.Font.Size = 8.5;
+        pSubtitulo.Format.Font.Color = Color.FromRgb(107, 114, 128);
+        pSubtitulo.Format.SpaceAfter = Unit.FromPoint(8);
+
         if (informe.Tipo == "inventario")
         {
-            seccion.AddParagraph(InformeVista.LimitacionInventario);
-            if (!informe.HayMovimientosInventario) seccion.AddParagraph(InformeVista.SinMovimientosInventario);
+            AgregarAvisoPdf(seccion, InformeVista.LimitacionInventario);
+            if (!informe.HayMovimientosInventario) AgregarAvisoPdf(seccion, InformeVista.SinMovimientosInventario);
         }
-        if (informe.Tipo == "desvios") seccion.AddParagraph(InformeVista.LimitacionDesvios);
         if (informe.Tipo == "desvios")
         {
-            seccion.AddParagraph("Desvíos de consumo registrados");
-            var tablaDesvios = seccion.AddTable();
-            foreach (var _ in Enumerable.Range(0, 7)) tablaDesvios.AddColumn(Unit.FromCentimeter(3.5));
-            var cabeceraDesvios = tablaDesvios.AddRow();
-            var cabeceras = new[] { "Fecha (UTC)", "Referencia", "Insumo", "Esperado", "Real", "Unidad", "Justificación" };
-            for (var i = 0; i < cabeceras.Length; i++) cabeceraDesvios.Cells[i].AddParagraph(cabeceras[i]);
-            if (informe.Desvios.Length == 0) seccion.AddParagraph("No hay desvíos registrados para los filtros seleccionados.");
-            foreach (var d in informe.Desvios)
+            AgregarAvisoPdf(seccion, InformeVista.LimitacionDesvios);
+            AgregarEncabezadoSeccionPdf(seccion, "Desvíos de consumo registrados");
+            var columnasDesvios = new (string Titulo, double AnchoCm, ParagraphAlignment Alineacion)[]
             {
-                var fila = tablaDesvios.AddRow();
-                var valores = new[] { d.Fecha.ToString("yyyy-MM-dd HH:mm:ss"), d.Referencia, d.Insumo, d.Esperado.ToString(CultureInfo.InvariantCulture), d.Real.ToString(CultureInfo.InvariantCulture), d.Unidad, d.Justificacion };
-                for (var i = 0; i < valores.Length; i++) fila.Cells[i].AddParagraph(valores[i]);
+                ("Fecha (UTC)", 3.6, ParagraphAlignment.Left),
+                ("Referencia", 5.2, ParagraphAlignment.Left),
+                ("Insumo", 4.2, ParagraphAlignment.Left),
+                ("Esperado", 2.2, ParagraphAlignment.Left),
+                ("Real", 2.2, ParagraphAlignment.Left),
+                ("Unidad", 1.9, ParagraphAlignment.Left),
+                ("Justificación", 7.7, ParagraphAlignment.Left)
+            };
+            var filasDesvios = informe.Desvios.Select(d => new[]
+            {
+                d.Fecha.ToString("yyyy-MM-dd HH:mm:ss"),
+                d.Referencia,
+                d.Insumo,
+                d.Esperado.ToString(CultureInfo.InvariantCulture),
+                d.Real.ToString(CultureInfo.InvariantCulture),
+                d.Unidad,
+                d.Justificacion
+            }).ToArray();
+            AgregarTablaEstilizadaPdf(seccion, columnasDesvios, filasDesvios, "No hay desvíos registrados para los filtros seleccionados.");
+            AgregarEncabezadoSeccionPdf(seccion, "Justificaciones de consumo registradas (desvío no inferido)");
+        }
+
+        var columnasPrincipal = informe.Tipo == "consumo"
+            ? new (string Titulo, double AnchoCm, ParagraphAlignment Alineacion)[]
+            {
+                ("Orden", 6.5, ParagraphAlignment.Left),
+                ("Servicio", 7.0, ParagraphAlignment.Left),
+                ("Insumo", 7.5, ParagraphAlignment.Left),
+                ("Cantidad", 3.0, ParagraphAlignment.Right),
+                ("Unidad", 3.0, ParagraphAlignment.Left)
             }
-        }
-        if (informe.Tipo == "desvios") seccion.AddParagraph("Justificaciones de consumo registradas (desvío no inferido)");
-        var tabla = seccion.AddTable();
-        foreach (var _ in encabezados) tabla.AddColumn(Unit.FromCentimeter(4));
-        var cabecera = tabla.AddRow();
-        for (var i = 0; i < encabezados.Length; i++) cabecera.Cells[i].AddParagraph(encabezados[i]);
-        foreach (var fila in filas)
-        {
-            var filaPdf = tabla.AddRow();
-            for (var i = 0; i < fila.Length; i++) filaPdf.Cells[i].AddParagraph(fila[i]);
-        }
-        if (filas.Length == 0) seccion.AddParagraph("No hay datos para los filtros seleccionados.");
+            : informe.Tipo == "desvios"
+                ? new (string Titulo, double AnchoCm, ParagraphAlignment Alineacion)[]
+                {
+                    ("Fecha (UTC)", 3.6, ParagraphAlignment.Left),
+                    ("Referencia", 5.8, ParagraphAlignment.Left),
+                    ("Insumo", 4.5, ParagraphAlignment.Left),
+                    ("Cantidad", 2.3, ParagraphAlignment.Right),
+                    ("Unidad", 2.0, ParagraphAlignment.Left),
+                    ("Justificación", 8.8, ParagraphAlignment.Left)
+                }
+                : new (string Titulo, double AnchoCm, ParagraphAlignment Alineacion)[]
+                {
+                    ("Insumo", 8.0, ParagraphAlignment.Left),
+                    ("Unidad", 3.0, ParagraphAlignment.Left),
+                    ("Saldo inicial", 4.0, ParagraphAlignment.Right),
+                    ("Entradas", 4.0, ParagraphAlignment.Right),
+                    ("Salidas", 4.0, ParagraphAlignment.Right),
+                    ("Saldo final", 4.0, ParagraphAlignment.Right)
+                };
+
+        AgregarTablaEstilizadaPdf(seccion, columnasPrincipal, filas, "No hay datos para los filtros seleccionados.");
         var renderer = new PdfDocumentRenderer { Document = documento };
         renderer.RenderDocument();
         using var pdf = new MemoryStream();
         renderer.PdfDocument.Save(pdf, false);
         return pdf.ToArray();
+    }
+
+    private static void AgregarAvisoPdf(Section seccion, string texto)
+    {
+        var p = seccion.AddParagraph(texto);
+        p.Format.Font.Size = 8.5;
+        p.Format.Font.Color = Color.FromRgb(146, 64, 14);
+        p.Format.Shading.Color = Color.FromRgb(254, 243, 199);
+        p.Format.Borders.Width = 0.5;
+        p.Format.Borders.Color = Color.FromRgb(252, 211, 77);
+        p.Format.Borders.DistanceFromTop = Unit.FromPoint(4);
+        p.Format.Borders.DistanceFromBottom = Unit.FromPoint(4);
+        p.Format.Borders.DistanceFromLeft = Unit.FromPoint(6);
+        p.Format.Borders.DistanceFromRight = Unit.FromPoint(6);
+        p.Format.SpaceAfter = Unit.FromPoint(6);
+    }
+
+    private static void AgregarEncabezadoSeccionPdf(Section seccion, string texto)
+    {
+        var p = seccion.AddParagraph(texto);
+        p.Format.Font.Size = 11;
+        p.Format.Font.Bold = true;
+        p.Format.Font.Color = Color.FromRgb(17, 24, 39);
+        p.Format.SpaceBefore = Unit.FromPoint(8);
+        p.Format.SpaceAfter = Unit.FromPoint(4);
+        p.Format.KeepWithNext = true;
+    }
+
+    private static void AgregarTablaEstilizadaPdf(
+        Section seccion,
+        (string Titulo, double AnchoCm, ParagraphAlignment Alineacion)[] columnas,
+        string[][] filas,
+        string mensajeVacio)
+    {
+        var tabla = seccion.AddTable();
+        tabla.Borders.Width = 0.5;
+        tabla.Borders.Color = Color.FromRgb(209, 213, 219);
+        tabla.TopPadding = Unit.FromPoint(4);
+        tabla.BottomPadding = Unit.FromPoint(4);
+        tabla.LeftPadding = Unit.FromPoint(5);
+        tabla.RightPadding = Unit.FromPoint(5);
+
+        foreach (var (_, anchoCm, _) in columnas)
+            tabla.AddColumn(Unit.FromCentimeter(anchoCm));
+
+        var cabecera = tabla.AddRow();
+        cabecera.HeadingFormat = true;
+        cabecera.Shading.Color = Color.FromRgb(243, 244, 246);
+        cabecera.Format.Font.Bold = true;
+        cabecera.Format.Font.Size = 8.5;
+        cabecera.Format.Font.Color = Color.FromRgb(31, 41, 55);
+        for (var i = 0; i < columnas.Length; i++)
+        {
+            cabecera.Cells[i].Format.Alignment = columnas[i].Alineacion;
+            cabecera.Cells[i].AddParagraph(columnas[i].Titulo);
+        }
+
+        if (filas.Length == 0)
+        {
+            var filaVacia = tabla.AddRow();
+            filaVacia.Cells[0].MergeRight = columnas.Length - 1;
+            filaVacia.Cells[0].Format.Alignment = ParagraphAlignment.Center;
+            filaVacia.Cells[0].Format.Font.Italic = true;
+            filaVacia.Cells[0].Format.Font.Color = Color.FromRgb(107, 114, 128);
+            filaVacia.Cells[0].AddParagraph(mensajeVacio);
+            return;
+        }
+
+        for (var r = 0; r < filas.Length; r++)
+        {
+            var filaPdf = tabla.AddRow();
+            if (r % 2 == 1)
+                filaPdf.Shading.Color = Color.FromRgb(249, 250, 251);
+            for (var i = 0; i < columnas.Length && i < filas[r].Length; i++)
+            {
+                filaPdf.Cells[i].Format.Alignment = columnas[i].Alineacion;
+                filaPdf.Cells[i].AddParagraph(AjustarTextoLargo(filas[r][i]));
+            }
+        }
+    }
+
+    private static string AjustarTextoLargo(string? texto)
+    {
+        if (string.IsNullOrEmpty(texto) || texto.Length <= 24)
+            return texto ?? string.Empty;
+        var partes = texto.Split(' ');
+        for (var i = 0; i < partes.Length; i++)
+        {
+            if (partes[i].Length <= 24) continue;
+            var sb = new System.Text.StringBuilder(partes[i].Length + 8);
+            var run = 0;
+            foreach (var ch in partes[i])
+            {
+                sb.Append(ch);
+                run++;
+                if ((ch is '_' or '-' or '/' && run >= 8) || run >= 24)
+                {
+                    sb.Append('\u200B');
+                    run = 0;
+                }
+            }
+            partes[i] = sb.ToString();
+        }
+        return string.Join(' ', partes);
     }
 }

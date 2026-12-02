@@ -24,7 +24,7 @@ const read = p => fs.readFileSync(path.join(root, p), 'utf8');
           const wrapper = before.match(/<div[^>]*class="[^"]*overflow-x-auto[^"]*"[^>]*>\s*$/)?.[0] || '<div>';
           const columns = (table.match(/<th\b/g) || []).length;
           const caption = table.match(/<caption\b[^>]*>[\s\S]*?<\/caption>/)?.[0] || '';
-          const headers = table.match(/<thead>[\s\S]*?<\/thead>/)?.[0] || '';
+          const headers = table.match(/<thead\b[^>]*>[\s\S]*?<\/thead>/)?.[0] || '';
           return `${wrapper}<table>${caption}${headers}<tbody><tr>${'<td>Contenidoextensodeejemplo</td>'.repeat(columns)}</tr></tbody></table></div>`;
         }).join('');
         const surface = source.match(/<(?:section|div) class="[^"]*dark:text-white[^"]*">/)?.[0] || '<div>';

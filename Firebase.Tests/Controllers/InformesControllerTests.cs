@@ -162,7 +162,7 @@ public class InformesControllerTests
             foreach (var (id, label) in new[] { ("tipo", "Tipo de informe"), ("desde", "Desde"), ("hasta", "Hasta"), ("formato", "Formato de exportación") })
                 Assert.Contains($"<label for=\"{id}\">{label}</label>", html);
             var region = tipo == "consumo" ? "consumos" : tipo == "inventario" ? "inventario" : "justificaciones";
-            Assert.Contains($"<div class=\"overflow-x-auto\" tabindex=\"0\" role=\"region\" aria-label=\"Tabla de {region}\"><table>", html);
+            Assert.Contains($"<div class=\"overflow-x-auto\" tabindex=\"0\" role=\"region\" aria-label=\"Tabla de {region}\"><table", html);
             var (caption, columnas) = tipo switch {
                 "consumo" => ("Consumo por orden y servicio", new[] { "Orden", "Servicio", "Insumo", "Cantidad" }),
                 "inventario" => ("Balance de movimientos registrados del período", new[] { "Insumo", "Unidad", "Saldo inicial", "Entradas", "Salidas", "Saldo final" }),
