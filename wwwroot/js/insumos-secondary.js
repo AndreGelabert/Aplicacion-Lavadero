@@ -154,7 +154,16 @@
         if (event.key === 'Escape') { const modal = document.querySelector('[role="dialog"][aria-hidden="false"]'); if (modal) closeModal(modal); }
     });
     const search = document.getElementById('kardex-search');
-    search?.addEventListener('input', () => document.querySelectorAll('[data-kardex-row]').forEach(row => { row.hidden = !row.textContent.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()); }));
+    search?.addEventListener('input', () => {
+        const query = search.value.trim().toLocaleLowerCase();
+        document.querySelectorAll('[data-kardex-row]').forEach(row => {
+            row.hidden = !row.textContent.toLocaleLowerCase().includes(query);
+        });
+        document.querySelectorAll('[data-kardex-group]').forEach(group => {
+            const rows = Array.from(group.querySelectorAll('[data-kardex-row]'));
+            group.hidden = rows.length > 0 && rows.every(r => r.hidden);
+        });
+    });
     document.querySelectorAll('[data-finite-table]').forEach(table => {
         const rows = Array.from(table.tBodies[0]?.rows || []);
         const pageSize = 10;
