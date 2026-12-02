@@ -617,17 +617,14 @@
 
             if (searchTimeout) clearTimeout(searchTimeout);
 
-            if (searchTerm === '') {
-                // Limpiar estado y volver a la tabla base
-                currentSearchTerm = '';
-                currentPage = 1;
-                reloadClienteTable();
-                return;
-            }
-
-            // Debouncing
             searchTimeout = setTimeout(() => {
-                performServerSearch(searchTerm);
+                if (searchTerm === '') {
+                    currentSearchTerm = '';
+                    currentPage = 1;
+                    reloadClienteTable(undefined, { silent: true });
+                    return;
+                }
+                performServerSearch(searchTerm, { silent: true });
             }, 500);
         });
     }
@@ -660,7 +657,7 @@
         return parseInt(document.getElementById('cliente-table-container')?.dataset.currentPage || '1');
     }
 
-    function reloadClienteTable(page) {
+    function reloadClienteTable(page, filterOptions = { silent: true }) {
         if (!document.getElementById('cliente-table-container')) return;
         if (page) currentPage = page;
 
@@ -672,10 +669,12 @@
 
         const url = `/Cliente/SearchPartial?${params.toString()}`;
 
-        return applyClienteTable(url);
+        return applyClienteTable(url, filterOptions);
     }
 
-    function applyClienteTable(url) {
+    window.reloadClienteTable = reloadClienteTable;
+
+    function applyClienteTable(url, filterOptions = { silent: true }) {
         const sequence = ++tableSequence;
         return Peticiones.filtrar('cliente', async () => {
             const html = await Peticiones.texto(url, { headers: { 'Cache-Control': 'no-cache' }, cache: 'no-store' });
@@ -684,7 +683,7 @@
             container.innerHTML = html;
             const cp = document.getElementById('current-page-value')?.value;
             if (cp) container.dataset.currentPage = cp;
-        });
+        }, filterOptions);
     }
 
     function setupFilterFormSubmit() {
@@ -707,7 +706,7 @@
                 filterButton.click();
             }
 
-            reloadClienteTable(1);
+            reloadClienteTable(1, { silent: false });
 
             if (history.replaceState) history.replaceState(null, '', window.location.pathname);
 
@@ -938,7 +937,7 @@
                 }
 
                 showFormMessage('success', msg || 'Cliente guardado correctamente. Los vehículos han sido asignados.', 4000);
-                reloadClienteTable(1);
+                reloadClienteTable(1, { silent: false });
 
                 const formContainer = document.getElementById('cliente-form-container');
                 const accordion = document.getElementById('accordion-flush');
@@ -3213,7 +3212,7 @@
 
     // ===================== Búsqueda en servidor =====================
 
-    function performServerSearch(searchTerm = '') {
+    function performServerSearch(searchTerm = '', filterOptions = { silent: true }) {
         // Persistir búsqueda activa
         currentSearchTerm = searchTerm;
 
@@ -3233,7 +3232,7 @@
 
         const url = `/Cliente/SearchPartial?${params.toString()}`;
 
-        return applyClienteTable(url);
+        return applyClienteTable(url, filterOptions);
     }
 
     // ===================== Utilidades =====================

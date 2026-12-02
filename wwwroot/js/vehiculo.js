@@ -393,16 +393,14 @@
 
             if (searchTimeout) clearTimeout(searchTimeout);
 
-            if (searchTerm === '') {
-                // limpiar estado y volver a la tabla base
-                currentSearchTerm = '';
-                reloadVehiculoTable(1);
-                return;
-            }
-
             // Debouncing
             searchTimeout = setTimeout(() => {
-                performServerSearch(searchTerm);
+                if (searchTerm === '') {
+                    currentSearchTerm = '';
+                    reloadVehiculoTable(1, { silent: true });
+                    return;
+                }
+                performServerSearch(searchTerm, { silent: true });
             }, 500);
         });
     }
@@ -433,7 +431,7 @@
         return params;
     }
 
-    function reloadVehiculoTable(page) {
+    function reloadVehiculoTable(page, filterOptions = { silent: true }) {
         if (!document.getElementById('vehiculo-table-container')) return;
         if (page) currentPage = page;
 
@@ -445,10 +443,10 @@
 
         const url = `/Vehiculo/TablePartial?${params.toString()}`;
 
-        return applyVehiculoTable(url, { headers: { 'Cache-Control': 'no-cache' }, cache: 'no-store' });
+        return applyVehiculoTable(url, { headers: { 'Cache-Control': 'no-cache' }, cache: 'no-store' }, filterOptions);
     }
 
-    function applyVehiculoTable(url, options) {
+    function applyVehiculoTable(url, options, filterOptions = { silent: true }) {
         const sequence = ++tableSequence;
         return Peticiones.filtrar('vehiculo', async () => {
             const html = await Peticiones.texto(url, options);
@@ -457,7 +455,7 @@
             container.innerHTML = html;
             const cp = document.getElementById('current-page-value')?.value;
             if (cp) container.dataset.currentPage = cp;
-        });
+        }, filterOptions);
     }
 
     window.reloadVehiculoTable = reloadVehiculoTable;
@@ -508,7 +506,7 @@
                 filterButton.click();
             }
 
-            reloadVehiculoTable(1);
+            reloadVehiculoTable(1, { silent: false });
 
             if (history.replaceState) history.replaceState(null, '', window.location.pathname);
 
@@ -1336,7 +1334,7 @@
                     await cargarPropuestas();
                     await loadMarcasYColores();
                     if (typeof window.reloadVehiculoTable === 'function') {
-                        window.reloadVehiculoTable();
+                        window.reloadVehiculoTable(undefined, { silent: false, successMessage: 'Filtros actualizados.' });
                     }
                 } else {
                     mostrarMensaje('error', data.mensaje || 'Ocurrió un error al procesar la propuesta.');
@@ -1671,7 +1669,7 @@
         }, 300);
     };
 
-    function performServerSearch(searchTerm = '') {
+    function performServerSearch(searchTerm = '', filterOptions = { silent: true }) {
         // Persistir búsqueda activa
         currentSearchTerm = searchTerm;
 
@@ -1691,7 +1689,7 @@
 
         const url = `/Vehiculo/SearchPartial?${params.toString()}`;
 
-        return applyVehiculoTable(url);
+        return applyVehiculoTable(url, undefined, filterOptions);
     }
 
 })();

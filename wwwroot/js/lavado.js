@@ -113,21 +113,20 @@
 
             if (searchTimeout) clearTimeout(searchTimeout);
 
-            if (searchTerm === '') {
-                currentSearchTerm = '';
-                reloadLavadoTable(1);
-                return;
-            }
-
             searchTimeout = setTimeout(() => {
-                performServerSearch(searchTerm);
+                if (searchTerm === '') {
+                    currentSearchTerm = '';
+                    reloadLavadoTable(1, { silent: true });
+                    return;
+                }
+                performServerSearch(searchTerm, { silent: true });
             }, 500);
         });
     }
 
-    function performServerSearch(searchTerm = '') {
+    function performServerSearch(searchTerm = '', filterOptions = { silent: true }) {
         currentSearchTerm = searchTerm;
-        return reloadLavadoTable(1);
+        return reloadLavadoTable(1, filterOptions);
     }
 
     // =====================================
@@ -161,7 +160,7 @@
         reloadLavadoTable(1);
     };
 
-    window.reloadLavadoTable = function (page) {
+    window.reloadLavadoTable = function (page, filterOptions = { silent: true }) {
         const filterForm = document.getElementById('filterForm');
         const params = new URLSearchParams();
 
@@ -195,7 +194,7 @@
                 if (typeof initModals === 'function') { initModals(); }
                 if (typeof initDropdowns === 'function') { initDropdowns(); }
             })
-        );
+        , filterOptions);
     };
 
     // =====================================
@@ -1764,7 +1763,7 @@
             }
 
             // Si todo está bien, aplicar filtros
-            reloadLavadoTable(1);
+            reloadLavadoTable(1, { silent: false });
 
             const dd = document.getElementById('filterDropdown');
             if (dd) dd.classList.add('hidden');

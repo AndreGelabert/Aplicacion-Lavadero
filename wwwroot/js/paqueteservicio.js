@@ -98,14 +98,14 @@
             const term = this.value.trim();
             if (searchTimeout) clearTimeout(searchTimeout);
 
-            if (term === '') {
-                currentSearchTerm = '';
-                reloadPaqueteTable(1);
-                schedulePriceHintsRefresh();
-                return;
-            }
             searchTimeout = setTimeout(() => {
-                performServerSearch(term);
+                if (term === '') {
+                    currentSearchTerm = '';
+                    reloadPaqueteTable(1, { silent: true });
+                    schedulePriceHintsRefresh();
+                    return;
+                }
+                performServerSearch(term, { silent: true });
                 schedulePriceHintsRefresh();
             }, 500);
         });
@@ -115,7 +115,7 @@
      * Realiza búsqueda en servidor preservando filtros actuales.
      * @param {string} searchTerm
      */
-    function performServerSearch(searchTerm) {
+    function performServerSearch(searchTerm, filterOptions = { silent: true }) {
         currentSearchTerm = searchTerm;
         const params = buildFilterParams();
         const { sortBy, sortOrder } = getCurrentSort();
@@ -123,7 +123,7 @@
         params.set('pageNumber', '1');
         params.set('sortBy', sortBy);
         params.set('sortOrder', sortOrder);
-        loadTablePartial('/PaqueteServicio/SearchPartial?' + params.toString());
+        loadTablePartial('/PaqueteServicio/SearchPartial?' + params.toString(), filterOptions);
     }
 
     // ===================== Ordenamiento tabla =====================
@@ -168,7 +168,7 @@
      * Recarga la tabla de paquetes considerando filtros, orden y búsqueda.
      * @param {number} page
      */
-    function reloadPaqueteTable(page) {
+    function reloadPaqueteTable(page, filterOptions = { silent: true }) {
         if (!document.getElementById('paquete-table-container')) return;
         const params = buildFilterParams();
         params.set('pageNumber', String(page));
@@ -183,14 +183,14 @@
         } else {
             url = '/PaqueteServicio/TablePartial?' + params.toString();
         }
-        return loadTablePartial(url);
+        return loadTablePartial(url, filterOptions);
     }
 
     /**
      * Carga la tabla parcial vía fetch y reinstala ganchos necesarios.
      * @param {string} url
      */
-    function loadTablePartial(url) {
+    function loadTablePartial(url, filterOptions = { silent: true }) {
         const antiCache = (url.includes('?') ? '&' : '?') + '_=' + Date.now();
         const sequence = ++tableSequence;
         return window.Peticiones.filtrar('paqueteservicio', () => window.Peticiones.enviar(url + antiCache, {
@@ -210,7 +210,7 @@
                 if (typeof initDropdowns === 'function') initDropdowns();
                 schedulePriceHintsRefresh();
             })
-        );
+        , filterOptions);
     }
 
     /**
@@ -241,7 +241,7 @@
             const searchInput = document.getElementById('simple-search');
   if (searchInput) currentSearchTerm = searchInput.value.trim();
       document.getElementById('filterDropdown')?.classList.add('hidden');
-            reloadPaqueteTable(1);
+            reloadPaqueteTable(1, { silent: false });
   if (history.replaceState) history.replaceState(null, '', window.location.pathname);
             schedulePriceHintsRefresh();
         });
@@ -1234,7 +1234,7 @@ if (helpMin) helpMin.textContent = '';
                     if (searchEl) searchEl.value = '';
                     currentSearchTerm = '';
                     setHiddenValue('pageNumber', '1');
-                    reloadPaqueteTable(1);
+                    reloadPaqueteTable(1, { silent: false });
 
                     if (wasEdit && cont?.dataset.canCreate !== 'true') {
                         cont.innerHTML = '<p class="p-4 text-sm text-gray-500 dark:text-gray-400">Edición guardada. No tiene permiso para registrar paquetes.</p>';
