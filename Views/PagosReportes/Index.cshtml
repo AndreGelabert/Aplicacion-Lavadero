@@ -13,14 +13,14 @@
             <p class="text-base font-semibold px-3 py-1.5 rounded-lg bg-blue-50 text-blue-800 dark:bg-blue-900/30 dark:text-blue-200 border border-blue-200 dark:border-blue-800">Total: @Model.Total.ToString("C")</p>
         </div>
 
-        <form method="get" class="flex flex-wrap items-end gap-4 my-4 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-700">
+        <form id="pagos-filtros-form" method="get" class="flex flex-wrap items-end gap-4 my-4 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-700">
             <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
                 <label for="Desde">Desde</label>
                 <input id="Desde" type="date" name="Desde" value="@Model.Filtros.Desde?.ToString("yyyy-MM-dd")" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
             </div>
             <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
                 <label for="Hasta">Hasta</label>
-                <input id="Hasta" type="date" name="Hasta" value="@Model.Filtros.Hasta?.ToString("yyyy-MM-dd")" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                <input id="Hasta" type="date" name="Hasta" min="@Model.Filtros.Desde?.ToString("yyyy-MM-dd")" value="@Model.Filtros.Hasta?.ToString("yyyy-MM-dd")" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
             </div>
             <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
                 <label for="MedioPago">Medio de pago</label>
@@ -54,6 +54,8 @@
                 </select>
             </div>
             <button type="submit" class="app-button app-button--primary">Filtrar</button>
+            <a asp-action="Index" class="app-button app-button--secondary">Limpiar filtros</a>
+            <p id="pagos-filtros-error" role="alert" class="hidden w-full text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2"></p>
         </form>
 
         @if (Model.Pagos.Length == 0)
@@ -83,3 +85,76 @@
         }
     </div>
 </section>
+<script>
+(() => {
+    const form = document.getElementById('pagos-filtros-form');
+    const desde = document.getElementById('Desde');
+    const hasta = document.getElementById('Hasta');
+    const montoMin = document.getElementById('MontoMinimo');
+    const montoMax = document.getElementById('MontoMaximo');
+    const errorBox = document.getElementById('pagos-filtros-error');
+    if (!form || !desde || !hasta || !errorBox) return;
+
+    function syncMin() {
+        hasta.min = desde.value || '';
+    }
+
+    function clearError() {
+        errorBox.textContent = '';
+        errorBox.classList.add('hidden');
+        [hasta, montoMax].forEach(el => {
+            if (!el) return;
+            el.removeAttribute('aria-invalid');
+            el.classList.remove('border-red-500');
+        });
+    }
+
+    function validate(notifyOnError) {
+        syncMin();
+        clearError();
+
+        if (desde.value && hasta.value && hasta.value < desde.value) {
+            const msg = "La fecha 'Hasta' no puede ser anterior a la fecha 'Desde'.";
+            errorBox.textContent = msg;
+            errorBox.classList.remove('hidden');
+            hasta.setAttribute('aria-invalid', 'true');
+            hasta.classList.add('border-red-500');
+            if (notifyOnError) {
+                window.Notificaciones?.error?.(msg);
+                hasta.focus();
+            }
+            return false;
+        }
+
+        const minVal = montoMin?.value !== '' && montoMin?.value != null ? Number(montoMin.value) : null;
+        const maxVal = montoMax?.value !== '' && montoMax?.value != null ? Number(montoMax.value) : null;
+        if (minVal !== null && maxVal !== null && !Number.isNaN(minVal) && !Number.isNaN(maxVal) && minVal > maxVal) {
+            const msg = 'El monto máximo no puede ser menor al monto mínimo.';
+            errorBox.textContent = msg;
+            errorBox.classList.remove('hidden');
+            montoMax.setAttribute('aria-invalid', 'true');
+            montoMax.classList.add('border-red-500');
+            if (notifyOnError) {
+                window.Notificaciones?.error?.(msg);
+                montoMax.focus();
+            }
+            return false;
+        }
+
+        return true;
+    }
+
+    [desde, hasta, montoMin, montoMax].filter(Boolean).forEach(el => {
+        el.addEventListener('input', () => validate(false));
+        el.addEventListener('change', () => validate(false));
+    });
+
+    form.addEventListener('submit', e => {
+        if (!validate(true)) {
+            e.preventDefault();
+        }
+    });
+
+    syncMin();
+})();
+</script>

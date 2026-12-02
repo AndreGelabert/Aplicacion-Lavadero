@@ -3,41 +3,91 @@
     @if (User.TieneAlgunPermiso("Insumos.Consultar", "Insumos.Crear"))
     {
         var activo = Model == "Index";
-        <a asp-action="Index" aria-current="@(activo ? "page" : null)" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 @(activo ? "bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500" : "bg-purple-600 hover:bg-purple-700")">
-            <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10" /></svg>
-            Insumos
-        </a>
+        if (activo)
+        {
+            <span aria-current="page" aria-disabled="true" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500 opacity-80 cursor-default select-none">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10" /></svg>
+                Insumos
+            </span>
+        }
+        else
+        {
+            <a asp-action="Index" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-600 hover:bg-purple-700">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
+                Volver a Insumos
+            </a>
+        }
     }
     @if (User.TienePermiso("Insumos.Kardex"))
     {
         var activo = Model == "Kardex";
-        <a asp-action="Kardex" aria-current="@(activo ? "page" : null)" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 @(activo ? "bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500" : "bg-purple-600 hover:bg-purple-700")">
-            <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M4 4h16v16H4z M8 8h8M8 12h8" /></svg>
-            Kardex
-        </a>
+        if (activo)
+        {
+            <span aria-current="page" aria-disabled="true" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500 opacity-80 cursor-default select-none">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M4 4h16v16H4z M8 8h8M8 12h8" /></svg>
+                Kardex
+            </span>
+        }
+        else
+        {
+            <a asp-action="Kardex" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-600 hover:bg-purple-700">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M4 4h16v16H4z M8 8h8M8 12h8" /></svg>
+                Kardex
+            </a>
+        }
     }
     @if (User.TieneAlgunPermiso("Insumos.Crear", "Insumos.Modificar"))
     {
         var activo = Model == "Proveedores";
-        <a asp-action="Proveedores" aria-current="@(activo ? "page" : null)" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 @(activo ? "bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500" : "bg-purple-600 hover:bg-purple-700")">
-            <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M3 5h12v11H3z M15 9h3l3 3v4h-6z" /></svg>
-            Proveedores
-        </a>
+        if (activo)
+        {
+            <span aria-current="page" aria-disabled="true" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500 opacity-80 cursor-default select-none">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M3 5h12v11H3z M15 9h3l3 3v4h-6z" /></svg>
+                Proveedores
+            </span>
+        }
+        else
+        {
+            <a asp-action="Proveedores" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-600 hover:bg-purple-700">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M3 5h12v11H3z M15 9h3l3 3v4h-6z" /></svg>
+                Proveedores
+            </a>
+        }
     }
     @if (User.TieneAlgunPermiso("Insumos.Modificar", "Insumos.Recepcionar"))
     {
         var activo = Model == "Ordenes";
-        <a asp-action="Ordenes" aria-current="@(activo ? "page" : null)" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 @(activo ? "bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500" : "bg-purple-600 hover:bg-purple-700")">
-            <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M5 3h14v18H5z M8 8h8" /></svg>
-            Órdenes
-        </a>
+        if (activo)
+        {
+            <span aria-current="page" aria-disabled="true" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500 opacity-80 cursor-default select-none">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M5 3h14v18H5z M8 8h8" /></svg>
+                Órdenes
+            </span>
+        }
+        else
+        {
+            <a asp-action="Ordenes" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-600 hover:bg-purple-700">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M5 3h14v18H5z M8 8h8" /></svg>
+                Órdenes
+            </a>
+        }
     }
     @if (User.TienePermiso("Insumos.Modificar"))
     {
         var activo = Model == "Cotizaciones";
-        <a asp-action="Cotizaciones" aria-current="@(activo ? "page" : null)" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 @(activo ? "bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500" : "bg-purple-600 hover:bg-purple-700")">
-            <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M5 3h10l4 4v14H5z" /></svg>
-            Cotizaciones
-        </a>
+        if (activo)
+        {
+            <span aria-current="page" aria-disabled="true" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-800 ring-2 ring-purple-300 dark:ring-purple-500 opacity-80 cursor-default select-none">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M5 3h10l4 4v14H5z" /></svg>
+                Cotizaciones
+            </span>
+        }
+        else
+        {
+            <a asp-action="Cotizaciones" class="text-white inline-flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-2 bg-purple-600 hover:bg-purple-700">
+                <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M5 3h10l4 4v14H5z" /></svg>
+                Cotizaciones
+            </a>
+        }
     }
 </nav>
