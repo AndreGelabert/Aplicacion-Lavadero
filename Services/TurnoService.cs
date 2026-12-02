@@ -557,7 +557,11 @@ internal sealed class TurnoService(FirestoreDb db)
         }
     }
 
-    /// <summary>Internal deadline transition using the persisted grace, including zero; unconfigured grace fails closed.</summary>
+    internal static long NoShowGrace(DocumentSnapshot config) =>
+        config.Exists && config.ToDictionary().TryGetValue("ToleranciaLlegadaTurnosMinutos", out var raw) &&
+        raw is long grace && grace is >= 5 and <= 525600 ? grace : 5;
+
+    /// <summary>Internal deadline transition using persisted grace or the five-minute fallback.</summary>
     internal async Task<bool> MarcarAusencia(string id, DateTime now)
     {
         if (!ValidDocumentId(id) || now == default || now.Kind != DateTimeKind.Utc)
@@ -577,11 +581,7 @@ internal sealed class TurnoService(FirestoreDb db)
             if (!appointment.TryGetValue<DateTime>("InicioUtc", out var start) || start == default || start.Kind != DateTimeKind.Utc)
                 throw new InvalidOperationException("Intervalo de turno inválido.");
             var config = await tx.GetSnapshotAsync(db.Collection("configuracion").Document("system_config"));
-            long grace = 5;
-            if (config.Exists && config.ToDictionary().TryGetValue("ToleranciaLlegadaTurnosMinutos", out var raw) && raw is long g && g >= 5)
-                grace = g;
-            if (grace < 5 || grace > 525600)
-                throw new InvalidOperationException("Tolerancia de llegada no disponible.");
+            var grace = NoShowGrace(config);
             // Release strictly after the configured deadline; no extra grace is added.
             if (now.Ticks - start.Ticks <= grace * TimeSpan.TicksPerMinute) return false;
             var version = capacity.Exists ? capacity.GetValue<long>("Version") : 0;
