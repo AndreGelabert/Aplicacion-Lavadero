@@ -126,6 +126,47 @@ public class PasswordResetSecurityTests
         Assert.Single(handler.Requests);
     }
 
+    [Fact]
+    public async Task VerifyEmail_ValidCode_RedirectsToLoginVerified()
+    {
+        var handler = new FakeHandler(HttpStatusCode.OK, "{}") { Endpoint = ":update" };
+        var controller = Controller(handler);
+
+        var result = await controller.VerifyEmail("valid-code", "verifyEmail");
+
+        var redirect = Assert.IsType<RedirectResult>(result);
+        Assert.Equal("/login?verified=true", redirect.Url);
+        Assert.Single(handler.Requests);
+        Assert.Contains("\"oobCode\":\"valid-code\"", handler.Requests[0]);
+    }
+
+    [Fact]
+    public async Task VerifyEmail_MissingOrInvalidCode_RedirectsToLoginWithError()
+    {
+        var handler = new FakeHandler(HttpStatusCode.BadRequest, "{\"error\":{\"message\":\"INVALID_OOB_CODE\"}}") { Endpoint = ":update" };
+        var controller = Controller(handler);
+        controller.TempData = new Microsoft.AspNetCore.Mvc.ViewFeatures.TempDataDictionary(
+            new Microsoft.AspNetCore.Http.DefaultHttpContext(),
+            new StubTempDataProvider());
+
+        var result = await controller.VerifyEmail("", "verifyEmail");
+        var redirect = Assert.IsType<RedirectResult>(result);
+        Assert.Equal("/login", redirect.Url);
+        Assert.NotNull(controller.TempData["Error"]);
+        Assert.Empty(handler.Requests);
+
+        var resultInvalid = await controller.VerifyEmail("bad-code", "verifyEmail");
+        var redirectInvalid = Assert.IsType<RedirectResult>(resultInvalid);
+        Assert.Equal("/login", redirectInvalid.Url);
+        Assert.Single(handler.Requests);
+    }
+
+    private sealed class StubTempDataProvider : Microsoft.AspNetCore.Mvc.ViewFeatures.ITempDataProvider
+    {
+        public IDictionary<string, object> LoadTempData(Microsoft.AspNetCore.Http.HttpContext context) => new Dictionary<string, object>();
+        public void SaveTempData(Microsoft.AspNetCore.Http.HttpContext context, IDictionary<string, object> values) { }
+    }
+
     private static LoginController Controller(FakeHandler handler) =>
         new(Service(handler), null!, null!, null!, null!, NullLogger<LoginController>.Instance);
 

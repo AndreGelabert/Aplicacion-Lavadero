@@ -31,6 +31,18 @@
             <p class="mt-4 text-gray-500 dark:text-gray-300">
                 Por favor, ingrese sus credenciales para acceder a su cuenta. Si no tiene una cuenta, puede registrarse haciendo clic en el enlace de abajo.
             </p>
+            @if (ViewBag.Success is string loginSuccess)
+            {
+                <div id="login-verified-alert" role="status" class="mt-4 p-3 text-sm text-green-800 bg-green-50 border border-green-200 rounded-lg dark:bg-green-900/30 dark:text-green-200 dark:border-green-800">
+                    @loginSuccess
+                </div>
+            }
+            @if (TempData["Error"] is string tempLoginError && TempData["ShowRegisterModal"] as bool? != true)
+            {
+                <div id="login-temp-error" role="alert" class="mt-4 p-3 text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg dark:bg-red-900/30 dark:text-red-200 dark:border-red-800">
+                    @tempLoginError
+                </div>
+            }
         </div>
         <form method="post" id="loginForm" data-validate="true" action="/Login/Login" class="mx-auto mb-0 mt-8 max-w-md space-y-4">
             <div>

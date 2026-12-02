@@ -491,11 +491,10 @@ namespace Firebase.Services
                 throw new Exception("No se obtuvo idToken para verificación.");
 
             // 2. Enviar la verificación (usa plantilla de Firebase)
-            var verifyPayload = new
-            {
-                requestType = "VERIFY_EMAIL",
-                idToken = idToken
-            };
+            var continueUrl = ResolverUrlPostVerificacion();
+            object verifyPayload = string.IsNullOrWhiteSpace(continueUrl)
+                ? new { requestType = "VERIFY_EMAIL", idToken = idToken }
+                : new { requestType = "VERIFY_EMAIL", idToken = idToken, continueUrl = continueUrl };
 
             var verifyContent = new StringContent(
                 JsonConvert.SerializeObject(verifyPayload),
@@ -511,6 +510,72 @@ namespace Firebase.Services
             }
 
             Console.WriteLine("Correo de verificación enviado mediante plantilla Firebase.");
+        }
+
+        private string? ResolverUrlPostVerificacion()
+        {
+            var rawOrigin = new[]
+            {
+                _configuration["APP_URL"],
+                _configuration["FRONTEND_URL"],
+                _configuration["Insumos:PublicOrigin"],
+                _configuration["Firebase:EmailVerificationUrl"]
+            }.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
+
+            if (string.IsNullOrWhiteSpace(rawOrigin) || !Uri.TryCreate(rawOrigin, UriKind.Absolute, out var uri))
+                return null;
+
+            return uri.AbsolutePath is "/" or ""
+                ? $"{uri.GetLeftPart(UriPartial.Authority)}/login?verified=true"
+                : uri.ToString();
+        }
+
+        /// <summary>
+        /// Confirma el código oobCode de verificación de correo en Firebase Identity Toolkit
+        /// y promueve la cuenta de Pendiente a Activo cuando corresponde.
+        /// </summary>
+        public async Task<(bool IsSuccess, string? ErrorMessage)> ConfirmEmailVerificationAsync(string oobCode)
+        {
+            if (string.IsNullOrWhiteSpace(oobCode))
+                return (false, "El enlace de verificación no es válido o ha expirado.");
+
+            var payload = new { oobCode = oobCode.Trim() };
+            var content = new StringContent(
+                JsonConvert.SerializeObject(payload),
+                Encoding.UTF8,
+                "application/json");
+
+            var uri = Firebase.Security.LocalEmulatorSettings.IdentityToolkitUrl(
+                _configuration["LocalEmulators:Enabled"] == "true",
+                "update",
+                _firebaseApiKey);
+            var response = await _httpClient.PostAsync(uri, content);
+            if (!response.IsSuccessStatusCode)
+                return (false, "El enlace de verificación no es válido o ha expirado.");
+
+            try
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                dynamic? parsed = JsonConvert.DeserializeObject(body);
+                string? uid = parsed?.localId;
+                if (!string.IsNullOrWhiteSpace(uid))
+                {
+                    var empRef = _firestore.Collection("empleados").Document(uid);
+                    var snapshot = await empRef.GetSnapshotAsync();
+                    if (snapshot.Exists &&
+                        snapshot.TryGetValue<string>("Estado", out var estado) &&
+                        string.Equals(estado, "Pendiente", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await empRef.UpdateAsync("Estado", "Activo");
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort promotion; AuthenticateWithEmailAsync also promotes on first login.
+            }
+
+            return (true, null);
         }
 
         /// <summary>
