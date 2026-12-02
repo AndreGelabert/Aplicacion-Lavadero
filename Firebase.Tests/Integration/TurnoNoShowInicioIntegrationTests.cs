@@ -34,17 +34,17 @@ public class TurnoNoShowInicioIntegrationTests
     [LocalFirestoreFact]
     public async Task LimitesYCeroYReplayIniciado()
     {
-        foreach (var (grace, delta, expired) in new[] { (15, -10L, false), (15, 0L, false), (15, 10L, true), (0, 0L, false), (0, 10L, true) })
+        foreach (var (grace, effectiveGrace, delta, expired) in new[] { (15, 15, -10L, false), (15, 15, 0L, false), (15, 15, 10L, true), (5, 5, 0L, false), (5, 5, 10L, true), (0, 5, 0L, false), (0, 5, 10L, true) })
         {
             using var cache = new MemoryCache(new MemoryCacheOptions());
             var (db, washes) = await Setup(cache, grace);
-            var now = Start.AddMinutes(grace).AddTicks(delta);
+            var now = Start.AddMinutes(effectiveGrace).AddTicks(delta);
             if (expired)
             {
                 var error = await Assert.ThrowsAsync<InvalidOperationException>(() => washes.ConvertirTurnoEnLavado("t", null, () => now));
                 Assert.Equal("El turno no está disponible para iniciar.", error.Message);
                 Assert.Equal("Ausente", (await db.Collection("turnos").Document("t").GetSnapshotAsync()).GetValue<string>("Estado"));
-                Assert.Equal  (8L, (await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync()).GetValue<long>("Version"));
+                Assert.Equal(8L, (await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync()).GetValue<long>("Version"));
                 foreach (var name in new[] { "lavados", "turno_cupones", "turno_cascadas", "movimientosStock", "reservasHerramientas", "reservasHerramientasTotales" })
                     Assert.Empty((await db.Collection(name).GetSnapshotAsync()).Documents);
             }
@@ -61,14 +61,25 @@ public class TurnoNoShowInicioIntegrationTests
     [LocalFirestoreFact]
     public async Task ToleranciaAusenteONoValidaNoEscribe()
     {
-        foreach (var grace in new object?[] { null, "15", -1, 525601 })
+        using (var cache = new MemoryCache(new MemoryCacheOptions()))
         {
-            using var cache = new MemoryCache(new MemoryCacheOptions());
-            var (db, washes) = await Setup(cache, grace);
+            var (db, washes) = await Setup(cache, 525601);
             var before = await Snapshot(db);
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() => washes.ConvertirTurnoEnLavado("t", null, () => Start.AddDays(1)));
             Assert.Equal("Tolerancia de llegada no disponible.", error.Message);
             Assert.Equal(before, await Snapshot(db));
+        }
+
+        foreach (var grace in new object?[] { null, "15", -1, 0 })
+        {
+            using var cache = new MemoryCache(new MemoryCacheOptions());
+            var (db, washes) = await Setup(cache, grace);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => washes.ConvertirTurnoEnLavado("t", null, () => Start.AddMinutes(5).AddTicks(10)));
+            Assert.Equal("El turno no está disponible para iniciar.", error.Message);
+            Assert.Equal("Ausente", (await db.Collection("turnos").Document("t").GetSnapshotAsync()).GetValue<string>("Estado"));
+            Assert.Equal(8L, (await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync()).GetValue<long>("Version"));
+            foreach (var name in new[] { "lavados", "turno_cupones", "turno_cascadas", "movimientosStock", "reservasHerramientas", "reservasHerramientasTotales" })
+                Assert.Empty((await db.Collection(name).GetSnapshotAsync()).Documents);
         }
     }
 
@@ -96,10 +107,10 @@ public class TurnoNoShowInicioIntegrationTests
         using var cache = new MemoryCache(new MemoryCacheOptions());
         var services = new ServicioService(db);
         var washes = new LavadoService(db, services, new PaqueteServicioService(db, services, cache), new PersonalService(db), new ConfiguracionService(db, cache));
-        var start = DateTime.UtcNow.AddMinutes(-2);
-        await db.Collection("turnos").Document("t").SetAsync(new Turno { Id = "t", ClienteId = "c", Estado = "Pendiente", Origen = "web", ClaveIdempotencia = "k", InicioUtc = start, FinUtc = start.AddMinutes(10), Vehiculos = [new() { VehiculoId = "v", CantidadEmpleadosRequeridos = 1, Servicios = [new() { ServicioId = "s", TiempoEstimado = 10 }] }], RecetaOperativa = new() { Version = 1, Servicios = [new() { ServicioId = "s", Nombre = "Servicio", Tipo = "Lavado" }] } });
+        var start = DateTime.UtcNow.AddMinutes(-6);
+        await db.Collection("turnos").Document("t").SetAsync(new Turno { Id = "t", ClienteId = "c", Estado = "Pendiente", Origen = "web", ClaveIdempotencia = "k", InicioUtc = start, FinUtc = start.AddMinutes(10), PrecioAcordado = 0, DesglosePrecio = new() { Version = 1, Subtotal = 0, Total = 0 }, Vehiculos = [new() { VehiculoId = "v", CantidadEmpleadosRequeridos = 1, Servicios = [new() { ServicioId = "s", TiempoEstimado = 10 }] }], RecetaOperativa = new() { Version = 1, Servicios = [new() { ServicioId = "s", Nombre = "Servicio", Tipo = "Lavado" }] } });
         await db.Collection("coordinacion").Document("turnos").SetAsync(new { Version = 7L });
-        await db.Collection("configuracion").Document("system_config").SetAsync(new { ToleranciaLlegadaTurnosMinutos = 0, CapacidadMaximaConcurrente = 10 });
+        await db.Collection("configuracion").Document("system_config").SetAsync(new { ToleranciaLlegadaTurnosMinutos = 5, CapacidadMaximaConcurrente = 10 });
         await db.Collection("empleados").Document("e").SetAsync(new { Estado = "Activo" });
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => washes.ConvertirTurnoEnLavado("t", null));
         Assert.Equal("El turno no está disponible para iniciar.", error.Message);
