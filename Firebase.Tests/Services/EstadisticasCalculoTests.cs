@@ -7,6 +7,45 @@ namespace Firebase.Tests.Services;
 public class EstadisticasCalculoTests
 {
     [Fact]
+    public void PromedioUsaCohorteYPagosHastaCorteNoPeriodoDeCobro()
+    {
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var corte = desde.AddDays(10);
+        var lavados = new[] {
+            new Lavado { Id = "1", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = desde, Pago = new PagoLavado { Pagos = new() {
+                new DetallePago { Id = "a", Monto = 10, Fecha = desde.AddDays(-1) },
+                new DetallePago { Id = "b", Monto = 30, Fecha = desde.AddDays(3) },
+                new DetallePago { Id = "c", Monto = 100, Fecha = corte.AddTicks(1) } } } },
+            new Lavado { Id = "2", ClienteId = "c", VehiculoId = "v", Estado = "RealizadoParcialmente", TiempoFinalizacion = desde.AddHours(1), Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "e", Monto = 10, Fecha = desde.AddDays(2) } } } },
+            new Lavado { Id = "3", ClienteId = "c", VehiculoId = "v", Estado = "Cancelado", TiempoFinalizacion = desde, Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "d", Monto = 900, Fecha = desde } } } }
+        };
+        var resultado = EstadisticasCalculo.CobrosGraficos(lavados, desde, desde.AddDays(1), corte);
+        Assert.Equal(25m, resultado.PromedioFinalizados);
+        Assert.Equal(corte, resultado.CorteUtc);
+        Assert.Equal(900m, Assert.Single(resultado.PorDia).Monto);
+        lavados[1].Pago = null!;
+        Assert.Null(EstadisticasCalculo.CobrosGraficos(lavados, desde, desde.AddDays(1), corte).PromedioFinalizados);
+        Assert.Null(EstadisticasCalculo.CobrosGraficos(Array.Empty<Lavado>(), desde, desde.AddDays(1), corte).PromedioFinalizados);
+    }
+
+    [Fact]
+    public void CobrosDesconocidosDuplicadosYFechasInvalidasNoInventanTotales()
+    {
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var pagos = new[] {
+            new DetallePago { Id = "repetido", Monto = 1, Fecha = desde, MedioPago = "otro" },
+            new DetallePago { Id = "repetido", Monto = 2, Fecha = desde.AddDays(2), MedioPago = "otro" },
+            new DetallePago { Id = "", Monto = 3, Fecha = desde, MedioPago = "Efectivo" },
+            new DetallePago { Id = "fecha", Monto = 4, Fecha = default }
+        };
+        var r = EstadisticasCalculo.CobrosGraficos(new[] { new Lavado { Id = "1", ClienteId = "c", VehiculoId = "v", Estado = "Pendiente", Pago = new PagoLavado { Pagos = pagos.ToList() } } }, desde, desde.AddDays(1), desde.AddDays(3));
+        Assert.Null(Assert.Single(r.PorDia).Monto);
+        Assert.Equal(2, r.Anomalias);
+        Assert.Equal(1, r.FechasInvalidas);
+        Assert.Contains(r.PorMedio, m => m.Medio == "Desconocido" && m.Monto == null);
+    }
+
+    [Fact]
     public void ConsumoAgrupaSoloConsumosPorInsumoYOrdenaPorCantidad()
     {
         var movimientos = new[]
@@ -76,7 +115,9 @@ public class EstadisticasCalculoTests
 
         var hastaDia11Utc = TimeZoneInfo.ConvertTimeToUtc(new DateTime(2025, 3, 12, 0, 0, 0, DateTimeKind.Unspecified), TimeZoneHelper.ArgentinaZone);
         var panelDia11 = EstadisticasPanel.Calcular(Array.Empty<Lavado>(), new[] { insumo }, movimientos, hastaUtc, hastaDia11Utc);
-        Assert.Equal(1m, Assert.Single(panelDia11.Consumos).Cantidad);
+        var consumoDia11 = Assert.Single(panelDia11.Consumos);
+        Assert.Equal(1m, consumoDia11.Cantidad);
+        Assert.Equal("unidad", consumoDia11.Unidad);
         Assert.Equal(1m / 5m, Assert.Single(panelDia11.Rotaciones).Valor);
     }
 

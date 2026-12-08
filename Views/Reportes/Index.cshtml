@@ -4,7 +4,7 @@
     <div class="flex flex-col gap-6">
         <div class="border-b border-gray-200 dark:border-gray-700 pb-4">
             <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Estadísticas y reportes</h1>
-            <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Indicadores operativos de lavados, facturación, alertas de inventario y rotación estimada.</p>
+            <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Seguimiento operativo y análisis del período.</p>
         </div>
 
         <form method="get" class="flex flex-wrap items-end gap-4 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-700">
@@ -19,11 +19,124 @@
             <button type="submit" class="app-button app-button--primary">Actualizar</button>
         </form>
 
+        @if (Model.Operativo is { } operativo)
+        {
+            <div class="p-5 bg-blue-50 dark:bg-gray-700 rounded-lg border border-blue-200 space-y-2">
+                <h2 class="text-lg font-semibold">Operación actual · independiente del período</h2>
+                <p>Pendientes: @operativo.Pendientes · En proceso: @operativo.EnProceso · Próximos turnos: @operativo.ProximosTurnos · Alertas de stock: @Model.Alertas.Length</p>
+                <p class="text-sm">Próximos: turnos pendientes con inicio futuro (total sin límite de día). Detalle de hoy en hora de Argentina; máximo 10 por lista. Lavados ordenados por creación; turnos por inicio. Fuente: lavados y turnos actuales; estados o fechas inválidos se excluyen de los turnos. Cobertura desconocida.</p>
+                <h3 class="font-semibold">Lavados pendientes y en proceso</h3>
+                @if (!Model.LavadosActuales.Any()) { <p>No hay lavados pendientes o en proceso.</p> }
+                else { <ul>@foreach (var lavado in Model.LavadosActuales) { <li><a href="@Url.Action("Detalle", "Lavados", new { id = lavado.Id })">@lavado.Id</a> · @lavado.Estado · @(lavado.ClienteNombre ?? "Cliente desconocido") · @(lavado.VehiculoPatente ?? "Patente desconocida")</li> }</ul> }
+                <h3 class="font-semibold">Próximos turnos de hoy</h3>
+                @if (!Model.TurnosHoy.Any()) { <p>No hay próximos turnos hoy.</p> }
+                else { <ul>@foreach (var turno in Model.TurnosHoy) { <li><a href="@Url.Action("Detalle", "Turnos", new { id = turno.Id })">@turno.Id</a> · @TimeZoneInfo.ConvertTimeFromUtc(turno.InicioUtc, Firebase.Utils.TimeZoneHelper.ArgentinaZone).ToString("HH:mm") · @(turno.ClienteNombre ?? "Cliente desconocido") · @(turno.VehiculoPatente ?? "Patente desconocida")</li> }</ul> }
+            </div>
+            <div class="p-5 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 space-y-2">
+                <h2 class="text-lg font-semibold">Resumen de actividad del período</h2>
+                <p>Finalizados: @(operativo.Realizados + operativo.Parciales) (completos: @operativo.Realizados, parciales: @operativo.Parciales) · Turnos: @operativo.Turnos · Ausencias registradas: @operativo.TurnosAusentes</p>
+                <p>Turnos por estado actual: pendientes @operativo.TurnosPendientes, en proceso @operativo.TurnosEnProceso, completados @operativo.TurnosCompletados, cancelados @operativo.TurnosCancelados, desconocidos @operativo.TurnosEstadoDesconocido.</p>
+                <p class="text-sm">Días inclusivos de Argentina. Lavados finalizados por fecha real y estado, excluye cancelados; turnos por inicio programado y estado actual, sin inferir asistencia ni historia. Finalizados sin fecha válida: @operativo.FinalizadosSinFechaValida; turnos sin fecha válida: @operativo.TurnosSinFechaValida; lavados con estado desconocido: @operativo.LavadosEstadoDesconocido. Faltantes contados sobre todos los registros; cobertura real desconocida.</p>
+            </div>
+        }
+        @if (Model.Operativo is { } agenda)
+        {
+            var estados = new[] { ("Pendiente", agenda.TurnosPendientes), ("En proceso", agenda.TurnosEnProceso), ("Completado", agenda.TurnosCompletados), ("Cancelado", agenda.TurnosCancelados), ("Ausente", agenda.TurnosAusentes), ("Desconocido", agenda.TurnosEstadoDesconocido) };
+            <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
+                <h2 class="text-lg font-semibold">Turnos por estado actual</h2>
+                <p class="text-sm">Fuente: turnos por inicio programado en días de Argentina; estado actual, sin reconstruir historia ni inferir asistencia. Fechas inválidas excluidas: @agenda.TurnosSinFechaValida (todos los registros). Cobertura desconocida.</p>
+                @if (agenda.Turnos == 0) { <p>No hay turnos con fecha válida en el período; cobertura desconocida.</p> }
+                else
+                {
+                    var maximo = estados.Max(e => e.Item2);
+                    @foreach (var estado in estados)
+                    {
+                        <div><p>@estado.Item1: @estado.Item2</p><svg class="w-full" viewBox="0 0 400 18" role="img" aria-label="@estado.Item1: @estado.Item2 turnos"><title>@estado.Item1: @estado.Item2</title><rect x="0" y="1" height="16" width="@((400.0 * estado.Item2 / maximo).ToString(System.Globalization.CultureInfo.InvariantCulture))" fill="#1d4ed8" /></svg></div>
+                    }
+                    <table><caption>Distribución de turnos</caption><thead><tr><th scope="col">Estado</th><th scope="col">Turnos</th></tr></thead><tbody>@foreach (var estado in estados) { <tr><th scope="row">@estado.Item1</th><td>@estado.Item2</td></tr> }</tbody></table>
+                }
+            </section>
+        }
+        <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
+            <h2 class="text-lg font-semibold">Finalizados por día</h2>
+            <p class="text-sm">Lavados completos y parciales por fecha real de finalización, días de Argentina; excluye cancelados y fechas inválidas. Cobertura histórica desconocida; solo se muestran días con registros.</p>
+            @if (!Model.FinalizadosPorDia.Any()) { <p>No hay finalizados con fecha válida en el período; cobertura desconocida.</p> }
+            else
+            {
+                var maximo = Model.FinalizadosPorDia.Max(d => d.Realizados + d.Parciales);
+                <div class="space-y-2">
+                    @foreach (var dia in Model.FinalizadosPorDia)
+                    {
+                        <div><p>@dia.Fecha.ToString("yyyy-MM-dd") · completos @dia.Realizados · parciales @dia.Parciales</p>
+                            <svg class="w-full" viewBox="0 0 400 18" role="img" aria-label="Finalizados @dia.Fecha.ToString("yyyy-MM-dd"): completos @dia.Realizados, parciales @dia.Parciales">
+                                <title>Finalizados @dia.Fecha.ToString("yyyy-MM-dd")</title>
+                                <rect x="0" y="1" height="16" width="@((400.0 * dia.Realizados / maximo).ToString(System.Globalization.CultureInfo.InvariantCulture))" fill="#1d4ed8" />
+                                <rect x="@((400.0 * dia.Realizados / maximo).ToString(System.Globalization.CultureInfo.InvariantCulture))" y="1" height="16" width="@((400.0 * dia.Parciales / maximo).ToString(System.Globalization.CultureInfo.InvariantCulture))" fill="#60a5fa" />
+                            </svg>
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+        <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border space-y-3">
+            <h2 class="text-lg font-semibold">Demanda registrada</h2>
+            <p>Fuente: servicios del lavado finalizado completo o parcial por fecha de finalización en días de Argentina. Paquetes por ID distinto por lavado, incluso con servicios cancelados: su presencia no prueba compra ni composición completa. Servicios solo realizados o parcialmente realizados, por ocurrencia. No sumar ambos rankings. Cobertura histórica desconocida; no se reconstruyen recetas actuales.</p>
+            <p>Finalizados sin fecha válida (todos los registros): @Model.Demanda.FinalizadosSinFecha; lavados sin servicios: @Model.Demanda.LavadosSinServicios; servicios realizados sin ID: @Model.Demanda.ServiciosSinId; estados no clasificables: @Model.Demanda.EstadosDesconocidos; paquetes sin ID con nombre: @Model.Demanda.PaquetesAmbiguos. La ausencia de ID de paquete no demuestra que fuera individual.</p>
+            @foreach (var ranking in new[] { (Titulo: "Paquetes registrados", Items: Model.Demanda.Paquetes), (Titulo: "Servicios realizados", Items: Model.Demanda.Servicios) })
+            {
+                <h3 class="font-semibold">@ranking.Titulo</h3>
+                @if (!ranking.Items.Any()) { <p>Sin registros identificables; cobertura desconocida.</p> }
+                else {
+                    var maximo = ranking.Items.Max(x => x.Cantidad);
+                    @foreach (var item in ranking.Items) { <div><p>@item.Nombre (@item.Id): @item.Cantidad</p><svg class="w-full" viewBox="0 0 400 18" role="img" aria-label="@item.Nombre: @item.Cantidad"><title>@item.Nombre: @item.Cantidad</title><rect x="0" y="1" height="16" width="@((400.0 * item.Cantidad / maximo).ToString(System.Globalization.CultureInfo.InvariantCulture))" fill="#1d4ed8" /></svg></div> }
+                    <table><caption>@ranking.Titulo</caption><thead><tr><th scope="col">Identidad</th><th scope="col">Cantidad</th></tr></thead><tbody>@foreach (var item in ranking.Items) { <tr><th scope="row">@item.Nombre (@item.Id)</th><td>@item.Cantidad</td></tr> }</tbody></table>
+                }
+            }
+        </section>
+        @if (User.IsInRole("Administrador") && Model.CobrosGraficos is { } cobros)
+        {
+            <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
+                <h2 class="text-lg font-semibold">Cobros por día</h2>
+                <p class="text-sm">Pagos individuales por fecha registrada en días de Argentina, incluso de lavados cancelados; no son ventas ni beneficio. Solo días con registros; cobertura desconocida. Fechas inválidas (todos los registros): @cobros.FechasInvalidas; pagos anómalos del período: @cobros.Anomalias. IDs ausentes o duplicados y montos no positivos invalidan el importe del grupo.</p>
+                @if (!cobros.PorDia.Any()) { <p>No hay pagos con fecha válida en el período; cobertura desconocida.</p> }
+                else
+                {
+                    var maximo = cobros.PorDia.Where(d => d.Monto.HasValue).Select(d => d.Monto!.Value).DefaultIfEmpty(0).Max();
+                    @foreach (var dia in cobros.PorDia)
+                    {
+                        <div><p>@dia.Fecha.ToString("yyyy-MM-dd") · @dia.Cantidad pagos · @(dia.Monto?.ToString("C") ?? "No disponible")</p>
+                            @if (dia.Monto.HasValue && maximo > 0) { <svg class="w-full" viewBox="0 0 400 18" role="img" aria-label="Cobros @dia.Fecha.ToString("yyyy-MM-dd"): @dia.Monto.Value.ToString("C")"><title>Cobros @dia.Fecha.ToString("yyyy-MM-dd")</title><rect x="0" y="1" height="16" width="@((400m * dia.Monto.Value / maximo).ToString(System.Globalization.CultureInfo.InvariantCulture))" fill="#1d4ed8" /></svg> }
+                        </div>
+                    }
+                }
+                <h3 class="font-semibold">Promedio cobrado por finalizado: @(cobros.PromedioFinalizados?.ToString("C") ?? "No disponible")</h3>
+                <p class="text-sm">Cohorte: lavados completos y parciales finalizados en el período; suma de sus pagos vinculados hasta el corte @cobros.CorteUtc.ToString("yyyy-MM-dd HH:mm") UTC, dividida por la cantidad de lavados. No disponible si no hay cohorte, faltan pagos o fechas, o hay anomalías que impiden calcularla. La cobertura histórica no está acreditada.</p>
+            </section>
+            <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
+                <h2 class="text-lg font-semibold">Medios de pago</h2>
+                <p class="text-sm">Cantidad de pagos registrados en el período; medios no reconocidos agrupados como desconocidos. Importes anómalos no disponibles; cobertura desconocida.</p>
+                @if (!cobros.PorMedio.Any()) { <p>No hay pagos con fecha válida en el período; cobertura desconocida.</p> }
+                else
+                {
+                    var maximo = cobros.PorMedio.Max(m => m.Cantidad);
+                    @foreach (var medio in cobros.PorMedio)
+                    {
+                        <div><p>@medio.Medio · @medio.Cantidad pagos · @(medio.Monto?.ToString("C") ?? "No disponible")</p>
+                            <svg class="w-full" viewBox="0 0 400 18" role="img" aria-label="@medio.Medio: @medio.Cantidad pagos"><title>@medio.Medio</title><rect x="0" y="1" height="16" width="@((400.0 * medio.Cantidad / maximo).ToString(System.Globalization.CultureInfo.InvariantCulture))" fill="#1d4ed8" /></svg>
+                        </div>
+                    }
+                }
+            </section>
+        }
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div class="p-5 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
                 <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Indicadores del período</h2>
                 <p class="text-base text-gray-800 dark:text-gray-100 font-medium">Lavados: @Model.Lavados</p>
-                <p class="text-base text-gray-800 dark:text-gray-100 font-medium">Facturación: @Model.Facturacion.ToString("C")</p>
+                @if (Model.Facturacion is decimal facturacion)
+                {
+                    <p class="text-base text-gray-800 dark:text-gray-100 font-medium">Cobros registrados: @facturacion.ToString("C")</p>
+                    <p class="text-sm">Pagos por fecha registrada; no son ventas ni beneficio. Cobertura e integridad desconocidas.</p>
+                }
             </div>
             <div class="p-5 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
                 <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Inventario actual</h2>
@@ -50,7 +163,13 @@
             </div>
 
             <div class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm">
-                <h3 class="text-base font-semibold text-gray-900 dark:text-white mb-3">Consumo de insumos en el período</h3>
+                <h3 class="text-base font-semibold text-gray-900 dark:text-white mb-3">Consumo por insumo</h3>
+                <p class="text-sm">Fuente: movimientos de consumo por fecha en días de Argentina, netos por insumo. Se usa la unidad actual reconocida del insumo único: el flujo de servicios impide cambiarla y normaliza el consumo. Los movimientos no guardan unidad histórica; datos externos y cobertura histórica son desconocidos. Insumos ausentes, duplicados o con unidad desconocida no tienen neto disponible.</p>
+                @foreach (var consumo in Model.Consumos.Where(c => c.Cantidad.HasValue && c.Cantidad > 0 && Firebase.Models.TipoInsumo.ObtenerCategoriaDeUnidad(c.Unidad) != null))
+                {
+                    <div><p>@consumo.Nombre: @consumo.Cantidad @consumo.Unidad</p><svg class="w-full" viewBox="0 0 400 18" role="img" aria-label="@consumo.Nombre: @consumo.Cantidad @consumo.Unidad, escala independiente"><title>@consumo.Nombre: @consumo.Cantidad @consumo.Unidad</title><rect x="0" y="1" height="16" width="400" fill="#1d4ed8" /></svg></div>
+                }
+                @if (Model.Consumos.Any()) { <table><caption>Consumo por insumo · unidad actual</caption><thead><tr><th scope="col">Insumo</th><th scope="col">Neto</th></tr></thead><tbody>@foreach (var consumo in Model.Consumos) { <tr><th scope="row">@consumo.Nombre</th><td>@(Firebase.Models.TipoInsumo.ObtenerCategoriaDeUnidad(consumo.Unidad) == null ? "Unidad desconocida · No disponible" : consumo.Cantidad.HasValue ? $"{consumo.Cantidad} {consumo.Unidad}" : "No disponible")</td></tr> }</tbody></table> }
                 @if (!Model.Consumos.Any())
                 {
                     <p class="text-sm text-gray-600 dark:text-gray-300">No hay consumos en el período.</p>
@@ -58,7 +177,7 @@
                 else
                 {
                     <ol class="list-decimal list-inside space-y-1.5 text-sm text-gray-800 dark:text-gray-200">
-                        @foreach (var consumo in Model.Consumos.Where(c => c.Cantidad.HasValue))
+                        @foreach (var consumo in Model.Consumos.Where(c => c.Cantidad.HasValue && Firebase.Models.TipoInsumo.ObtenerCategoriaDeUnidad(c.Unidad) != null))
                         {
                             <li>@consumo.Nombre: @consumo.Cantidad @consumo.Unidad</li>
                         }
@@ -66,7 +185,7 @@
                     @if (Model.Consumos.Any(c => !c.Cantidad.HasValue))
                     {
                         <div class="mt-4 p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-lg text-sm text-amber-800 dark:text-amber-200">
-                            <p class="font-medium mb-1">Consumo no disponible por total neto negativo:</p>
+                            <p class="font-medium mb-1">Consumo no disponible por insumo ausente, duplicado o unidad desconocida:</p>
                             <ul class="list-disc list-inside space-y-1">
                                 @foreach (var consumo in Model.Consumos.Where(c => !c.Cantidad.HasValue))
                                 {

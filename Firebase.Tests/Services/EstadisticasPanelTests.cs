@@ -6,6 +6,139 @@ namespace Firebase.Tests.Services;
 public class EstadisticasPanelTests
 {
     [Fact]
+    public void DemandaSeparaPaquetesYServiciosRealizadosEnCohorte()
+    {
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        Lavado L(string id, string estado, DateTime? fecha, params ServicioEnLavado[] servicios) => new() { Id = id, ClienteId = "c", VehiculoId = "v", Estado = estado, TiempoFinalizacion = fecha, Servicios = servicios.ToList() };
+        ServicioEnLavado S(string id, string estado, string? paquete = null) => new() { ServicioId = id, ServicioNombre = id, Estado = estado, PaqueteId = paquete };
+        var lavados = new[] { L("a", "RealizadoParcialmente", desde, S("s", "Realizado", "p"), S("s", "Realizado", "p"), S("x", "Cancelado", "p"), S("", "Realizado"), S("z", "Pendiente")), L("b", "Realizado", desde.AddDays(1), S("fuera", "Realizado", "q")), L("c", "Cancelado", desde, S("fuera", "Realizado")), L("d", "Realizado", null, S("fuera", "Realizado")) };
+        var panel = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(1), desde, false);
+        Assert.Equal(2, Assert.Single(panel.Demanda.Servicios, s => s.Id == "s").Cantidad);
+        Assert.Equal(1, Assert.Single(panel.Demanda.Paquetes, p => p.Id == "p").Cantidad);
+        Assert.Equal(1, panel.Demanda.ServiciosSinId);
+        Assert.Equal(1, panel.Demanda.EstadosDesconocidos);
+        Assert.DoesNotContain(panel.Demanda.Servicios, s => s.Id == "x" || s.Id == "fuera");
+        Assert.Equal(1, panel.Demanda.FinalizadosSinFecha);
+    }
+
+    [Fact]
+    public void SeriesRespetanFechaArgentinaAnomaliasYAcceso()
+    {
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var lavados = new[] {
+            new Lavado { Id = "a", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = desde.AddHours(23), Pago = new PagoLavado { Pagos = new() {
+                new DetallePago { Id = "p1", Fecha = desde.AddHours(23), Monto = 10, MedioPago = "Efectivo" },
+                new DetallePago { Id = "p2", Fecha = desde.AddDays(1), Monto = 20, MedioPago = "Transferencia" } } } },
+            new Lavado { Id = "b", ClienteId = "c", VehiculoId = "v", Estado = "RealizadoParcialmente", TiempoFinalizacion = desde.AddDays(1), Pago = new PagoLavado { Pagos = new() {
+                new DetallePago { Id = "p3", Fecha = desde.AddDays(1), Monto = -1, MedioPago = "Efectivo" } } } },
+            new Lavado { Id = "c", ClienteId = "c", VehiculoId = "v", Estado = "Cancelado", TiempoFinalizacion = desde },
+            new Lavado { Id = "d", ClienteId = "c", VehiculoId = "v", Estado = "Realizado" }
+        };
+        var panel = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(2), desde.AddDays(3), true);
+        Assert.Collection(panel.FinalizadosPorDia,
+            d => { Assert.Equal(new DateTime(2025, 1, 1), d.Fecha); Assert.Equal(1, d.Realizados); Assert.Equal(0, d.Parciales); },
+            d => { Assert.Equal(new DateTime(2025, 1, 2), d.Fecha); Assert.Equal(0, d.Realizados); Assert.Equal(1, d.Parciales); });
+        Assert.Equal(1, panel.Operativo!.FinalizadosSinFechaValida);
+        Assert.NotNull(panel.CobrosGraficos);
+        Assert.Collection(panel.CobrosGraficos!.PorDia,
+            d => { Assert.Equal(new DateTime(2025, 1, 1), d.Fecha); Assert.Equal(10m, d.Monto); },
+            d => { Assert.Equal(new DateTime(2025, 1, 2), d.Fecha); Assert.Null(d.Monto); });
+        Assert.Collection(panel.CobrosGraficos.PorMedio,
+            m => { Assert.Equal("Efectivo", m.Medio); Assert.Null(m.Monto); },
+            m => { Assert.Equal("Transferencia", m.Medio); Assert.Equal(20m, m.Monto); });
+        Assert.Null(panel.CobrosGraficos.PromedioFinalizados);
+        var operativo = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(2), desde.AddDays(3), false);
+        Assert.Null(operativo.CobrosGraficos);
+        Assert.Null(operativo.Facturacion);
+        Assert.Equal(panel.FinalizadosPorDia, operativo.FinalizadosPorDia);
+    }
+
+    [Fact]
+    public void TurnosHoyRespetaMedianocheArgentinaOrdenYLimite()
+    {
+        var ahora = new DateTime(2025, 1, 2, 2, 0, 0, DateTimeKind.Utc);
+        var finHoy = new DateTime(2025, 1, 2, 3, 0, 0, DateTimeKind.Utc);
+        var turnos = Enumerable.Range(0, 12).Select(i => new Turno { Id = i.ToString("D2"), Estado = "Pendiente", InicioUtc = ahora.AddMinutes(i + 1) }).Reverse().Concat(new[] {
+            new Turno { Id = "ahora", Estado = "Pendiente", InicioUtc = ahora },
+            new Turno { Id = "ultimo", Estado = "Pendiente", InicioUtc = finHoy.AddTicks(-1) },
+            new Turno { Id = "mañana", Estado = "Pendiente", InicioUtc = finHoy },
+            new Turno { Id = "cancelado", Estado = "Cancelado", InicioUtc = ahora.AddSeconds(1) },
+            new Turno { Id = "sin-zona", Estado = "Pendiente", InicioUtc = DateTime.SpecifyKind(ahora.AddSeconds(1), DateTimeKind.Unspecified) }
+        }).ToArray();
+        var panel = EstadisticasPanel.Calcular(Array.Empty<Lavado>(), Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), turnos, ahora.AddDays(-20), ahora.AddDays(-19), ahora, false);
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => i.ToString("D2")), panel.TurnosHoy.Select(t => t.Id));
+        var limites = EstadisticasPanel.Calcular(Array.Empty<Lavado>(), Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), turnos.Where(t => t.Id is "ahora" or "ultimo" or "mañana" or "cancelado" or "sin-zona"), ahora.AddDays(-20), ahora.AddDays(-19), ahora, false);
+        Assert.Equal("ultimo", Assert.Single(limites.TurnosHoy).Id);
+    }
+
+    [Fact]
+    public void DetalleActualEsLimitadoIndependienteDelPeriodoYSinEconomia()
+    {
+        var ahora = new DateTime(2025, 1, 1, 15, 0, 0, DateTimeKind.Utc);
+        var lavados = Enumerable.Range(0, 12).Select(i => new Lavado { Id = i.ToString("D2"), ClienteId = "c", VehiculoId = "v", Estado = "Pendiente", FechaCreacion = ahora.AddDays(-i), ClienteNombre = "Cliente", Precio = 987 }).ToArray();
+        var turnos = new[] { new Turno { Id = "hoy", Estado = "Pendiente", InicioUtc = ahora.AddHours(1), ClienteNombre = "Persona", PrecioAcordado = 999 }, new Turno { Id = "mañana", Estado = "Pendiente", InicioUtc = ahora.AddDays(1) }, new Turno { Id = "pasado", Estado = "Pendiente", InicioUtc = ahora.AddHours(-1) } };
+        var panel = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), turnos, ahora.AddDays(-30), ahora.AddDays(-29), ahora, false);
+        var lavadosDetalle = Assert.IsAssignableFrom<System.Collections.IEnumerable>(panel.GetType().GetProperty("LavadosActuales")?.GetValue(panel));
+        var elementos = lavadosDetalle.Cast<object>().ToArray();
+        Assert.Equal(10, elementos.Length);
+        Assert.Equal("11", elementos[0].GetType().GetProperty("Id")!.GetValue(elementos[0]));
+        Assert.Null(elementos[0].GetType().GetProperty("Precio"));
+        var turnosDetalle = Assert.IsAssignableFrom<System.Collections.IEnumerable>(panel.GetType().GetProperty("TurnosHoy")?.GetValue(panel));
+        var turno = Assert.Single(turnosDetalle.Cast<object>());
+        Assert.Equal("hoy", turno.GetType().GetProperty("Id")!.GetValue(turno));
+        Assert.Null(turno.GetType().GetProperty("PrecioAcordado"));
+        Assert.Null(panel.Facturacion);
+    }
+
+    [Fact]
+    public void PanelIntegraTurnosYNoCalculaCobrosSinAutorizacion()
+    {
+        var metodo = typeof(EstadisticasPanel).GetMethods().SingleOrDefault(m => m.Name == "Calcular" && m.GetParameters().Length == 8);
+        Assert.NotNull(metodo);
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var lavados = new[] { new Lavado { Id = "1", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = desde, FechaCreacion = desde, Pago = new PagoLavado { Pagos = new() { new DetallePago { Fecha = desde, Monto = 50 } } } } };
+        var turnos = new[] { new Turno { Estado = "Ausente", InicioUtc = desde } };
+        var panel = (PanelEstadisticas)metodo.Invoke(null, new object[] { lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), turnos, desde, desde.AddDays(1), desde, false })!;
+        Assert.Null(typeof(PanelEstadisticas).GetProperty("Facturacion")!.GetValue(panel));
+        var operativo = Assert.IsType<EstadisticasOperativas>(typeof(PanelEstadisticas).GetProperty("Operativo")!.GetValue(panel));
+        Assert.Equal(1, operativo.Realizados);
+        Assert.Equal(1, operativo.TurnosAusentes);
+    }
+
+    [Fact]
+    public void OperativoUsaFinalizacionYEstadosActualesConFaltantes()
+    {
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        Lavado L(string estado, DateTime? fin) => new() { Id = "x", ClienteId = "c", VehiculoId = "v", Estado = estado, TiempoFinalizacion = fin, FechaCreacion = desde.AddDays(-10) };
+        var lavados = new[] { L("Realizado", desde), L("RealizadoParcialmente", desde.AddDays(1).AddTicks(-1)),
+            L("Realizado", desde.AddDays(1)), L("Cancelado", desde), L("Realizado", null), L("Realizado", DateTime.MinValue),
+            L("Pendiente", null), L("EnProceso", null), L("extraño", null) };
+        var r = EstadisticasCalculo.Operativo(lavados, Array.Empty<Turno>(), desde, desde.AddDays(1), desde);
+        Assert.Equal(1, r.Realizados); Assert.Equal(1, r.Parciales);
+        Assert.Equal(2, r.FinalizadosSinFechaValida); Assert.Equal(1, r.LavadosEstadoDesconocido);
+        Assert.Equal(1, r.Pendientes); Assert.Equal(1, r.EnProceso);
+        var otro = EstadisticasCalculo.Operativo(lavados, Array.Empty<Turno>(), desde.AddDays(10), desde.AddDays(11), desde);
+        Assert.Equal(0, otro.Realizados); Assert.Equal(1, otro.Pendientes); Assert.Equal(1, otro.EnProceso);
+    }
+
+    [Fact]
+    public void OperativoCuentaTurnosPorInicioYEstadoSinInferirAusencias()
+    {
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        Turno T(string estado, DateTime fecha) => new() { Estado = estado, InicioUtc = fecha };
+        var turnos = new[] { T("Pendiente", desde), T("EnProceso", desde), T("Completado", desde), T("Cancelado", desde),
+            T("Ausente", desde.AddDays(1).AddTicks(-1)), T("otro", desde), T("Pendiente", desde.AddDays(1)),
+            T("Pendiente", desde.AddHours(2)), T("Ausente", default), T("Pendiente", DateTime.SpecifyKind(desde, DateTimeKind.Unspecified)) };
+        var r = EstadisticasCalculo.Operativo(Array.Empty<Lavado>(), turnos, desde, desde.AddDays(1), desde);
+        Assert.Equal(7, r.Turnos); Assert.Equal(2, r.TurnosPendientes); Assert.Equal(1, r.TurnosEnProceso);
+        Assert.Equal(1, r.TurnosCompletados); Assert.Equal(1, r.TurnosCancelados); Assert.Equal(1, r.TurnosAusentes);
+        Assert.Equal(1, r.TurnosEstadoDesconocido); Assert.Equal(2, r.TurnosSinFechaValida);
+        Assert.Equal(2, r.ProximosTurnos);
+        var otro = EstadisticasCalculo.Operativo(Array.Empty<Lavado>(), turnos, desde.AddDays(10), desde.AddDays(11), desde);
+        Assert.Equal(0, otro.Turnos); Assert.Equal(2, otro.ProximosTurnos);
+    }
+
+    [Fact]
     public void RotacionEstimaPromedioPonderadoYSoloAceptaCadenaConsistente()
     {
         var desde = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -47,7 +180,7 @@ public class EstadisticasPanelTests
     }
 
     [Fact]
-    public void ConsumoNetoNegativoNoSePresentaComoCantidadDisponible()
+    public void ConsumoNetoNegativoSeConserva()
     {
         var desde = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var panel = EstadisticasPanel.Calcular(Array.Empty<Lavado>(), new[] { new Insumo { Id = "a", Nombre = "Jabón", StockActual = 13 } },
@@ -58,7 +191,7 @@ public class EstadisticasPanelTests
             }, desde, desde.AddDays(1));
         var consumo = Assert.Single(panel.Consumos);
         Assert.Equal("Jabón", consumo.Nombre);
-        Assert.Null((object?)consumo.Cantidad);
+        Assert.Equal(-3m, consumo.Cantidad);
     }
 
     [Fact]
@@ -99,7 +232,9 @@ public class EstadisticasPanelTests
         await db.Collection("movimientosStock").Document("z").SetAsync(new Dictionary<string, object> { ["InsumoId"] = "a", ["Fecha"] = desde.AddDays(-1), ["Cantidad"] = 10L, ["SaldoResultante"] = 10L, ["Tipo"] = "IngresoManual" });
         await db.Collection("movimientosStock").Document("a").SetAsync(new Dictionary<string, object> { ["InsumoId"] = "a", ["Fecha"] = desde.AddHours(12), ["Cantidad"] = -4.0, ["SaldoResultante"] = 6.0, ["Tipo"] = "ConsumoEtapa" });
         var panel = await new EstadisticasPanel(db).Obtener(desde, desde.AddDays(1));
-        Assert.Equal(4m, Assert.Single(panel.Consumos).Cantidad);
+        var consumo = Assert.Single(panel.Consumos);
+        Assert.Equal("unidad", consumo.Unidad);
+        Assert.Equal(4m, consumo.Cantidad);
         Assert.Equal(0.5m, Assert.Single(panel.Rotaciones).Valor);
     }
 
@@ -118,7 +253,40 @@ public class EstadisticasPanelTests
         Assert.Equal(1, panel.Lavados);
         Assert.Equal(75, panel.Facturacion);
         Assert.Single(panel.Alertas);
-        Assert.Equal(3, Assert.Single(panel.Consumos).Cantidad);
+        Assert.Equal(3m, Assert.Single(panel.Consumos).Cantidad);
+    }
+
+    [Theory]
+    [InlineData("litros", "litros")]
+    [InlineData("litros", "kilos")]
+    [InlineData("", "")]
+    public void ConsumoSinUnidadHistoricaNoInfiereCompatibilidad(string unidadActual, string otraUnidadActual)
+    {
+        var desde = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var insumos = new[] { new Insumo { Id = "a", UnidadMedida = unidadActual }, new Insumo { Id = "a", UnidadMedida = otraUnidadActual } };
+        var movimientos = new[] { new MovimientoStock { InsumoId = "a", Tipo = "ConsumoEtapa", Cantidad = -2, Fecha = desde, ReferenciaId = "r" }, new MovimientoStock { InsumoId = "a", Tipo = "ConsumoEtapa", Cantidad = -3, Fecha = desde } };
+        var consumo = Assert.Single(EstadisticasPanel.Calcular(Array.Empty<Lavado>(), insumos, movimientos, desde, desde.AddDays(1)).Consumos);
+        Assert.Null(consumo.Cantidad);
+        Assert.Equal("", consumo.Unidad);
+    }
+
+    [Fact]
+    public void ConsumosConUnidadReconocidaSonNetosYSeparadosPorInsumo()
+    {
+        var desde = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var insumos = new[] { new Insumo { Id = "a", UnidadMedida = "litros" }, new Insumo { Id = "b", UnidadMedida = "kg" }, new Insumo { Id = "c", UnidadMedida = "desconocida" } };
+        var movimientos = new[] {
+            new MovimientoStock { InsumoId = "a", Tipo = "ConsumoEtapa", Cantidad = -5, Fecha = desde },
+            new MovimientoStock { InsumoId = "a", Tipo = "ConsumoEtapa", Cantidad = 2, Fecha = desde },
+            new MovimientoStock { InsumoId = "a", Tipo = "ConsumoEtapa", Cantidad = -99, Fecha = desde.AddDays(1) },
+            new MovimientoStock { InsumoId = "b", Tipo = "ConsumoEtapa", Cantidad = 4, Fecha = desde },
+            new MovimientoStock { InsumoId = "c", Tipo = "ConsumoEtapa", Cantidad = -1, Fecha = desde }
+        };
+        var consumos = EstadisticasPanel.Calcular(Array.Empty<Lavado>(), insumos, movimientos, desde, desde.AddDays(1)).Consumos;
+        Assert.Collection(consumos,
+            c => { Assert.Equal("litros", c.Unidad); Assert.Equal(3m, c.Cantidad); },
+            c => { Assert.Equal("kg", c.Unidad); Assert.Equal(-4m, c.Cantidad); },
+            c => { Assert.Equal("", c.Unidad); Assert.Null(c.Cantidad); });
     }
 
     [Fact]
@@ -136,8 +304,8 @@ public class EstadisticasPanelTests
         };
         var consumos = EstadisticasPanel.Calcular(Array.Empty<Lavado>(), insumos, movimientos, desde, desde.AddDays(1)).Consumos;
         Assert.Collection(consumos,
-            c => { Assert.Equal("Primero", c.Nombre); Assert.Equal("litros", c.Unidad); Assert.Equal(2m, c.Cantidad); },
-            c => { Assert.Equal("z", c.Nombre); Assert.Equal("", c.Unidad); Assert.Equal(2m, c.Cantidad); },
+            c => { Assert.Equal("z", c.Nombre); Assert.Equal("", c.Unidad); Assert.Null(c.Cantidad); },
+            c => { Assert.Equal("Primero", c.Nombre); Assert.Equal("", c.Unidad); Assert.Null(c.Cantidad); },
             c => { Assert.Equal("x", c.Nombre); Assert.Equal("", c.Unidad); Assert.Null(c.Cantidad); });
     }
 
@@ -152,6 +320,7 @@ public class EstadisticasPanelTests
         var consumo = Assert.Single(panel.Consumos);
         Assert.Equal("Jabón", consumo.Nombre);
         Assert.Equal("litros", consumo.Unidad);
+        Assert.Equal(2m, consumo.Cantidad);
         Assert.Equal(0, panel.InsumosActivos);
         Assert.Empty(panel.Alertas);
     }

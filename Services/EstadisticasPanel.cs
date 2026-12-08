@@ -1,4 +1,5 @@
 using Firebase.Models;
+using Firebase.Utils;
 using Google.Cloud.Firestore;
 
 namespace Firebase.Services;
@@ -8,36 +9,55 @@ public sealed class EstadisticasPanel
     private readonly FirestoreDb db;
     public EstadisticasPanel(FirestoreDb db) => this.db = db;
 
-    public async Task<PanelEstadisticas> Obtener(DateTime desde, DateTime hasta)
+    public async Task<PanelEstadisticas> Obtener(DateTime desde, DateTime hasta, bool economia = false)
     {
         // Los pagos están anidados en lavados y no admiten consulta por fecha en Firestore.
         var lavados = db.Collection("lavados").GetSnapshotAsync();
         var insumos = db.Collection("insumos").GetSnapshotAsync();
         var movimientos = db.Collection("movimientosStock").GetSnapshotAsync();
-        await Task.WhenAll(lavados, insumos, movimientos);
+        var turnos = db.Collection("turnos").GetSnapshotAsync();
+        await Task.WhenAll(lavados, insumos, movimientos, turnos);
         return Calcular((await lavados).Documents.Select(d => d.ConvertTo<Lavado>()),
             (await insumos).Documents.Select(d => { var i = d.ConvertTo<Insumo>(); if (string.IsNullOrWhiteSpace(i.Id)) i.Id = d.Id; return i; }),
-            (await movimientos).Documents.Select(d => d.ConvertTo<MovimientoStock>()), desde, hasta);
+            (await movimientos).Documents.Select(d => d.ConvertTo<MovimientoStock>()),
+            (await turnos).Documents.Select(d => d.ConvertTo<Turno>()), desde, hasta, DateTime.UtcNow, economia);
     }
 
     public static PanelEstadisticas Calcular(IEnumerable<Lavado> lavados, IEnumerable<Insumo> insumos,
         IEnumerable<MovimientoStock> movimientos, DateTime desde, DateTime hasta)
+        => Calcular(lavados, insumos, movimientos, Array.Empty<Turno>(), desde, hasta, DateTime.UtcNow, true);
+
+    public static PanelEstadisticas Calcular(IEnumerable<Lavado> lavados, IEnumerable<Insumo> insumos,
+        IEnumerable<MovimientoStock> movimientos, IEnumerable<Turno> turnos, DateTime desde, DateTime hasta, DateTime ahora, bool economia)
     {
         var lista = lavados.ToArray();
+        var agendaActual = turnos.ToArray();
+        var finHoy = TimeZoneInfo.ConvertTimeToUtc(TimeZoneInfo.ConvertTimeFromUtc(ahora, TimeZoneHelper.ArgentinaZone).Date.AddDays(1), TimeZoneHelper.ArgentinaZone);
         var todosInsumos = insumos.ToArray();
         var insumosPorId = todosInsumos.ToLookup(i => i.Id);
         var inventario = todosInsumos.Where(i => i.Estado == "Activo").ToArray();
         var historial = movimientos.ToArray();
-        var consumos = EstadisticasCalculo.Consumos(historial.Where(m => m.Fecha >= desde && m.Fecha < hasta));
+        var consumos = historial.Where(m => m.Fecha >= desde && m.Fecha < hasta && m.Tipo == nameof(TipoMovimientoStock.ConsumoEtapa)).GroupBy(m => m.InsumoId);
         return new PanelEstadisticas {
             Lavados = lista.Count(l => l.FechaCreacion >= desde && l.FechaCreacion < hasta),
-            Facturacion = lista.SelectMany(l => l.Pago?.Pagos ?? new()).Where(p => p.Fecha >= desde && p.Fecha < hasta).Sum(p => p.Monto),
+            Facturacion = economia ? lista.SelectMany(l => l.Pago?.Pagos ?? new()).Where(p => p.Fecha >= desde && p.Fecha < hasta).Sum(p => p.Monto) : null,
+            Operativo = EstadisticasCalculo.Operativo(lista, agendaActual, desde, hasta, ahora),
+            FinalizadosPorDia = EstadisticasCalculo.FinalizadosPorDia(lista, desde, hasta),
+            Demanda = EstadisticasCalculo.Demanda(lista, desde, hasta),
+            CobrosGraficos = economia ? EstadisticasCalculo.CobrosGraficos(lista, desde, hasta, ahora) : null,
+            LavadosActuales = lista.Where(l => l.Estado is "Pendiente" or "EnProceso").OrderBy(l => l.FechaCreacion).ThenBy(l => l.Id, StringComparer.Ordinal).Take(10)
+                .Select(l => new DetalleLavadoPanel(l.Id, l.Estado, l.ClienteNombre, l.VehiculoPatente)).ToArray(),
+            TurnosHoy = agendaActual.Where(t => t.Estado == "Pendiente" && t.InicioUtc.Kind == DateTimeKind.Utc && t.InicioUtc > ahora && t.InicioUtc < finHoy)
+                .OrderBy(t => t.InicioUtc).ThenBy(t => t.Id, StringComparer.Ordinal).Take(10)
+                .Select(t => new DetalleTurnoPanel(t.Id, t.InicioUtc, t.ClienteNombre, t.VehiculoPatente)).ToArray(),
             InsumosActivos = inventario.Length,
             Rotaciones = todosInsumos.Select(i => new RotacionPanel { Nombre = i.Nombre, Valor = EstadisticasCalculo.Rotacion(i, historial.Where(m => m.InsumoId == i.Id), desde, hasta) }).ToArray(),
-            Alertas = EstadisticasCalculo.Alertas(inventario),
+            Alertas = EstadisticasCalculo.Alertas(inventario).Select(i => new AlertaPanel(i.Nombre, i.StockActual, i.StockMinimo, i.UnidadMedida)).ToArray(),
             Consumos = consumos.Select(c => {
-                var insumo = insumosPorId[c.InsumoId].FirstOrDefault();
-                return new ConsumoPanel { Nombre = insumo?.Nombre ?? c.InsumoId, Cantidad = c.Cantidad >= 0 ? c.Cantidad : null, Unidad = insumo?.UnidadMedida ?? "" };
+                var coincidencias = insumosPorId[c.Key].ToArray();
+                var insumo = coincidencias.FirstOrDefault();
+                var conocida = coincidencias.Length == 1 && TipoInsumo.ObtenerCategoriaDeUnidad(insumo!.UnidadMedida) != null;
+                return new ConsumoPanel { Nombre = insumo?.Nombre ?? c.Key, Unidad = conocida ? insumo!.UnidadMedida : "", Cantidad = conocida ? -c.Sum(m => m.Cantidad) : null };
             }).ToArray()
         };
     }
@@ -48,12 +68,22 @@ public sealed class PanelEstadisticas
     public DateTime Desde { get; set; }
     public DateTime Hasta { get; set; }
     public int Lavados { get; set; }
-    public decimal Facturacion { get; set; }
+    public decimal? Facturacion { get; set; }
+    public EstadisticasOperativas? Operativo { get; set; }
+    public FinalizadosDia[] FinalizadosPorDia { get; set; } = Array.Empty<FinalizadosDia>();
+    public GraficosCobros? CobrosGraficos { get; set; }
+    public DemandaPanel Demanda { get; set; } = new(Array.Empty<DemandaItem>(), Array.Empty<DemandaItem>(), 0, 0, 0, 0, 0);
+    public DetalleLavadoPanel[] LavadosActuales { get; set; } = Array.Empty<DetalleLavadoPanel>();
+    public DetalleTurnoPanel[] TurnosHoy { get; set; } = Array.Empty<DetalleTurnoPanel>();
     public int InsumosActivos { get; set; }
-    public Insumo[] Alertas { get; set; } = Array.Empty<Insumo>();
+    public AlertaPanel[] Alertas { get; set; } = Array.Empty<AlertaPanel>();
     public RotacionPanel[] Rotaciones { get; set; } = Array.Empty<RotacionPanel>();
     public ConsumoPanel[] Consumos { get; set; } = Array.Empty<ConsumoPanel>();
 }
+
+public record AlertaPanel(string Nombre, decimal StockActual, decimal StockMinimo, string UnidadMedida);
+public record DetalleLavadoPanel(string Id, string Estado, string? ClienteNombre, string? VehiculoPatente);
+public record DetalleTurnoPanel(string Id, DateTime InicioUtc, string? ClienteNombre, string? VehiculoPatente);
 
 public sealed class RotacionPanel
 {

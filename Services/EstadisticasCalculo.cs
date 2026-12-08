@@ -1,9 +1,90 @@
 using Firebase.Models;
+using Firebase.Utils;
 
 namespace Firebase.Services;
 
+public record EstadisticasOperativas(int Realizados, int Parciales, int FinalizadosSinFechaValida, int LavadosEstadoDesconocido,
+    int Pendientes, int EnProceso, int Turnos, int TurnosPendientes, int TurnosEnProceso, int TurnosCompletados,
+    int TurnosCancelados, int TurnosAusentes, int TurnosEstadoDesconocido, int TurnosSinFechaValida, int ProximosTurnos);
+
+public record DemandaItem(string Id, string Nombre, int Cantidad);
+public record DemandaPanel(DemandaItem[] Paquetes, DemandaItem[] Servicios, int ServiciosSinId, int EstadosDesconocidos, int FinalizadosSinFecha, int LavadosSinServicios, int PaquetesAmbiguos);
+public record FinalizadosDia(DateTime Fecha, int Realizados, int Parciales);
+public record CobrosDia(DateTime Fecha, int Cantidad, decimal? Monto);
+public record CobrosMedio(string Medio, int Cantidad, decimal? Monto);
+public record GraficosCobros(CobrosDia[] PorDia, CobrosMedio[] PorMedio, int FechasInvalidas, int Anomalias, decimal? PromedioFinalizados, DateTime CorteUtc);
+
 public static class EstadisticasCalculo
 {
+    private static bool FechaUtc(DateTime fecha) => fecha != default && fecha.Kind == DateTimeKind.Utc;
+    private static DateTime DiaArgentina(DateTime fecha) => TimeZoneInfo.ConvertTimeFromUtc(fecha, TimeZoneHelper.ArgentinaZone).Date;
+    private static bool Finalizado(Lavado lavado) => lavado.Estado is "Realizado" or "RealizadoParcialmente";
+    private static bool EnPeriodo(DateTime fecha, DateTime desde, DateTime hasta) => FechaUtc(fecha) && fecha >= desde && fecha < hasta;
+
+    public static DemandaPanel Demanda(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta)
+    {
+        var finalizados = lavados.Where(Finalizado).ToArray();
+        var cohorte = finalizados.Where(l => l.TiempoFinalizacion.HasValue && EnPeriodo(l.TiempoFinalizacion.Value, desde, hasta)).ToArray();
+        var entradas = cohorte.SelectMany(l => l.Servicios ?? new()).ToArray();
+        var realizados = entradas.Where(s => s.Estado is "Realizado" or "RealizadoParcialmente").ToArray();
+        var servicios = realizados.Where(s => !string.IsNullOrWhiteSpace(s.ServicioId)).GroupBy(s => s.ServicioId, StringComparer.Ordinal)
+            .Select(g => new DemandaItem(g.Key, g.Select(s => s.ServicioNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
+        var paquetes = cohorte.SelectMany(l => (l.Servicios ?? new()).Where(s => !string.IsNullOrWhiteSpace(s.PaqueteId)).GroupBy(s => s.PaqueteId!, StringComparer.Ordinal).Select(g => new { Id = g.Key, Nombre = g.Select(s => s.PaqueteNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key }))
+            .GroupBy(p => p.Id, StringComparer.Ordinal).Select(g => new DemandaItem(g.Key, g.First().Nombre, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
+        return new(paquetes, servicios, realizados.Count(s => string.IsNullOrWhiteSpace(s.ServicioId)), entradas.Count(s => s.Estado is not ("Realizado" or "RealizadoParcialmente" or "Cancelado")), finalizados.Count(l => !l.TiempoFinalizacion.HasValue || !FechaUtc(l.TiempoFinalizacion.Value)), cohorte.Count(l => l.Servicios == null || l.Servicios.Count == 0), entradas.Count(s => string.IsNullOrWhiteSpace(s.PaqueteId) && !string.IsNullOrWhiteSpace(s.PaqueteNombre)));
+    }
+
+    public static FinalizadosDia[] FinalizadosPorDia(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta) =>
+        lavados.Where(l => Finalizado(l) && l.TiempoFinalizacion.HasValue && EnPeriodo(l.TiempoFinalizacion.Value, desde, hasta))
+            .GroupBy(l => DiaArgentina(l.TiempoFinalizacion!.Value)).OrderBy(g => g.Key)
+            .Select(g => new FinalizadosDia(g.Key, g.Count(l => l.Estado == "Realizado"), g.Count(l => l.Estado == "RealizadoParcialmente"))).ToArray();
+
+    public static GraficosCobros CobrosGraficos(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta, DateTime ahora)
+    {
+        var lista = lavados.ToArray();
+        var pagos = lista.SelectMany(l => l.Pago?.Pagos ?? new()).ToArray();
+        var duplicados = pagos.Where(p => !string.IsNullOrWhiteSpace(p.Id)).GroupBy(p => p.Id, StringComparer.Ordinal)
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        bool Anomalo(DetallePago p) => string.IsNullOrWhiteSpace(p.Id) || duplicados.Contains(p.Id) || p.Monto <= 0;
+        string Medio(DetallePago p) => p.MedioPago is "Efectivo" or "TarjetaDebito" or "TarjetaCredito" or "Transferencia" or "MercadoPago" ? p.MedioPago : "Desconocido";
+        var periodo = pagos.Where(p => EnPeriodo(p.Fecha, desde, hasta)).ToArray();
+        var porDia = periodo.GroupBy(p => DiaArgentina(p.Fecha)).OrderBy(g => g.Key)
+            .Select(g => new CobrosDia(g.Key, g.Count(), g.Any(Anomalo) ? null : g.Sum(p => p.Monto))).ToArray();
+        var porMedio = periodo.GroupBy(Medio).OrderBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => new CobrosMedio(g.Key, g.Count(), g.Any(Anomalo) ? null : g.Sum(p => p.Monto))).ToArray();
+        var cohorte = lista.Where(l => Finalizado(l) && l.TiempoFinalizacion.HasValue && EnPeriodo(l.TiempoFinalizacion.Value, desde, hasta)).ToArray();
+        var pagosCohorte = cohorte.SelectMany(l => l.Pago?.Pagos ?? new()).ToArray();
+        // La lista vacía predeterminada no acredita ausencia histórica de pagos.
+        decimal? promedio = cohorte.Length == 0 || cohorte.Any(l => l.Pago?.Pagos == null || l.Pago.Pagos.Count == 0) ||
+            pagosCohorte.Any(p => !FechaUtc(p.Fecha) || (p.Fecha <= ahora && Anomalo(p))) ? null :
+            pagosCohorte.Where(p => p.Fecha <= ahora).Sum(p => p.Monto) / cohorte.Length;
+        return new(porDia, porMedio, pagos.Count(p => !FechaUtc(p.Fecha)), periodo.Count(Anomalo), promedio, ahora);
+    }
+
+    // Los límites y el reloj son UTC; los faltantes se cuentan sobre todos los registros recibidos.
+    public static EstadisticasOperativas Operativo(IEnumerable<Lavado> lavados, IEnumerable<Turno> turnos, DateTime desde, DateTime hasta, DateTime ahora)
+    {
+        if (desde.Kind != DateTimeKind.Utc || hasta.Kind != DateTimeKind.Utc || ahora.Kind != DateTimeKind.Utc || hasta <= desde)
+            throw new ArgumentException("El rango y el reloj deben ser UTC y el rango no debe estar vacío.");
+        static bool FechaValida(DateTime? fecha) => fecha.HasValue && fecha.Value != default && fecha.Value.Kind == DateTimeKind.Utc;
+        var ls = lavados.ToArray();
+        var ts = turnos.ToArray();
+        var finalizados = ls.Where(l => l.Estado is "Realizado" or "RealizadoParcialmente").ToArray();
+        var periodo = finalizados.Where(l => FechaValida(l.TiempoFinalizacion) && l.TiempoFinalizacion >= desde && l.TiempoFinalizacion < hasta).ToArray();
+        var agenda = ts.Where(t => FechaValida(t.InicioUtc) && t.InicioUtc >= desde && t.InicioUtc < hasta).ToArray();
+        return new(
+            periodo.Count(l => l.Estado == "Realizado"), periodo.Count(l => l.Estado == "RealizadoParcialmente"),
+            finalizados.Count(l => !FechaValida(l.TiempoFinalizacion)),
+            ls.Count(l => l.Estado is not ("Pendiente" or "EnProceso" or "Realizado" or "RealizadoParcialmente" or "Cancelado")),
+            ls.Count(l => l.Estado == "Pendiente"), ls.Count(l => l.Estado == "EnProceso"), agenda.Length,
+            agenda.Count(t => t.Estado == "Pendiente"), agenda.Count(t => t.Estado == "EnProceso"),
+            agenda.Count(t => t.Estado == "Completado"), agenda.Count(t => t.Estado == "Cancelado"),
+            agenda.Count(t => t.Estado == "Ausente"),
+            agenda.Count(t => t.Estado is not ("Pendiente" or "EnProceso" or "Completado" or "Cancelado" or "Ausente")),
+            ts.Count(t => !FechaValida(t.InicioUtc)),
+            ts.Count(t => t.Estado == "Pendiente" && FechaValida(t.InicioUtc) && t.InicioUtc > ahora));
+    }
+
     public static decimal? Rotacion(Insumo insumo, IEnumerable<MovimientoStock> movimientos, DateTime desde, DateTime hasta)
     {
         if (hasta <= desde) return null;
