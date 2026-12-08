@@ -38,13 +38,23 @@ public sealed class EstadisticasPanel
         var inventario = todosInsumos.Where(i => i.Estado == "Activo").ToArray();
         var historial = movimientos.ToArray();
         var consumos = historial.Where(m => m.Fecha >= desde && m.Fecha < hasta && m.Tipo == nameof(TipoMovimientoStock.ConsumoEtapa)).GroupBy(m => m.InsumoId);
+        var anterior = desde - (hasta - desde);
+        var operativo = EstadisticasCalculo.Operativo(lista, agendaActual, desde, hasta, ahora);
+        var operativoAnterior = EstadisticasCalculo.Operativo(lista, agendaActual, anterior, desde, ahora);
+        var cobros = economia ? EstadisticasCalculo.CobrosGraficos(lista, desde, hasta, ahora) : null;
+        var cobrosAnteriores = economia ? EstadisticasCalculo.CobrosGraficos(lista, anterior, desde, ahora) : null;
+        decimal? Total(GraficosCobros g) => lista.Any(l => l.Pago?.Pagos == null || l.Pago.Pagos.Count == 0) || g.FechasInvalidas > 0 || g.PorDia.Any(d => !d.Monto.HasValue) ? null : g.PorDia.Sum(d => d.Monto!.Value);
         return new PanelEstadisticas {
+            ComparacionDesdeUtc = anterior,
+            ComparacionHastaUtc = desde,
+            ComparacionFinalizados = new(operativo.FinalizadosSinFechaValida > 0 ? null : operativo.Realizados + operativo.Parciales, operativoAnterior.FinalizadosSinFechaValida > 0 ? null : operativoAnterior.Realizados + operativoAnterior.Parciales),
+            ComparacionCobros = economia ? new(Total(cobros!), Total(cobrosAnteriores!)) : null,
             Lavados = lista.Count(l => l.FechaCreacion >= desde && l.FechaCreacion < hasta),
             Facturacion = economia ? lista.SelectMany(l => l.Pago?.Pagos ?? new()).Where(p => p.Fecha >= desde && p.Fecha < hasta).Sum(p => p.Monto) : null,
-            Operativo = EstadisticasCalculo.Operativo(lista, agendaActual, desde, hasta, ahora),
+            Operativo = operativo,
             FinalizadosPorDia = EstadisticasCalculo.FinalizadosPorDia(lista, desde, hasta),
             Demanda = EstadisticasCalculo.Demanda(lista, desde, hasta),
-            CobrosGraficos = economia ? EstadisticasCalculo.CobrosGraficos(lista, desde, hasta, ahora) : null,
+            CobrosGraficos = cobros,
             LavadosActuales = lista.Where(l => l.Estado is "Pendiente" or "EnProceso").OrderBy(l => l.FechaCreacion).ThenBy(l => l.Id, StringComparer.Ordinal).Take(10)
                 .Select(l => new DetalleLavadoPanel(l.Id, l.Estado, l.ClienteNombre, l.VehiculoPatente)).ToArray(),
             TurnosHoy = agendaActual.Where(t => t.Estado == "Pendiente" && t.InicioUtc.Kind == DateTimeKind.Utc && t.InicioUtc > ahora && t.InicioUtc < finHoy)
@@ -65,6 +75,10 @@ public sealed class EstadisticasPanel
 
 public sealed class PanelEstadisticas
 {
+    public DateTime ComparacionDesdeUtc { get; set; }
+    public DateTime ComparacionHastaUtc { get; set; }
+    public ComparacionPanel? ComparacionFinalizados { get; set; }
+    public ComparacionPanel? ComparacionCobros { get; set; }
     public DateTime Desde { get; set; }
     public DateTime Hasta { get; set; }
     public int Lavados { get; set; }
@@ -79,6 +93,12 @@ public sealed class PanelEstadisticas
     public AlertaPanel[] Alertas { get; set; } = Array.Empty<AlertaPanel>();
     public RotacionPanel[] Rotaciones { get; set; } = Array.Empty<RotacionPanel>();
     public ConsumoPanel[] Consumos { get; set; } = Array.Empty<ConsumoPanel>();
+}
+
+public record ComparacionPanel(decimal? Actual, decimal? Anterior)
+{
+    public decimal? Diferencia => Actual - Anterior;
+    public decimal? Porcentaje => Anterior is null or 0 || Actual is null ? null : (Actual - Anterior) / Anterior * 100;
 }
 
 public record AlertaPanel(string Nombre, decimal StockActual, decimal StockMinimo, string UnidadMedida);

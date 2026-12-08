@@ -167,7 +167,7 @@ public class InformesControllerTests
             Assert.Contains("value=\"demanda\"", html);
             Assert.Contains("Paquetes registrados", html);
             Assert.Contains("Servicios realizados", html);
-            Assert.Equal(2, html.Split("No hay datos para los filtros seleccionados.").Length - 1);
+            Assert.Equal(3, html.Split("No hay datos para los filtros seleccionados.").Length - 1);
             Assert.Contains("name=\"token\"", html);
         }
         await db.Collection("lavados").Document("orden1").UpdateAsync(new Dictionary<string, object> {
@@ -195,6 +195,11 @@ public class InformesControllerTests
                 _ => new[] { "s1", "paquete-1", "Lavado prueba", "Paquete prueba" }
             };
             foreach (var valor in valores) Assert.Contains(valor, html);
+            if (tipo == "demanda")
+            {
+                Assert.Matches(@"<tr><td>.*?orden1.*?</td><td>Paquete</td><td>paquete-1</td><td>1</td></tr>", html);
+                Assert.Matches(@"<tr><td>.*?orden1.*?</td><td>Servicio</td><td>s1</td><td>1</td></tr>", html);
+            }
             var token = System.Text.RegularExpressions.Regex.Match(html, "name=\"token\" value=\"([^\"]+)\"").Groups[1].Value;
             var csrf = System.Text.RegularExpressions.Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value;
             Assert.NotEmpty(token); Assert.NotEmpty(csrf);
@@ -232,6 +237,12 @@ public class InformesControllerTests
                 }
                 texto = System.Text.RegularExpressions.Regex.Replace(texto, @"\s+", " ");
                 foreach (var valor in valores) Assert.Contains(valor, texto);
+                if (tipo == "demanda")
+                {
+                    Assert.Contains("Detalle por orden", texto);
+                    Assert.Contains("orden1 Paquete paquete-1 1", texto);
+                    Assert.Contains("orden1 Servicio s1 1", texto);
+                }
             }
         }
         foreach (var tipo in new[] { "consumo", "inventario", "desvios" })

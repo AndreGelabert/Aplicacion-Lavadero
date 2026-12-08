@@ -5,6 +5,43 @@ namespace Firebase.Tests.Services;
 
 public class ExportacionInformesServiceTests
 {
+    [Theory]
+    [InlineData("excel")]
+    [InlineData("pdf")]
+    public async Task DemandaExportaDetallePorOrden(string formato)
+    {
+        var informe = new InformeVista { Tipo = "demanda", Demanda = new DemandaPanel([], [], 0, 0, 0, 0, 0) { Detalle = [new("orden-centinela", "Paquete", "paquete-centinela", 1), new("orden-centinela", "Servicio", "servicio-centinela", 1)] } };
+        var bytes = new ExportacionInformesService().Generar(informe, formato);
+        if (formato == "excel")
+        {
+            using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(bytes));
+            var hoja = libro.Worksheet(1);
+            var filas = hoja.RowsUsed().Select(r => Enumerable.Range(1, 4).Select(c => r.Cell(c).GetString()).ToArray()).ToArray();
+            Assert.Contains(filas, f => f.SequenceEqual(new[] { "orden-centinela", "Paquete", "paquete-centinela", "1" }));
+            Assert.Contains(filas, f => f.SequenceEqual(new[] { "orden-centinela", "Servicio", "servicio-centinela", "1" }));
+        }
+        else
+        {
+            var directorio = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directorio);
+            try
+            {
+                var archivo = Path.Combine(directorio, "informe.pdf");
+                await File.WriteAllBytesAsync(archivo, bytes);
+                var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+                inicio.ArgumentList.Add("-raw"); inicio.ArgumentList.Add(archivo); inicio.ArgumentList.Add("-");
+                using var proceso = System.Diagnostics.Process.Start(inicio)!;
+                var salida = proceso.StandardOutput.ReadToEndAsync(); var error = proceso.StandardError.ReadToEndAsync();
+                await proceso.WaitForExitAsync();
+                Assert.True(proceso.ExitCode == 0, await error);
+                var texto = System.Text.RegularExpressions.Regex.Replace(await salida, @"\s+", " ");
+                Assert.Contains("orden-centinela Paquete paquete-centinela 1", texto);
+                Assert.Contains("orden-centinela Servicio servicio-centinela 1", texto);
+            }
+            finally { Directory.Delete(directorio, true); }
+        }
+    }
+
     [Fact]
     public void DemandaVaciaExportaSeccionesYAdvertencias()
     {
@@ -20,7 +57,7 @@ public class ExportacionInformesServiceTests
     [Fact]
     public async Task DemandaExportaRankingsYAdvertenciaEnAmbosFormatos()
     {
-        var informe = new InformeVista { Tipo = "demanda", Demanda = new DemandaPanel([new("p-1", "Paquete A", 3)], [new("s-1", "Servicio B", 2)], 4, 5, 6, 7, 8) };
+        var informe = new InformeVista { Tipo = "demanda", Demanda = new DemandaPanel([new("p-1", "Paquete A", 3)], [new("s-1", "Servicio B", 2)], 4, 5, 6, 7, 8) { Detalle = [new("orden-1", "Paquete", "otro-paquete", 1)] } };
         var servicio = new ExportacionInformesService();
         using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(servicio.Generar(informe, "excel")));
         var hoja = libro.Worksheet(1);
@@ -30,7 +67,11 @@ public class ExportacionInformesServiceTests
         var servicioFila = hoja.CellsUsed().Single(c => c.GetString() == "s-1").Address.RowNumber;
         Assert.Equal(3, hoja.Cell(paquete, 3).GetDouble());
         Assert.Equal(2, hoja.Cell(servicioFila, 3).GetDouble());
-        Assert.True(paquete < servicioFila);
+        var tituloPaquetes = hoja.CellsUsed().Single(c => c.GetString() == "Paquetes registrados").Address.RowNumber;
+        var tituloServicios = hoja.CellsUsed().Single(c => c.GetString() == "Servicios realizados").Address.RowNumber;
+        Assert.True(tituloPaquetes < paquete && paquete < tituloServicios && tituloServicios < servicioFila);
+        Assert.Equal(new[] { "ID", "Nombre", "Cantidad" }, Enumerable.Range(1, 3).Select(c => hoja.Cell(tituloPaquetes + 1, c).GetString()));
+        Assert.Equal(new[] { "ID", "Nombre", "Cantidad" }, Enumerable.Range(1, 3).Select(c => hoja.Cell(tituloServicios + 1, c).GetString()));
         Assert.DoesNotContain("No hay datos para los filtros seleccionados.", celdas);
         var directorio = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directorio);
@@ -48,6 +89,10 @@ public class ExportacionInformesServiceTests
             Assert.True(proceso.ExitCode == 0, await errorTask);
             var textoNormalizado = System.Text.RegularExpressions.Regex.Replace(texto, @"\s+", " ");
             foreach (var valor in new[] { "Paquetes registrados", "Servicios realizados", "p-1", "Paquete A", "s-1", "Servicio B", informe.AvisoDemanda }) Assert.Contains(valor, textoNormalizado);
+            var tablas = textoNormalizado[(textoNormalizado.IndexOf(informe.AvisoDemanda, StringComparison.Ordinal) + informe.AvisoDemanda.Length)..];
+            foreach (var valor in new[] { "Paquetes registrados", "Servicios realizados", "p-1", "Paquete A", "s-1", "Servicio B" })
+                Assert.Single(System.Text.RegularExpressions.Regex.Matches(tablas, System.Text.RegularExpressions.Regex.Escape(valor)));
+            Assert.Matches(@"Paquetes registrados ID Nombre Cantidad p-1 Paquete A 3 Servicios realizados ID Nombre Cantidad s-1 Servicio B 2", textoNormalizado);
             Assert.Matches(@"(?s)p-1\s+Paquete A\s+3", texto);
             Assert.Matches(@"(?s)s-1\s+Servicio B\s+2", texto);
             Assert.DoesNotContain("No hay datos para los filtros seleccionados.", texto);

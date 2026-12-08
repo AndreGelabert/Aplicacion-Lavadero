@@ -6,6 +6,66 @@ namespace Firebase.Tests.Services;
 public class EstadisticasPanelTests
 {
     [Fact]
+    public void ComparacionRespetaLimitesYProtegeEconomia()
+    {
+        var desde = new DateTime(2025, 1, 2, 3, 0, 0, DateTimeKind.Utc);
+        var lavados = new[] {
+            new Lavado { Id = "a", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = desde.AddDays(-1), Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "p", Fecha = desde.AddDays(-1), Monto = 10 } } } },
+            new Lavado { Id = "b", ClienteId = "c", VehiculoId = "v", Estado = "RealizadoParcialmente", TiempoFinalizacion = desde, Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "q", Fecha = desde, Monto = 20 } } } },
+            new Lavado { Id = "c", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = desde.AddDays(1), Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "r", Fecha = desde.AddDays(1), Monto = 30 } } } }
+        };
+        var admin = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(1), desde, true);
+        var propiedad = typeof(PanelEstadisticas).GetProperty("ComparacionFinalizados");
+        Assert.NotNull(propiedad);
+        dynamic comparacion = propiedad!.GetValue(admin)!;
+        Assert.Equal(1m, (decimal)comparacion.Anterior);
+        Assert.Equal(1m, (decimal)comparacion.Actual);
+        Assert.Equal(0m, (decimal?)comparacion.Porcentaje);
+        dynamic cobros = typeof(PanelEstadisticas).GetProperty("ComparacionCobros")!.GetValue(admin)!;
+        Assert.Equal(100m, (decimal?)cobros.Porcentaje);
+        var empleado = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(1), desde, false);
+        Assert.Null(typeof(PanelEstadisticas).GetProperty("ComparacionCobros")!.GetValue(empleado));
+        Assert.Equal(admin.LavadosActuales.Length, empleado.LavadosActuales.Length);
+    }
+
+    [Fact]
+    public void ComparacionConCeroYFechaDePagoDesconocidaNoInventaVariaciones()
+    {
+        var desde = new DateTime(2025, 1, 2, 3, 0, 0, DateTimeKind.Utc);
+        var lavado = new Lavado { Id = "a", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = desde,
+            Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "p", Fecha = default, Monto = 10 } } } };
+        var panel = EstadisticasPanel.Calcular(new[] { lavado }, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(1), desde, true);
+        Assert.Equal(desde.AddDays(-1), panel.ComparacionDesdeUtc);
+        Assert.Equal(desde, panel.ComparacionHastaUtc);
+        Assert.Equal(1m, panel.ComparacionFinalizados!.Diferencia);
+        Assert.Null(panel.ComparacionFinalizados.Porcentaje);
+        Assert.Null(panel.ComparacionCobros!.Actual);
+        Assert.Null(panel.ComparacionCobros.Anterior);
+        Assert.Null(panel.ComparacionCobros.Porcentaje);
+    }
+
+    [Fact]
+    public void ComparacionDistingueVacioPagosFaltantesYFechasFinalizacionInvalidas()
+    {
+        var desde = new DateTime(2025, 1, 2, 3, 0, 0, DateTimeKind.Utc);
+        PanelEstadisticas Calcular(params Lavado[] lavados) => EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(1), desde, true);
+        var vacio = Calcular();
+        Assert.Equal(0m, vacio.ComparacionFinalizados!.Actual);
+        Assert.Equal(0m, vacio.ComparacionCobros!.Actual);
+        Assert.Equal(0m, vacio.ComparacionCobros.Anterior);
+        Assert.Null(vacio.ComparacionCobros.Porcentaje);
+        var faltante = Calcular(new Lavado { Id = "a", ClienteId = "c", VehiculoId = "v", Estado = "Pendiente" });
+        Assert.Null(faltante.ComparacionCobros!.Actual);
+        Assert.Null(faltante.ComparacionCobros.Anterior);
+        var invalida = Calcular(new Lavado { Id = "a", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = null, Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "p", Fecha = desde, Monto = 10 } } } });
+        Assert.Null(invalida.ComparacionFinalizados!.Actual);
+        Assert.Null(invalida.ComparacionFinalizados.Anterior);
+        Assert.Null(invalida.ComparacionFinalizados.Diferencia);
+        Assert.Null(invalida.ComparacionFinalizados.Porcentaje);
+        Assert.Equal(10m, invalida.ComparacionCobros!.Actual);
+    }
+
+    [Fact]
     public void DemandaSeparaPaquetesYServiciosRealizadosEnCohorte()
     {
         var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
@@ -13,6 +73,12 @@ public class EstadisticasPanelTests
         ServicioEnLavado S(string id, string estado, string? paquete = null) => new() { ServicioId = id, ServicioNombre = id, Estado = estado, PaqueteId = paquete };
         var lavados = new[] { L("a", "RealizadoParcialmente", desde, S("s", "Realizado", "p"), S("s", "Realizado", "p"), S("x", "Cancelado", "p"), S("", "Realizado"), S("z", "Pendiente")), L("b", "Realizado", desde.AddDays(1), S("fuera", "Realizado", "q")), L("c", "Cancelado", desde, S("fuera", "Realizado")), L("d", "Realizado", null, S("fuera", "Realizado")) };
         var panel = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(1), desde, false);
+        var filas = panel.Demanda.Detalle;
+        Assert.Equal(3, filas.Length);
+        Assert.Equal(2, filas.Count(f => f.LavadoId == "a" && f.Categoria == "Servicio" && f.ItemId == "s" && f.Cantidad == 1));
+        Assert.Single(filas, f => f.LavadoId == "a" && f.Categoria == "Paquete" && f.ItemId == "p" && f.Cantidad == 1);
+        Assert.Equal(panel.Demanda.Servicios.Single().Cantidad, filas.Where(f => f.Categoria == "Servicio" && f.ItemId == "s").Sum(f => f.Cantidad));
+        Assert.Equal(panel.Demanda.Paquetes.Single().Cantidad, filas.Where(f => f.Categoria == "Paquete" && f.ItemId == "p").Sum(f => f.Cantidad));
         Assert.Equal(2, Assert.Single(panel.Demanda.Servicios, s => s.Id == "s").Cantidad);
         Assert.Equal(1, Assert.Single(panel.Demanda.Paquetes, p => p.Id == "p").Cantidad);
         Assert.Equal(1, panel.Demanda.ServiciosSinId);

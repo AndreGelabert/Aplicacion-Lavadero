@@ -19,12 +19,28 @@
             <button type="submit" class="app-button app-button--primary">Actualizar</button>
         </form>
 
+        @if (Model.ComparacionFinalizados is { } comparacion)
+        {
+            <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3" aria-labelledby="comparacion-titulo">
+                <h2 id="comparacion-titulo" class="text-lg font-semibold">Comparación con el período anterior</h2>
+                <p class="text-sm">Período anterior: @TimeZoneInfo.ConvertTimeFromUtc(Model.ComparacionDesdeUtc, Firebase.Utils.TimeZoneHelper.ArgentinaZone).ToString("yyyy-MM-dd") al @TimeZoneInfo.ConvertTimeFromUtc(Model.ComparacionHastaUtc.AddTicks(-1), Firebase.Utils.TimeZoneHelper.ArgentinaZone).ToString("yyyy-MM-dd") inclusive, hora de Argentina. Misma duración, inmediatamente anterior. Cobertura histórica desconocida.</p>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="p-4 bg-gray-50 dark:bg-gray-700/40 rounded-lg"><h3 class="font-semibold">Lavados finalizados</h3><p>Actual: @(comparacion.Actual?.ToString() ?? "No disponible") · Anterior: @(comparacion.Anterior?.ToString() ?? "No disponible")</p><p>Diferencia: @(comparacion.Diferencia?.ToString() ?? "No disponible") · Variación: @(comparacion.Porcentaje.HasValue ? comparacion.Porcentaje.Value.ToString("0.##") + "%" : "No disponible")</p></div>
+                    @if (User.IsInRole("Administrador") && Model.ComparacionCobros is { } comparacionCobros)
+                    {
+                        <div class="p-4 bg-gray-50 dark:bg-gray-700/40 rounded-lg"><h3 class="font-semibold">Cobros registrados</h3><p>Actual: @(comparacionCobros.Actual?.ToString("C") ?? "No disponible") · Anterior: @(comparacionCobros.Anterior?.ToString("C") ?? "No disponible")</p><p>Diferencia: @(comparacionCobros.Diferencia?.ToString("C") ?? "No disponible") · Variación: @(comparacionCobros.Porcentaje.HasValue ? comparacionCobros.Porcentaje.Value.ToString("0.##") + "%" : "No disponible")</p></div>
+                    }
+                </div>
+                <p class="text-sm">Finalizados completos y parciales por fecha real; excluye cancelados. Fechas de finalización inválidas impiden la comparación. Cobros por fecha registrada, incluso cancelados; listas de pagos ausentes o vacías, fechas inválidas o importes anómalos impiden la comparación. Con anterior cero no se calcula porcentaje.</p>
+            </section>
+        }
         @if (Model.Operativo is { } operativo)
         {
             <div class="p-5 bg-blue-50 dark:bg-gray-700 rounded-lg border border-blue-200 space-y-2">
                 <h2 class="text-lg font-semibold">Operación actual · independiente del período</h2>
                 <p>Pendientes: @operativo.Pendientes · En proceso: @operativo.EnProceso · Próximos turnos: @operativo.ProximosTurnos · Alertas de stock: @Model.Alertas.Length</p>
                 <p class="text-sm">Próximos: turnos pendientes con inicio futuro (total sin límite de día). Detalle de hoy en hora de Argentina; máximo 10 por lista. Lavados ordenados por creación; turnos por inicio. Fuente: lavados y turnos actuales; estados o fechas inválidos se excluyen de los turnos. Cobertura desconocida.</p>
+                <p class="text-sm">Turnos sin fecha válida excluidos globalmente: @operativo.TurnosSinFechaValida (todos los registros, no solo hoy); cobertura desconocida.</p>
                 <h3 class="font-semibold">Lavados pendientes y en proceso</h3>
                 @if (!Model.LavadosActuales.Any()) { <p>No hay lavados pendientes o en proceso.</p> }
                 else { <ul>@foreach (var lavado in Model.LavadosActuales) { <li><a href="@Url.Action("Detalle", "Lavados", new { id = lavado.Id })">@lavado.Id</a> · @lavado.Estado · @(lavado.ClienteNombre ?? "Cliente desconocido") · @(lavado.VehiculoPatente ?? "Patente desconocida")</li> }</ul> }
@@ -76,10 +92,12 @@
                         </div>
                     }
                 </div>
+                <details><summary>Ver tabla de finalizados</summary><table><caption>Finalizados por día · días de Argentina</caption><thead><tr><th scope="col">Fecha</th><th scope="col">Completos (lavados)</th><th scope="col">Parciales (lavados)</th></tr></thead><tbody>@foreach (var dia in Model.FinalizadosPorDia) { <tr><th scope="row">@dia.Fecha.ToString("yyyy-MM-dd")</th><td>@dia.Realizados</td><td>@dia.Parciales</td></tr> }</tbody></table></details>
             }
         </section>
         <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border space-y-3">
             <h2 class="text-lg font-semibold">Demanda registrada</h2>
+            @if (User.IsInRole("Administrador")) { <a asp-controller="Informes" asp-action="Index" asp-route-tipo="demanda" asp-route-desde="@Model.Desde.ToString("yyyy-MM-dd")" asp-route-hasta="@Model.Hasta.ToString("yyyy-MM-dd")">Ver informe de demanda</a> }
             <p>Fuente: servicios del lavado finalizado completo o parcial por fecha de finalización en días de Argentina. Paquetes por ID distinto por lavado, incluso con servicios cancelados: su presencia no prueba compra ni composición completa. Servicios solo realizados o parcialmente realizados, por ocurrencia. No sumar ambos rankings. Cobertura histórica desconocida; no se reconstruyen recetas actuales.</p>
             <p>Finalizados sin fecha válida (todos los registros): @Model.Demanda.FinalizadosSinFecha; lavados sin servicios: @Model.Demanda.LavadosSinServicios; servicios realizados sin ID: @Model.Demanda.ServiciosSinId; estados no clasificables: @Model.Demanda.EstadosDesconocidos; paquetes sin ID con nombre: @Model.Demanda.PaquetesAmbiguos. La ausencia de ID de paquete no demuestra que fuera individual.</p>
             @foreach (var ranking in new[] { (Titulo: "Paquetes registrados", Items: Model.Demanda.Paquetes), (Titulo: "Servicios realizados", Items: Model.Demanda.Servicios) })
@@ -109,8 +127,9 @@
                         </div>
                     }
                 }
+                @if (cobros.PorDia.Any()) { <details><summary>Ver tabla de cobros</summary><table><caption>Cobros por día · días de Argentina</caption><thead><tr><th scope="col">Fecha</th><th scope="col">Pagos</th><th scope="col">Importe</th></tr></thead><tbody>@foreach (var dia in cobros.PorDia) { <tr><th scope="row">@dia.Fecha.ToString("yyyy-MM-dd")</th><td>@dia.Cantidad</td><td>@(dia.Monto?.ToString("C") ?? "No disponible")</td></tr> }</tbody></table></details> }
                 <h3 class="font-semibold">Promedio cobrado por finalizado: @(cobros.PromedioFinalizados?.ToString("C") ?? "No disponible")</h3>
-                <p class="text-sm">Cohorte: lavados completos y parciales finalizados en el período; suma de sus pagos vinculados hasta el corte @cobros.CorteUtc.ToString("yyyy-MM-dd HH:mm") UTC, dividida por la cantidad de lavados. No disponible si no hay cohorte, faltan pagos o fechas, o hay anomalías que impiden calcularla. La cobertura histórica no está acreditada.</p>
+                <p class="text-sm">Cohorte: lavados completos y parciales finalizados en el período; suma de sus pagos vinculados hasta el corte @cobros.CorteUtc.ToString("yyyy-MM-dd HH:mm") UTC, dividida por la cantidad de lavados. Se excluyen pagos con fecha posterior al corte; refleja solo los pagos registrados hasta la consulta y puede cambiar posteriormente. No disponible si no hay cohorte, faltan pagos o fechas, o hay anomalías que impiden calcularla. La cobertura histórica no está acreditada.</p>
             </section>
             <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
                 <h2 class="text-lg font-semibold">Medios de pago</h2>
@@ -126,6 +145,7 @@
                         </div>
                     }
                 }
+                @if (cobros.PorMedio.Any()) { <details><summary>Ver tabla de medios de pago</summary><table><caption>Medios de pago · pagos registrados</caption><thead><tr><th scope="col">Medio</th><th scope="col">Pagos</th><th scope="col">Importe</th></tr></thead><tbody>@foreach (var medio in cobros.PorMedio) { <tr><th scope="row">@medio.Medio</th><td>@medio.Cantidad</td><td>@(medio.Monto?.ToString("C") ?? "No disponible")</td></tr> }</tbody></table></details> }
             </section>
         }
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">

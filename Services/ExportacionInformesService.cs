@@ -85,6 +85,20 @@ public sealed class ExportacionInformesService
                     else hoja.Cell(f + inicio + 1, c + 1).Value = filas[f][c];
                 }
             if (filas.Length == 0) hoja.Cell(inicio + 1, 1).Value = "No hay datos para los filtros seleccionados.";
+            if (informe.Tipo == "demanda")
+            {
+                var fila = inicio + Math.Max(1, filas.Length) + 1;
+                hoja.Cell(fila++, 1).Value = "Detalle por orden";
+                var columnas = new[] { "Orden ID", "Categoría", "Item ID", "Cantidad" };
+                for (var i = 0; i < columnas.Length; i++) hoja.Cell(fila, i + 1).Value = columnas[i];
+                if (informe.Demanda.Detalle.Length == 0) hoja.Cell(fila + 1, 1).Value = "No hay datos para los filtros seleccionados.";
+                foreach (var detalle in informe.Demanda.Detalle)
+                {
+                    fila++;
+                    hoja.Cell(fila, 1).Value = detalle.LavadoId; hoja.Cell(fila, 2).Value = detalle.Categoria;
+                    hoja.Cell(fila, 3).Value = detalle.ItemId; hoja.Cell(fila, 4).Value = detalle.Cantidad;
+                }
+            }
             if (informe.Tipo == "inventario")
             {
                 var advertencia = inicio + filas.Length + (filas.Length == 0 ? 2 : 1);
@@ -211,6 +225,13 @@ public sealed class ExportacionInformesService
                 };
 
         AgregarTablaEstilizadaPdf(seccion, columnasPrincipal, filas, "No hay datos para los filtros seleccionados.");
+        if (informe.Tipo == "demanda")
+        {
+            AgregarEncabezadoSeccionPdf(seccion, "Detalle por orden");
+            var columnas = new[] { "Orden ID", "Categoría", "Item ID", "Cantidad" }.Select(x => (x, 6.75, ParagraphAlignment.Left)).ToArray();
+            var detalle = informe.Demanda.Detalle.Select(x => new[] { x.LavadoId, x.Categoria, x.ItemId, x.Cantidad.ToString(CultureInfo.InvariantCulture) }).ToArray();
+            AgregarTablaEstilizadaPdf(seccion, columnas, detalle, "No hay datos para los filtros seleccionados.");
+        }
         var renderer = new PdfDocumentRenderer { Document = documento };
         renderer.RenderDocument();
         using var pdf = new MemoryStream();

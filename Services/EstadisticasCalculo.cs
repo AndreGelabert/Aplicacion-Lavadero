@@ -8,7 +8,11 @@ public record EstadisticasOperativas(int Realizados, int Parciales, int Finaliza
     int TurnosCancelados, int TurnosAusentes, int TurnosEstadoDesconocido, int TurnosSinFechaValida, int ProximosTurnos);
 
 public record DemandaItem(string Id, string Nombre, int Cantidad);
-public record DemandaPanel(DemandaItem[] Paquetes, DemandaItem[] Servicios, int ServiciosSinId, int EstadosDesconocidos, int FinalizadosSinFecha, int LavadosSinServicios, int PaquetesAmbiguos);
+public record DemandaDetalle(string LavadoId, string Categoria, string ItemId, int Cantidad);
+public record DemandaPanel(DemandaItem[] Paquetes, DemandaItem[] Servicios, int ServiciosSinId, int EstadosDesconocidos, int FinalizadosSinFecha, int LavadosSinServicios, int PaquetesAmbiguos)
+{
+    public DemandaDetalle[] Detalle { get; init; } = Array.Empty<DemandaDetalle>();
+}
 public record FinalizadosDia(DateTime Fecha, int Realizados, int Parciales);
 public record CobrosDia(DateTime Fecha, int Cantidad, decimal? Monto);
 public record CobrosMedio(string Medio, int Cantidad, decimal? Monto);
@@ -31,7 +35,14 @@ public static class EstadisticasCalculo
             .Select(g => new DemandaItem(g.Key, g.Select(s => s.ServicioNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
         var paquetes = cohorte.SelectMany(l => (l.Servicios ?? new()).Where(s => !string.IsNullOrWhiteSpace(s.PaqueteId)).GroupBy(s => s.PaqueteId!, StringComparer.Ordinal).Select(g => new { Id = g.Key, Nombre = g.Select(s => s.PaqueteNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key }))
             .GroupBy(p => p.Id, StringComparer.Ordinal).Select(g => new DemandaItem(g.Key, g.First().Nombre, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
-        return new(paquetes, servicios, realizados.Count(s => string.IsNullOrWhiteSpace(s.ServicioId)), entradas.Count(s => s.Estado is not ("Realizado" or "RealizadoParcialmente" or "Cancelado")), finalizados.Count(l => !l.TiempoFinalizacion.HasValue || !FechaUtc(l.TiempoFinalizacion.Value)), cohorte.Count(l => l.Servicios == null || l.Servicios.Count == 0), entradas.Count(s => string.IsNullOrWhiteSpace(s.PaqueteId) && !string.IsNullOrWhiteSpace(s.PaqueteNombre)));
+        var detalle = cohorte.SelectMany(l =>
+            (l.Servicios ?? new()).Where(s => !string.IsNullOrWhiteSpace(s.PaqueteId))
+                .Select(s => s.PaqueteId!).Distinct(StringComparer.Ordinal)
+                .Select(id => new DemandaDetalle(l.Id, "Paquete", id, 1))
+                .Concat((l.Servicios ?? new()).Where(s => s.Estado is "Realizado" or "RealizadoParcialmente")
+                    .Where(s => !string.IsNullOrWhiteSpace(s.ServicioId))
+                    .Select(s => new DemandaDetalle(l.Id, "Servicio", s.ServicioId, 1)))).ToArray();
+        return new(paquetes, servicios, realizados.Count(s => string.IsNullOrWhiteSpace(s.ServicioId)), entradas.Count(s => s.Estado is not ("Realizado" or "RealizadoParcialmente" or "Cancelado")), finalizados.Count(l => !l.TiempoFinalizacion.HasValue || !FechaUtc(l.TiempoFinalizacion.Value)), cohorte.Count(l => l.Servicios == null || l.Servicios.Count == 0), entradas.Count(s => string.IsNullOrWhiteSpace(s.PaqueteId) && !string.IsNullOrWhiteSpace(s.PaqueteNombre))) { Detalle = detalle };
     }
 
     public static FinalizadosDia[] FinalizadosPorDia(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta) =>

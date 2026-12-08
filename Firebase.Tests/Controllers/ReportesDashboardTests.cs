@@ -34,7 +34,7 @@ public class ReportesDashboardTests
         builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermisoPolicyProvider>();
         builder.Services.AddTransient(_ => ReportesController.CrearParaPruebas((desde, hasta, economia) => {
             llamadas.Add(economia);
-            return Task.FromResult(new PanelEstadisticas { Operativo = EstadisticasCalculo.Operativo(Enumerable.Range(0, 7).Select(_ => new Firebase.Models.Lavado { Id = "x", ClienteId = "c", VehiculoId = "v", Estado = "Pendiente" }), sinTurnos ? Array.Empty<Firebase.Models.Turno>() : new[] { new Firebase.Models.Turno { InicioUtc = desde, Estado = "Pendiente" }, new Firebase.Models.Turno { InicioUtc = desde, Estado = "Pendiente" }, new Firebase.Models.Turno { InicioUtc = desde, Estado = "Cancelado" } }, desde, hasta, desde), Consumos = new[] { new ConsumoPanel { Nombre = "Jabón", Unidad = "litros", Cantidad = 2 }, new ConsumoPanel { Nombre = "Sin unidad", Unidad = "", Cantidad = 3 } }, Facturacion = economia ? 12345m : null, FinalizadosPorDia = new[] { new FinalizadosDia(new DateTime(2025, 1, 2), 2, 1) }, CobrosGraficos = economia ? new GraficosCobros(new[] { new CobrosDia(new DateTime(2025, 1, 2), 1, 100m), new CobrosDia(new DateTime(2025, 1, 3), 1, null) }, new[] { new CobrosMedio("Desconocido", 1, null) }, 1, 1, null, new DateTime(2025, 1, 4, 12, 0, 0, DateTimeKind.Utc)) : null });
+            return Task.FromResult(new PanelEstadisticas { ComparacionDesdeUtc = desde.AddDays(-2), ComparacionHastaUtc = desde, ComparacionFinalizados = new(4, 2), ComparacionCobros = economia ? new(20, 10) : null, Operativo = EstadisticasCalculo.Operativo(Enumerable.Range(0, 7).Select(_ => new Firebase.Models.Lavado { Id = "x", ClienteId = "c", VehiculoId = "v", Estado = "Pendiente" }), sinTurnos ? Array.Empty<Firebase.Models.Turno>() : new[] { new Firebase.Models.Turno { InicioUtc = desde, Estado = "Pendiente" }, new Firebase.Models.Turno { InicioUtc = desde, Estado = "Pendiente" }, new Firebase.Models.Turno { InicioUtc = desde, Estado = "Cancelado" }, new Firebase.Models.Turno { InicioUtc = DateTime.MinValue, Estado = "Pendiente" } }, desde, hasta, desde), Consumos = new[] { new ConsumoPanel { Nombre = "Jabón", Unidad = "litros", Cantidad = 2 }, new ConsumoPanel { Nombre = "Sin unidad", Unidad = "", Cantidad = 3 } }, Facturacion = economia ? 12345m : null, FinalizadosPorDia = sinTurnos ? Array.Empty<FinalizadosDia>() : new[] { new FinalizadosDia(new DateTime(2025, 1, 2), 2, 1) }, CobrosGraficos = economia ? new GraficosCobros(sinTurnos ? Array.Empty<CobrosDia>() : new[] { new CobrosDia(new DateTime(2025, 1, 2), 1, 100m), new CobrosDia(new DateTime(2025, 1, 3), 1, null) }, sinTurnos ? Array.Empty<CobrosMedio>() : new[] { new CobrosMedio("Desconocido", 1, null) }, 1, 1, null, new DateTime(2025, 1, 4, 12, 0, 0, DateTimeKind.Utc)) : null });
         }));
         await using var app = builder.Build();
         app.UseAuthentication(); app.UseAuthorization();
@@ -48,19 +48,30 @@ public class ReportesDashboardTests
         Assert.Equal(HttpStatusCode.Forbidden, denegado.StatusCode);
         Assert.Empty(llamadas);
         client.DefaultRequestHeaders.Add("X-Test-Permission", "Reportes.Consultar");
-        using var empleado = await client.GetAsync("/Reportes");
+        using var empleado = await client.GetAsync("/Reportes?desde=2025-01-03&hasta=2025-01-04");
         var htmlEmpleado = await empleado.Content.ReadAsStringAsync();
         Assert.True(empleado.StatusCode == HttpStatusCode.OK, htmlEmpleado);
+        Assert.Contains("Período anterior: 2025-01-01 al 2025-01-02 inclusive", htmlEmpleado);
+        Assert.Contains("Cobertura histórica desconocida", htmlEmpleado);
+        Assert.Contains("Actual: 4 · Anterior: 2", htmlEmpleado);
+        Assert.Contains("Diferencia: 2 · Variación: 100%", htmlEmpleado);
+        Assert.DoesNotContain("<h3 class=\"font-semibold\">Cobros registrados</h3>", htmlEmpleado);
         Assert.Contains("Pendientes: 7", htmlEmpleado);
         Assert.DoesNotContain("Cobros registrados:", htmlEmpleado);
         Assert.DoesNotContain("12345", htmlEmpleado);
         Assert.Contains("<svg", htmlEmpleado);
         Assert.Contains("Finalizados por día", htmlEmpleado);
+        Assert.Contains("<caption>Finalizados por día · días de Argentina</caption>", htmlEmpleado);
+        Assert.Contains("<th scope=\"row\">2025-01-02</th><td>2</td><td>1</td>", htmlEmpleado);
+        Assert.Contains("Turnos sin fecha válida excluidos globalmente: 1", htmlEmpleado);
+        Assert.DoesNotContain("<caption>Cobros por día", htmlEmpleado);
+        Assert.DoesNotContain("<caption>Medios de pago", htmlEmpleado);
         Assert.Contains("Turnos por estado actual", htmlEmpleado);
         Assert.Contains("Distribución de turnos", htmlEmpleado);
         Assert.Contains("aria-label=\"Pendiente: 2 turnos\"", htmlEmpleado);
         Assert.Contains("aria-label=\"Cancelado: 1 turnos\"", htmlEmpleado);
         Assert.Contains("width=\"200\"", htmlEmpleado);
+        Assert.DoesNotContain("Ver informe de demanda", htmlEmpleado);
         Assert.Contains("Paquetes registrados", htmlEmpleado);
         Assert.Contains("Servicios realizados", htmlEmpleado);
         Assert.Contains("No sumar", htmlEmpleado);
@@ -71,13 +82,28 @@ public class ReportesDashboardTests
         Assert.DoesNotContain("Medios de pago", htmlEmpleado);
         client.DefaultRequestHeaders.Remove("X-Test-Role");
         client.DefaultRequestHeaders.Add("X-Test-Role", "Administrador");
-        using var admin = await client.GetAsync("/Reportes");
+        using var admin = await client.GetAsync("/Reportes?desde=2025-01-03&hasta=2025-01-04");
         Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
         var htmlAdmin = await admin.Content.ReadAsStringAsync();
+        Assert.Contains("Período anterior: 2025-01-01 al 2025-01-02 inclusive", htmlAdmin);
+        Assert.Contains("Actual: 4 · Anterior: 2", htmlAdmin);
+        Assert.Contains("Diferencia: 2 · Variación: 100%", htmlAdmin);
+        Assert.Contains("<h3 class=\"font-semibold\">Cobros registrados</h3>", htmlAdmin);
+        Assert.Contains($"Actual: {20m:C} · Anterior: {10m:C}", htmlAdmin);
+        Assert.Contains($"Diferencia: {10m:C} · Variación: 100%", htmlAdmin);
         Assert.Contains("Pendientes: 7", htmlAdmin);
         Assert.Contains("Cobros registrados:", htmlAdmin);
+        Assert.Contains("Ver informe de demanda</a>", htmlAdmin);
+        Assert.Contains("tipo=demanda", htmlAdmin);
+        Assert.Contains("desde=2025-01-03", htmlAdmin);
+        Assert.Contains("hasta=2025-01-04", htmlAdmin);
         Assert.Contains("Cobros por día", htmlAdmin);
         Assert.Contains("Medios de pago", htmlAdmin);
+        Assert.Contains("<caption>Cobros por día · días de Argentina</caption>", htmlAdmin);
+        Assert.Contains($"<th scope=\"row\">2025-01-02</th><td>1</td><td>{100m:C}</td>", htmlAdmin);
+        Assert.Contains("<th scope=\"row\">2025-01-03</th><td>1</td><td>No disponible</td>", htmlAdmin);
+        Assert.Contains("<caption>Medios de pago · pagos registrados</caption>", htmlAdmin);
+        Assert.Contains("<th scope=\"row\">Desconocido</th><td>1</td><td>No disponible</td>", htmlAdmin);
         Assert.Contains("Desconocido", htmlAdmin);
         Assert.Contains("No disponible", htmlAdmin);
         Assert.Contains("2025-01-02", htmlAdmin);
@@ -89,6 +115,12 @@ public class ReportesDashboardTests
         var htmlVacio = await vacio.Content.ReadAsStringAsync();
         Assert.Contains("No hay turnos con fecha válida en el período", htmlVacio);
         Assert.DoesNotContain("Distribución de turnos", htmlVacio);
+        Assert.Contains("No hay finalizados con fecha válida en el período", htmlVacio);
+        Assert.DoesNotContain("<caption>Finalizados por día", htmlVacio);
+        Assert.Equal(2, htmlVacio.Split("No hay pagos con fecha válida en el período").Length - 1);
+        Assert.DoesNotContain("<caption>Cobros por día", htmlVacio);
+        Assert.DoesNotContain("<caption>Medios de pago", htmlVacio);
+        Assert.Contains("Turnos sin fecha válida excluidos globalmente: 0", htmlVacio);
     }
 
     public sealed class RenderDashboardSinLayout : IResultFilter
