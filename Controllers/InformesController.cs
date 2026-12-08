@@ -25,7 +25,7 @@ public class InformesController : Controller
     public async Task<IActionResult> Index(string? tipo, DateTime? desde, DateTime? hasta)
     {
         tipo ??= "consumo";
-        if (tipo != "consumo" && tipo != "inventario" && tipo != "desvios") return BadRequest("Tipo de informe no válido.");
+        if (tipo != "consumo" && tipo != "inventario" && tipo != "desvios" && tipo != "lavados" && tipo != "visitas" && tipo != "pagos" && tipo != "agenda" && tipo != "demanda") return BadRequest("Tipo de informe no válido.");
         if (!ModelState.IsValid) return BadRequest("Rango de fechas no válido.");
         var hoy = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneHelper.ArgentinaZone).Date;
         var inicio = (desde ?? hoy.AddDays(-29)).Date;

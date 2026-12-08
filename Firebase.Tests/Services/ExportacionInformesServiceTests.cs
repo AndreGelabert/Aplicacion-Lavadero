@@ -5,6 +5,122 @@ namespace Firebase.Tests.Services;
 
 public class ExportacionInformesServiceTests
 {
+    [Fact]
+    public void DemandaVaciaExportaSeccionesYAdvertencias()
+    {
+        var informe = new InformeVista { Tipo = "demanda" };
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExportacionInformesService().Generar(informe, "excel")));
+        var textos = libro.Worksheet(1).CellsUsed().Select(c => c.GetString()).ToArray();
+        Assert.Contains("Paquetes registrados", textos);
+        Assert.Contains("Servicios realizados", textos);
+        Assert.Contains("No hay datos para los filtros seleccionados.", textos);
+        Assert.Contains(textos, x => x.Contains("Finalizados sin fecha UTC válida"));
+    }
+
+    [Fact]
+    public async Task DemandaExportaRankingsYAdvertenciaEnAmbosFormatos()
+    {
+        var informe = new InformeVista { Tipo = "demanda", Demanda = new DemandaPanel([new("p-1", "Paquete A", 3)], [new("s-1", "Servicio B", 2)], 4, 5, 6, 7, 8) };
+        var servicio = new ExportacionInformesService();
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(servicio.Generar(informe, "excel")));
+        var hoja = libro.Worksheet(1);
+        var celdas = hoja.CellsUsed().Select(c => c.GetString()).ToArray();
+        foreach (var valor in new[] { "Paquetes registrados", "Servicios realizados", "p-1", "Paquete A", "s-1", "Servicio B", informe.AvisoDemanda }) Assert.Contains(valor, celdas);
+        var paquete = hoja.CellsUsed().Single(c => c.GetString() == "p-1").Address.RowNumber;
+        var servicioFila = hoja.CellsUsed().Single(c => c.GetString() == "s-1").Address.RowNumber;
+        Assert.Equal(3, hoja.Cell(paquete, 3).GetDouble());
+        Assert.Equal(2, hoja.Cell(servicioFila, 3).GetDouble());
+        Assert.True(paquete < servicioFila);
+        Assert.DoesNotContain("No hay datos para los filtros seleccionados.", celdas);
+        var directorio = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directorio);
+        try
+        {
+            var archivo = Path.Combine(directorio, "informe.pdf");
+            await File.WriteAllBytesAsync(archivo, servicio.Generar(informe, "pdf"));
+            var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+            inicio.ArgumentList.Add("-raw"); inicio.ArgumentList.Add("-enc"); inicio.ArgumentList.Add("UTF-8"); inicio.ArgumentList.Add(archivo); inicio.ArgumentList.Add("-");
+            using var proceso = System.Diagnostics.Process.Start(inicio)!;
+            var textoTask = proceso.StandardOutput.ReadToEndAsync();
+            var errorTask = proceso.StandardError.ReadToEndAsync();
+            await proceso.WaitForExitAsync();
+            var texto = await textoTask;
+            Assert.True(proceso.ExitCode == 0, await errorTask);
+            var textoNormalizado = System.Text.RegularExpressions.Regex.Replace(texto, @"\s+", " ");
+            foreach (var valor in new[] { "Paquetes registrados", "Servicios realizados", "p-1", "Paquete A", "s-1", "Servicio B", informe.AvisoDemanda }) Assert.Contains(valor, textoNormalizado);
+            Assert.Matches(@"(?s)p-1\s+Paquete A\s+3", texto);
+            Assert.Matches(@"(?s)s-1\s+Servicio B\s+2", texto);
+            Assert.DoesNotContain("No hay datos para los filtros seleccionados.", texto);
+        }
+        finally { Directory.Delete(directorio, true); }
+    }
+
+    [Fact]
+    public void AgendaVaciaExcelInformaFuenteYAusenciaDeDatos()
+    {
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExportacionInformesService().Generar(new InformeVista { Tipo = "agenda" }, "excel")));
+        var celdas = libro.Worksheet(1).CellsUsed().Select(c => c.GetString()).ToArray();
+        Assert.Contains("Inicio (UTC)", celdas);
+        Assert.Contains("No hay datos para los filtros seleccionados.", celdas);
+        Assert.Contains(celdas, c => c.Contains("sin fecha UTC válida"));
+    }
+
+    [Theory]
+    [InlineData("lavados", false)]
+    [InlineData("lavados", true)]
+    [InlineData("visitas", false)]
+    [InlineData("visitas", true)]
+    public async Task ExportacionesFinalizadosConservanFilasAvisoYEstadoVacio(string tipo, bool vacio)
+    {
+        const string aviso = "Fuente: lavados, fecha real de finalización UTC; período por días de Argentina. Incluye realizados y realizados parcialmente; excluye cancelados y no finalizados. Cobertura histórica desconocida; no se infieren visitas anteriores ni clientes perdidos. Finalizados sin fecha UTC válida (sin período identificable): 2. Finalizados del período sin cliente identificable (excluidos de visitas): 1.";
+        const string sinDatos = "No hay datos para los filtros seleccionados.";
+        var fecha = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var informe = new InformeVista { Tipo = tipo, SinFecha = 2, SinCliente = 1,
+            Lavados = vacio ? [] : [new("orden-primera", "Realizado", "cliente-1", fecha), new("orden-ultima", "Realizado", "cliente-1", fecha.AddHours(1))],
+            Visitas = vacio ? [] : [new("cliente-1", 2)] };
+        var servicio = new ExportacionInformesService();
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(servicio.Generar(informe, "excel")));
+        var celdas = libro.Worksheet(1).CellsUsed().Select(c => c.GetString()).ToArray();
+        Assert.Contains(aviso, celdas);
+        Assert.Equal(vacio, celdas.Contains(sinDatos));
+        Assert.Equal(!vacio, celdas.Contains("orden-primera"));
+        Assert.Equal(!vacio, celdas.Contains("orden-ultima"));
+
+        var directorio = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directorio);
+        try
+        {
+            var archivo = Path.Combine(directorio, "informe.pdf");
+            await File.WriteAllBytesAsync(archivo, servicio.Generar(informe, "pdf"));
+            var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+            inicio.ArgumentList.Add("-raw"); inicio.ArgumentList.Add("-enc"); inicio.ArgumentList.Add("UTF-8"); inicio.ArgumentList.Add(archivo); inicio.ArgumentList.Add("-");
+            using var proceso = System.Diagnostics.Process.Start(inicio)!;
+            var textoTask = proceso.StandardOutput.ReadToEndAsync();
+            var errorTask = proceso.StandardError.ReadToEndAsync();
+            await proceso.WaitForExitAsync();
+            var texto = await textoTask;
+            Assert.True(proceso.ExitCode == 0, await errorTask);
+            texto = System.Text.RegularExpressions.Regex.Replace(texto, @"\s+", " ");
+            Assert.Contains(aviso, texto);
+            Assert.Equal(vacio, texto.Contains(sinDatos));
+            Assert.Equal(!vacio, texto.Contains("orden-primera"));
+            Assert.Equal(!vacio, texto.Contains("orden-ultima"));
+        }
+        finally { Directory.Delete(directorio, true); }
+    }
+
+    [Fact]
+    public void VisitasExcelIncluyeDetalleDeCadaLavadoPorCliente()
+    {
+        var fecha = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var informe = new InformeVista { Tipo = "visitas", Visitas = [new VisitaInforme("cliente-1", 2)], Lavados = [new LavadoFinalizadoInforme("orden-1", "Realizado", "cliente-1", fecha), new LavadoFinalizadoInforme("orden-2", "Realizado", "cliente-1", fecha.AddHours(1))] };
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExportacionInformesService().Generar(informe, "excel")));
+        var celdas = libro.Worksheet(1).CellsUsed().Select(c => c.GetString()).ToArray();
+        Assert.Contains("orden-1", celdas);
+        Assert.Contains("orden-2", celdas);
+        Assert.Contains("cliente-1", celdas);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -241,6 +357,16 @@ public class ExportacionInformesServiceTests
             var fila = hoja.CellsUsed().Single(c => c.GetString() == "histórico").Address.RowNumber;
             Assert.Equal(1.5, hoja.Cell(fila, 4).GetDouble());
         }
+    }
+
+    [Fact]
+    public void ExcelPagosVacioExplicaFuenteYNoEsRentabilidad()
+    {
+        using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExportacionInformesService().Generar(new InformeVista { Tipo = "pagos" }, "excel")));
+        var celdas = libro.Worksheet(1).CellsUsed().Select(c => c.GetString()).ToArray();
+        Assert.Contains("Pago ID", celdas);
+        Assert.Contains("No hay datos para los filtros seleccionados.", celdas);
+        Assert.Contains(celdas, c => c.Contains("no son rentabilidad"));
     }
 
     [Fact]

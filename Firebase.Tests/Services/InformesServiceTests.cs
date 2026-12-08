@@ -5,6 +5,58 @@ namespace Firebase.Tests.Services;
 
 public class InformesServiceTests
 {
+    [Fact]
+    public void DemandaComparteCohorteFinalizadaYCuentaFaltantes()
+    {
+        var inicio = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        Lavado L(string id, string estado, DateTime? fecha) => new() { Id = id, ClienteId = "c", VehiculoId = "v", Estado = estado, TiempoFinalizacion = fecha, Servicios = [new ServicioEnLavado { ServicioId = "s", ServicioNombre = "Lavado", Estado = "Realizado", PaqueteId = "p", PaqueteNombre = "Paquete" }, new ServicioEnLavado { ServicioId = "", Estado = "Realizado" }] };
+        var lavados = new[] { L("a", "Realizado", inicio), L("b", "RealizadoParcialmente", inicio.AddTicks(1)), L("c", "Realizado", inicio.AddDays(1)), L("d", "Realizado", inicio.AddTicks(-1)), L("e", "Cancelado", inicio), L("f", "Realizado", null) };
+        var demanda = EstadisticasCalculo.Demanda(lavados, inicio, inicio.AddDays(1));
+        var finalizados = InformesService.Finalizados(lavados, inicio, inicio.AddDays(1));
+        Assert.Equal(2, finalizados.Lavados.Length);
+        Assert.Equal(2, Assert.Single(demanda.Paquetes).Cantidad);
+        Assert.Equal(2, Assert.Single(demanda.Servicios).Cantidad);
+        Assert.Equal(2, demanda.ServiciosSinId);
+        Assert.Equal(1, demanda.FinalizadosSinFecha);
+    }
+
+    [Fact]
+    public void AgendaUsaInicioYEstadosExplicitos()
+    {
+        var inicio = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var datos = InformesService.Agenda([new() { Id = "a", InicioUtc = inicio, Estado = "Ausente" }, new() { Id = "b", InicioUtc = inicio.AddHours(1), Estado = "Pendiente" }, new() { Id = "c", InicioUtc = inicio.AddHours(2), Estado = "otro" }, new() { Id = "d", InicioUtc = inicio.AddDays(1), Estado = "Completado" }, new() { Id = "e", InicioUtc = default }, new() { Id = "f", InicioUtc = DateTime.SpecifyKind(inicio, DateTimeKind.Unspecified) }, new() { Id = "g", InicioUtc = inicio.AddTicks(-1) }], inicio, inicio.AddDays(1));
+        Assert.Equal(new[] { "a", "b", "c" }, datos.Turnos.Select(t => t.Id));
+        Assert.Equal(new[] { "Ausente", "Pendiente", "Desconocido" }, datos.Turnos.Select(t => t.Estado));
+        Assert.Equal(2, datos.SinFecha);
+        Assert.Equal(1, datos.Desconocidos);
+    }
+
+    [Fact]
+    public void PagosUsanFechaIndividualYConservanValoresDesconocidos()
+    {
+        var inicio = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var lavado = new Lavado { Id = "orden", Estado = "Realizado", ClienteId = "c", VehiculoId = "v", Pago = new PagoLavado { Pagos = [new DetallePago { Id = "p", Fecha = inicio, Monto = -2, MedioPago = "" }, new DetallePago { Id = "fuera", Fecha = inicio.AddDays(1), Monto = 5 }, new DetallePago { Fecha = default }] } };
+        var resultado = InformesService.Pagos([lavado], inicio, inicio.AddDays(1));
+        var fila = Assert.Single(resultado.Pagos);
+        Assert.Equal("orden", fila.Orden); Assert.Equal("p", fila.Id); Assert.Equal(-2, fila.Monto); Assert.Equal("Desconocido", fila.Medio); Assert.Equal(inicio, fila.Fecha);
+        Assert.Equal(1, resultado.SinFecha);
+    }
+
+    [Fact]
+    public void FinalizadosUsanFechaRealYCompartenCohorteConVisitas()
+    {
+        var inicio = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        Lavado L(string id, string estado, string cliente, DateTime? fecha) => new() { Id = id, Estado = estado, ClienteId = cliente, VehiculoId = "v", TiempoFinalizacion = fecha };
+        var lavados = new[] { L("a", "Realizado", "c", inicio), L("b", "RealizadoParcialmente", "c", inicio.AddHours(1)), L("c", "Realizado", "", inicio.AddHours(2)), L("d", "Cancelado", "c", inicio), L("e", "Realizado", "c", inicio.AddDays(1)), L("f", "Realizado", "c", null), L("g", "Realizado", "c", inicio.AddTicks(-1)) };
+        var resultado = InformesService.Finalizados(lavados, inicio, inicio.AddDays(1));
+        Assert.Equal(new[] { "a", "b", "c" }, resultado.Lavados.Select(x => x.Orden));
+        Assert.Equal(1, resultado.SinFecha);
+        Assert.Equal(1, resultado.SinCliente);
+        var visita = Assert.Single(resultado.Visitas);
+        Assert.Equal("c", visita.ClienteId);
+        Assert.Equal(2, visita.Cantidad);
+    }
+
     [Firebase.Tests.Integration.LocalFirestoreFact]
     public async Task InventarioCuentaSoloMovimientosDelPeriodoInclusoCantidadCeroSinCatalogo()
     {

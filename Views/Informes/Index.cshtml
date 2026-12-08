@@ -4,7 +4,7 @@
     <div class="flex flex-col gap-6">
         <div class="border-b border-gray-200 dark:border-gray-700 pb-4">
             <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Informes analíticos</h1>
-            <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Genere vistas previas de consumo, balance de inventario o desvíos y expórtelas a PDF o Excel.</p>
+            <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Genere vistas previas de informes y expórtelas a PDF o Excel.</p>
         </div>
 
         <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
@@ -12,6 +12,11 @@
                 <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
                     <label for="tipo">Tipo de informe</label>
                     <select id="tipo" name="tipo" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                        <option value="demanda" selected="@(Model.Tipo == "demanda")">Demanda de servicios</option>
+                        <option value="agenda" selected="@(Model.Tipo == "agenda")">Agenda y asistencia</option>
+                        <option value="pagos" selected="@(Model.Tipo == "pagos")">Pagos registrados</option>
+                        <option value="lavados" selected="@(Model.Tipo == "lavados")">Lavados finalizados</option>
+                        <option value="visitas" selected="@(Model.Tipo == "visitas")">Frecuencia de visitas</option>
                         <option value="consumo" selected="@(Model.Tipo == "consumo")">Consumo por orden y servicio</option>
                         <option value="inventario" selected="@(Model.Tipo == "inventario")">Balance de inventario</option>
                         <option value="desvios" selected="@(Model.Tipo == "desvios")">Desvíos confirmados y justificaciones de consumo</option>
@@ -44,7 +49,47 @@
             }
         </div>
 
-        @if (Model.Tipo == "desvios")
+        @if (Model.Tipo == "demanda")
+        {
+            <h2>Demanda de servicios</h2>
+            <p>@Model.AvisoDemanda</p>
+            @foreach (var seccion in new[] { (Nombre: "Paquetes registrados", Items: Model.Demanda.Paquetes), (Nombre: "Servicios realizados", Items: Model.Demanda.Servicios) })
+            {
+                <h3>@seccion.Nombre</h3>
+                @if (!seccion.Items.Any()) { <p>No hay datos para los filtros seleccionados.</p> }
+                else { <div class="overflow-x-auto" tabindex="0" role="region" aria-label="@seccion.Nombre"><table><caption>@seccion.Nombre</caption><thead><tr><th scope="col">ID</th><th scope="col">Nombre</th><th scope="col">Cantidad</th></tr></thead><tbody>@foreach (var fila in seccion.Items) { <tr><td>@fila.Id</td><td>@fila.Nombre</td><td>@fila.Cantidad</td></tr> }</tbody></table></div> }
+            }
+        }
+        else if (Model.Tipo == "agenda")
+        {
+            <h2>Agenda y asistencia</h2>
+            <p>@Model.AvisoAgenda</p>
+            @if (!Model.Turnos.Any()) { <p>No hay datos para los filtros seleccionados.</p> }
+            else { <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Agenda y asistencia"><table><caption>Agenda y asistencia</caption><thead><tr><th scope="col">Turno ID</th><th scope="col">Inicio (UTC)</th><th scope="col">Estado actual</th></tr></thead><tbody>@foreach (var fila in Model.Turnos) { <tr><td>@fila.Id</td><td>@fila.Inicio.ToString("yyyy-MM-dd HH:mm:ss")</td><td>@fila.Estado</td></tr> }</tbody></table></div> }
+        }
+        else if (Model.Tipo == "pagos")
+        {
+            <h2>Pagos registrados</h2>
+            <p>@Model.AvisoPagos</p>
+            @if (!Model.Pagos.Any()) { <p>No hay datos para los filtros seleccionados.</p> }
+            else { <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Pagos registrados"><table><caption>Pagos registrados</caption><thead><tr><th scope="col">Orden</th><th scope="col">Pago ID</th><th scope="col">Fecha (UTC)</th><th scope="col">Medio</th><th scope="col">Monto</th></tr></thead><tbody>@foreach (var fila in Model.Pagos) { <tr><td>@fila.Orden</td><td>@fila.Id</td><td>@fila.Fecha.ToString("yyyy-MM-dd HH:mm:ss")</td><td>@fila.Medio</td><td>@fila.Monto</td></tr> }</tbody></table></div> }
+        }
+        else if (Model.Tipo is "lavados" or "visitas")
+        {
+            <h2>@(Model.Tipo == "lavados" ? "Lavados finalizados" : "Frecuencia de visitas")</h2>
+            <p>@Model.AvisoFinalizados</p>
+            @if (Model.Tipo == "lavados")
+            {
+                @if (!Model.Lavados.Any()) { <p>No hay datos para los filtros seleccionados.</p> }
+                else { <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Lavados finalizados"><table><caption>Lavados finalizados</caption><thead><tr><th scope="col">Orden</th><th scope="col">Estado</th><th scope="col">Cliente ID</th><th scope="col">Finalización (UTC)</th></tr></thead><tbody>@foreach (var fila in Model.Lavados) { <tr><td>@fila.Orden</td><td>@fila.Estado</td><td>@(string.IsNullOrWhiteSpace(fila.ClienteId) ? "Desconocido" : fila.ClienteId)</td><td>@fila.Fecha.ToString("yyyy-MM-dd HH:mm:ss")</td></tr> }</tbody></table></div> }
+            }
+            else
+            {
+                @if (!Model.Visitas.Any()) { <p>No hay datos para los filtros seleccionados.</p> }
+                else { <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Frecuencia de visitas"><table><caption>Frecuencia de visitas</caption><thead><tr><th scope="col">Cliente ID</th><th scope="col">Visitas</th><th scope="col">Orden</th><th scope="col">Estado</th><th scope="col">Finalización (UTC)</th></tr></thead><tbody>@foreach (var fila in Model.Visitas) { foreach (var lavado in Model.Lavados.Where(l => l.ClienteId == fila.ClienteId)) { <tr><td>@fila.ClienteId</td><td>@fila.Cantidad</td><td>@lavado.Orden</td><td>@lavado.Estado</td><td>@lavado.Fecha.ToString("yyyy-MM-dd HH:mm:ss")</td></tr> } }</tbody></table></div> }
+            }
+        }
+        else if (Model.Tipo == "desvios")
         {
             <div class="space-y-4">
                 <div class="[&_h2]:text-xl [&_h2]:font-semibold [&_h2]:text-gray-900 [&_h2]:dark:text-white">

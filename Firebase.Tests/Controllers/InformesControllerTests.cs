@@ -50,6 +50,8 @@ public class InformesControllerTests
             if (form != null) request.Content = new FormUrlEncodedContent(form);
             return await client.SendAsync(request);
         }
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Request(HttpMethod.Get, "/Informes/Index?tipo=demanda")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request(HttpMethod.Get, "/Informes/Index?tipo=demanda", "Empleado", "emp")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Request(HttpMethod.Get, "/Informes/Index?tipo=otro")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Request(HttpMethod.Get, "/Informes/Index?tipo=otro", "Empleado", "emp")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Request(HttpMethod.Get, "/Informes/Index?tipo=otro", "Administrador", "admin")).StatusCode);
@@ -105,6 +107,14 @@ public class InformesControllerTests
         Assert.Equal(HttpStatusCode.OK, exportacionGrande.StatusCode);
         using (var libroGrande = new ClosedXML.Excel.XLWorkbook(new MemoryStream(await exportacionGrande.Content.ReadAsByteArrayAsync())))
             Assert.Equal("orden-49999", libroGrande.Worksheet(1).Cell(50002, 1).GetString());
+        var demanda = protector.Protect(JsonSerializer.Serialize(new InformeVista { Tipo = "demanda", Demanda = new([new("p", "Paquete", 2)], [new("s", "Servicio", 3)], 1, 0, 0, 0, 0) }), TimeSpan.FromMinutes(20));
+        using (var response = await Export("admin", demanda, "excel"))
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(await response.Content.ReadAsByteArrayAsync()));
+            Assert.Contains(libro.Worksheet(1).CellsUsed(), c => c.GetString() == "Paquete");
+            Assert.Contains(libro.Worksheet(1).CellsUsed(), c => c.GetString() == "Servicio");
+        }
         var justificaciones = protector.Protect(JsonSerializer.Serialize(new InformeVista { Tipo = "desvios" }), TimeSpan.FromMinutes(20));
         foreach (var formato in new[] { "excel", "pdf" })
         {
@@ -150,6 +160,80 @@ public class InformesControllerTests
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/Informes/Index")).StatusCode);
         client.DefaultRequestHeaders.Remove("X-Role"); client.DefaultRequestHeaders.Remove("X-User");
         client.DefaultRequestHeaders.Add("X-Role", "Administrador"); client.DefaultRequestHeaders.Add("X-User", "admin");
+        using (var demandaVacia = await client.GetAsync("/Informes/Index?tipo=demanda&desde=2025-01-01&hasta=2025-01-01"))
+        {
+            var html = WebUtility.HtmlDecode(await demandaVacia.Content.ReadAsStringAsync());
+            Assert.Equal(HttpStatusCode.OK, demandaVacia.StatusCode);
+            Assert.Contains("value=\"demanda\"", html);
+            Assert.Contains("Paquetes registrados", html);
+            Assert.Contains("Servicios realizados", html);
+            Assert.Equal(2, html.Split("No hay datos para los filtros seleccionados.").Length - 1);
+            Assert.Contains("name=\"token\"", html);
+        }
+        await db.Collection("lavados").Document("orden1").UpdateAsync(new Dictionary<string, object> {
+            ["Estado"] = "Realizado", ["TiempoFinalizacion"] = fecha, ["Pago"] = new Dictionary<string, object> { ["Pagos"] = new object[] {
+                new Dictionary<string, object> { ["Id"] = "pago-1", ["Fecha"] = fecha, ["Monto"] = 25.0, ["MedioPago"] = "Efectivo" },
+                new Dictionary<string, object> { ["Id"] = "pago-sin-fecha", ["Monto"] = 1.0 }
+            } }, ["Servicios"] = new object[] { new Dictionary<string, object> { ["ServicioId"] = "s1", ["ServicioNombre"] = "Lavado prueba", ["Estado"] = "Realizado", ["PaqueteId"] = "paquete-1", ["PaqueteNombre"] = "Paquete prueba", ["Etapas"] = new object[] { new Dictionary<string, object> { ["EtapaId"] = "e1" } } } }
+        });
+        await db.Collection("turnos").Document("turno-1").SetAsync(new Dictionary<string, object> { ["Id"] = "turno-1", ["InicioUtc"] = fecha, ["Estado"] = "Ausente" });
+        await db.Collection("turnos").Document("turno-sin-fecha").SetAsync(new Dictionary<string, object> { ["Id"] = "turno-sin-fecha", ["Estado"] = "Pendiente" });
+        foreach (var tipo in new[] { "lavados", "visitas", "pagos", "agenda", "demanda" })
+        {
+            var url = $"/Informes/Index?tipo={tipo}&desde=2025-01-01&hasta=2025-01-01";
+            client.DefaultRequestHeaders.Remove("X-Role"); client.DefaultRequestHeaders.Add("X-Role", "Empleado");
+            using (var forbidden = await client.GetAsync(url)) Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+            client.DefaultRequestHeaders.Remove("X-Role"); client.DefaultRequestHeaders.Add("X-Role", "Administrador");
+            using var response = await client.GetAsync(url);
+            var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+            Assert.True(response.StatusCode == HttpStatusCode.OK, html);
+            var valores = tipo switch {
+                "lavados" => new[] { "orden1", "Cobertura histórica desconocida" },
+                "visitas" => new[] { "orden1", "Cobertura histórica desconocida" },
+                "pagos" => new[] { "orden1", "pago-1", "Pagos sin fecha UTC válida (sin período identificable): 1." },
+                "agenda" => new[] { "turno-1", "Ausente", "Turnos sin fecha UTC válida (sin período identificable): 1." },
+                _ => new[] { "s1", "paquete-1", "Lavado prueba", "Paquete prueba" }
+            };
+            foreach (var valor in valores) Assert.Contains(valor, html);
+            var token = System.Text.RegularExpressions.Regex.Match(html, "name=\"token\" value=\"([^\"]+)\"").Groups[1].Value;
+            var csrf = System.Text.RegularExpressions.Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value;
+            Assert.NotEmpty(token); Assert.NotEmpty(csrf);
+            foreach (var formato in new[] { "excel", "pdf" })
+            {
+                var form = new Dictionary<string, string> { ["token"] = token, ["formato"] = formato, ["__RequestVerificationToken"] = csrf };
+                client.DefaultRequestHeaders.Remove("X-Role"); client.DefaultRequestHeaders.Add("X-Role", "Empleado");
+                using (var forbidden = await client.PostAsync("/Informes/Exportar", new FormUrlEncodedContent(form))) Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+                client.DefaultRequestHeaders.Remove("X-Role"); client.DefaultRequestHeaders.Add("X-Role", "Administrador");
+                using var export = await client.PostAsync("/Informes/Exportar", new FormUrlEncodedContent(form));
+                Assert.Equal(HttpStatusCode.OK, export.StatusCode);
+                var bytes = await export.Content.ReadAsByteArrayAsync();
+                string texto;
+                if (formato == "excel")
+                {
+                    using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(bytes));
+                    texto = string.Join(" ", libro.Worksheet(1).CellsUsed().Select(c => c.GetString()));
+                }
+                else
+                {
+                    var carpetaPdf = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(carpetaPdf);
+                    try
+                    {
+                        var archivo = Path.Combine(carpetaPdf, "informe.pdf");
+                        await File.WriteAllBytesAsync(archivo, bytes);
+                        var inicio = new System.Diagnostics.ProcessStartInfo("pdftotext") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
+                        inicio.ArgumentList.Add("-raw"); inicio.ArgumentList.Add("-enc"); inicio.ArgumentList.Add("UTF-8"); inicio.ArgumentList.Add(archivo); inicio.ArgumentList.Add("-");
+                        using var proceso = System.Diagnostics.Process.Start(inicio)!;
+                        var salida = proceso.StandardOutput.ReadToEndAsync(); var error = proceso.StandardError.ReadToEndAsync();
+                        await proceso.WaitForExitAsync(); texto = await salida;
+                        Assert.True(proceso.ExitCode == 0, await error);
+                    }
+                    finally { Directory.Delete(carpetaPdf, true); }
+                }
+                texto = System.Text.RegularExpressions.Regex.Replace(texto, @"\s+", " ");
+                foreach (var valor in valores) Assert.Contains(valor, texto);
+            }
+        }
         foreach (var tipo in new[] { "consumo", "inventario", "desvios" })
         {
             var reloj = System.Diagnostics.Stopwatch.StartNew();
@@ -365,6 +449,14 @@ public class InformesControllerTests
     {
         var atributo = Assert.Single(typeof(InformesController).GetCustomAttributes(typeof(AuthorizeAttribute), true).Cast<AuthorizeAttribute>());
         Assert.Equal("Administrador", atributo.Roles);
+    }
+
+    [Fact]
+    public async Task DemandaEsTipoAdmitidoYConservaValidacionDeRango()
+    {
+        var controlador = new InformesController(null!);
+        var resultado = Assert.IsType<BadRequestObjectResult>(await controlador.Index("demanda", new DateTime(2025, 2, 1), new DateTime(2025, 1, 1)));
+        Assert.Equal("Rango de fechas no válido.", resultado.Value);
     }
 
     [Fact]

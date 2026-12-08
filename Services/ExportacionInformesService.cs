@@ -29,8 +29,13 @@ public sealed class ExportacionInformesService
 
     public byte[] Generar(InformeVista informe, string formato)
     {
-        string[] encabezados = informe.Tipo == "consumo" ? ["Orden", "Servicio", "Insumo", "Cantidad", "Unidad"] : informe.Tipo == "desvios" ? ["Fecha (UTC)", "Referencia", "Insumo", "Cantidad", "Unidad", "Justificación"] : ["Insumo", "Unidad", "Saldo inicial", "Entradas", "Salidas", "Saldo final"];
-        var filas = informe.Tipo == "consumo"
+        string[] encabezados = informe.Tipo == "demanda" ? ["ID", "Nombre", "Cantidad"] : informe.Tipo == "agenda" ? ["Turno ID", "Inicio (UTC)", "Estado actual"] : informe.Tipo == "pagos" ? ["Orden", "Pago ID", "Fecha (UTC)", "Medio", "Monto"] : informe.Tipo == "lavados" ? ["Orden", "Estado", "Cliente ID", "Finalización (UTC)"] : informe.Tipo == "visitas" ? ["Cliente ID", "Visitas", "Orden", "Estado", "Finalización (UTC)"] : informe.Tipo == "consumo" ? ["Orden", "Servicio", "Insumo", "Cantidad", "Unidad"] : informe.Tipo == "desvios" ? ["Fecha (UTC)", "Referencia", "Insumo", "Cantidad", "Unidad", "Justificación"] : ["Insumo", "Unidad", "Saldo inicial", "Entradas", "Salidas", "Saldo final"];
+        var filas = informe.Tipo == "demanda" ? informe.Demanda.Servicios.Select(x => new[] { x.Id, x.Nombre, x.Cantidad.ToString(CultureInfo.InvariantCulture) }).ToArray()
+            : informe.Tipo == "agenda" ? informe.Turnos.Select(x => new[] { x.Id, x.Inicio.ToString("yyyy-MM-dd HH:mm:ss"), x.Estado }).ToArray()
+            : informe.Tipo == "pagos" ? informe.Pagos.Select(x => new[] { x.Orden, x.Id, x.Fecha.ToString("yyyy-MM-dd HH:mm:ss"), x.Medio, x.Monto.ToString(CultureInfo.InvariantCulture) }).ToArray()
+            : informe.Tipo == "lavados" ? informe.Lavados.Select(x => new[] { x.Orden, x.Estado, string.IsNullOrWhiteSpace(x.ClienteId) ? "Desconocido" : x.ClienteId, x.Fecha.ToString("yyyy-MM-dd HH:mm:ss") }).ToArray()
+            : informe.Tipo == "visitas" ? informe.Visitas.SelectMany(x => informe.Lavados.Where(l => l.ClienteId == x.ClienteId).Select(l => new[] { x.ClienteId, x.Cantidad.ToString(CultureInfo.InvariantCulture), l.Orden, l.Estado, l.Fecha.ToString("yyyy-MM-dd HH:mm:ss") })).ToArray()
+            : informe.Tipo == "consumo"
             ? informe.Consumos.Select(x => new[] { x.Orden, x.Servicio, x.Insumo, x.Cantidad.ToString(CultureInfo.InvariantCulture), x.Unidad }).ToArray()
             : informe.Tipo == "desvios" ? informe.Justificaciones.Select(x => new[] { x.Fecha.ToString("yyyy-MM-dd HH:mm:ss"), x.Referencia, x.Insumo, x.Cantidad.ToString(CultureInfo.InvariantCulture), x.Unidad, x.Justificacion }).ToArray()
             : informe.Balances.Select(x => new[] { x.Insumo, x.Unidad, x.Inicial?.ToString(CultureInfo.InvariantCulture) ?? "Desconocido", x.Entradas.ToString(CultureInfo.InvariantCulture), x.Salidas.ToString(CultureInfo.InvariantCulture), x.Final?.ToString(CultureInfo.InvariantCulture) ?? "Desconocido" }).ToArray();
@@ -56,13 +61,26 @@ public sealed class ExportacionInformesService
                     hoja.Cell(fila, 6).Value = d.Unidad; hoja.Cell(fila, 7).Value = d.Justificacion;
                 }
             }
-            var inicio = informe.Tipo == "desvios" ? 6 + Math.Max(1, informe.Desvios.Length) : 2;
+            if (informe.Tipo == "demanda")
+            {
+                hoja.Cell(2, 1).Value = informe.AvisoDemanda;
+                hoja.Cell(3, 1).Value = "Paquetes registrados";
+                for (var i = 0; i < encabezados.Length; i++) hoja.Cell(4, i + 1).Value = encabezados[i];
+                if (informe.Demanda.Paquetes.Length == 0) hoja.Cell(5, 1).Value = "No hay datos para los filtros seleccionados.";
+                for (var i = 0; i < informe.Demanda.Paquetes.Length; i++)
+                {
+                    var item = informe.Demanda.Paquetes[i];
+                    hoja.Cell(5 + i, 1).Value = item.Id; hoja.Cell(5 + i, 2).Value = item.Nombre; hoja.Cell(5 + i, 3).Value = item.Cantidad;
+                }
+            }
+            var inicio = informe.Tipo == "desvios" ? 6 + Math.Max(1, informe.Desvios.Length) : informe.Tipo == "demanda" ? 5 + Math.Max(1, informe.Demanda.Paquetes.Length) : 2;
+            if (informe.Tipo == "demanda") hoja.Cell(inicio++, 1).Value = "Servicios realizados";
             if (informe.Tipo == "desvios") hoja.Cell(inicio++, 1).Value = "Justificaciones de consumo registradas (desvío no inferido)";
             for (var i = 0; i < encabezados.Length; i++) hoja.Cell(inicio, i + 1).Value = encabezados[i];
             for (var f = 0; f < filas.Length; f++)
                 for (var c = 0; c < encabezados.Length; c++)
                 {
-                    var numerico = informe.Tipo == "inventario" ? c >= 2 : c == 3;
+                    var numerico = informe.Tipo == "demanda" ? c == 2 : informe.Tipo == "inventario" ? c >= 2 : informe.Tipo == "visitas" ? c == 1 : informe.Tipo == "pagos" ? c == 4 : informe.Tipo is "consumo" or "desvios" && c == 3;
                     if (numerico && double.TryParse(filas[f][c], NumberStyles.Number, CultureInfo.InvariantCulture, out var numero)) hoja.Cell(f + inicio + 1, c + 1).Value = numero;
                     else hoja.Cell(f + inicio + 1, c + 1).Value = filas[f][c];
                 }
@@ -73,6 +91,9 @@ public sealed class ExportacionInformesService
                 hoja.Cell(advertencia++, 1).Value = InformeVista.LimitacionInventario;
                 if (!informe.HayMovimientosInventario) hoja.Cell(advertencia, 1).Value = InformeVista.SinMovimientosInventario;
             }
+            if (informe.Tipo == "agenda") hoja.Cell(inicio + filas.Length + (filas.Length == 0 ? 2 : 1), 1).Value = informe.AvisoAgenda;
+            if (informe.Tipo == "pagos") hoja.Cell(inicio + filas.Length + (filas.Length == 0 ? 2 : 1), 1).Value = informe.AvisoPagos;
+            if (informe.Tipo is "lavados" or "visitas") hoja.Cell(inicio + filas.Length + (filas.Length == 0 ? 2 : 1), 1).Value = informe.AvisoFinalizados;
             using var salida = new MemoryStream();
             libro.SaveAs(salida);
             return salida.ToArray();
@@ -113,6 +134,18 @@ public sealed class ExportacionInformesService
         pSubtitulo.Format.Font.Color = Color.FromRgb(107, 114, 128);
         pSubtitulo.Format.SpaceAfter = Unit.FromPoint(8);
 
+        if (informe.Tipo == "demanda")
+        {
+            AgregarAvisoPdf(seccion, informe.AvisoDemanda);
+            AgregarEncabezadoSeccionPdf(seccion, "Paquetes registrados");
+            var columnasDemanda = encabezados.Select(x => (x, 9.0, ParagraphAlignment.Left)).ToArray();
+            var paquetes = informe.Demanda.Paquetes.Select(x => new[] { x.Id, x.Nombre, x.Cantidad.ToString(CultureInfo.InvariantCulture) }).ToArray();
+            AgregarTablaEstilizadaPdf(seccion, columnasDemanda, paquetes, "No hay datos para los filtros seleccionados.");
+            AgregarEncabezadoSeccionPdf(seccion, "Servicios realizados");
+        }
+        if (informe.Tipo == "agenda") AgregarAvisoPdf(seccion, informe.AvisoAgenda);
+        if (informe.Tipo == "pagos") AgregarAvisoPdf(seccion, informe.AvisoPagos);
+        if (informe.Tipo is "lavados" or "visitas") AgregarAvisoPdf(seccion, informe.AvisoFinalizados);
         if (informe.Tipo == "inventario")
         {
             AgregarAvisoPdf(seccion, InformeVista.LimitacionInventario);
@@ -146,7 +179,9 @@ public sealed class ExportacionInformesService
             AgregarEncabezadoSeccionPdf(seccion, "Justificaciones de consumo registradas (desvío no inferido)");
         }
 
-        var columnasPrincipal = informe.Tipo == "consumo"
+        var columnasPrincipal = informe.Tipo is "lavados" or "visitas" or "pagos" or "agenda" or "demanda"
+            ? encabezados.Select(x => (x, 27.0 / encabezados.Length, ParagraphAlignment.Left)).ToArray()
+            : informe.Tipo == "consumo"
             ? new (string Titulo, double AnchoCm, ParagraphAlignment Alineacion)[]
             {
                 ("Orden", 6.5, ParagraphAlignment.Left),

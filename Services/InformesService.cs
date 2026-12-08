@@ -10,6 +10,29 @@ public sealed class InformesService
 
     public async Task<InformeVista> Obtener(string tipo, DateTime desde, DateTime hasta)
     {
+        if (tipo == "agenda")
+        {
+            var documentos = await db.Collection("turnos").GetSnapshotAsync();
+            var datos = Agenda(documentos.Documents.Select(d => d.ConvertTo<Turno>()), desde, hasta);
+            return new InformeVista { Tipo = tipo, Turnos = datos.Turnos, TurnosSinFecha = datos.SinFecha, TurnosEstadoDesconocido = datos.Desconocidos };
+        }
+        if (tipo == "demanda")
+        {
+            var documentos = await db.Collection("lavados").GetSnapshotAsync();
+            return new InformeVista { Tipo = tipo, Demanda = EstadisticasCalculo.Demanda(documentos.Documents.Select(d => d.ConvertTo<Lavado>()), desde, hasta) };
+        }
+        if (tipo == "pagos")
+        {
+            var documentos = await db.Collection("lavados").GetSnapshotAsync();
+            var datos = Pagos(documentos.Documents.Select(d => d.ConvertTo<Lavado>()), desde, hasta);
+            return new InformeVista { Tipo = tipo, Pagos = datos.Pagos, PagosSinFecha = datos.SinFecha };
+        }
+        if (tipo is "lavados" or "visitas")
+        {
+            var documentos = await db.Collection("lavados").GetSnapshotAsync();
+            var datos = Finalizados(documentos.Documents.Select(d => d.ConvertTo<Lavado>()), desde, hasta);
+            return new InformeVista { Tipo = tipo, Lavados = datos.Lavados, Visitas = datos.Visitas, SinFecha = datos.SinFecha, SinCliente = datos.SinCliente };
+        }
         var movimientosTask = db.Collection("movimientosStock").WhereGreaterThanOrEqualTo("Fecha", desde).WhereLessThan("Fecha", hasta).GetSnapshotAsync();
         var insumosTask = db.Collection("insumos").GetSnapshotAsync();
         var lavadosTask = tipo == "consumo" ? db.Collection("lavados").GetSnapshotAsync() : null;
@@ -26,6 +49,32 @@ public sealed class InformesService
             Justificaciones = tipo == "desvios" ? Justificaciones(movimientos, insumos, desde, hasta) : Array.Empty<JustificacionInforme>(),
             Desvios = desviosTask == null ? Array.Empty<DesvioInforme>() : Desvios((await desviosTask).Documents.Select(d => d.ConvertTo<DesvioConsumo>()), insumos, desde, hasta)
         };
+    }
+
+    public static (TurnoInforme[] Turnos, int SinFecha, int Desconocidos) Agenda(IEnumerable<Turno> turnos, DateTime desde, DateTime hasta)
+    {
+        var todos = turnos.ToArray();
+        var validos = todos.Where(t => t.InicioUtc != default && t.InicioUtc.Kind == DateTimeKind.Utc).ToArray();
+        var periodo = validos.Where(t => t.InicioUtc >= desde && t.InicioUtc < hasta).OrderBy(t => t.InicioUtc).ThenBy(t => t.Id).ToArray();
+        bool Conocido(string estado) => estado is "Pendiente" or "EnProceso" or "Completado" or "Cancelado" or "Ausente";
+        return (periodo.Select(t => new TurnoInforme(string.IsNullOrWhiteSpace(t.Id) ? "Desconocido" : t.Id, t.InicioUtc, Conocido(t.Estado) ? t.Estado : "Desconocido")).ToArray(), todos.Length - validos.Length, periodo.Count(t => !Conocido(t.Estado)));
+    }
+
+    public static (PagoInforme[] Pagos, int SinFecha) Pagos(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta)
+    {
+        var pagos = lavados.SelectMany(l => (l.Pago?.Pagos ?? new()).Select(p => (l.Id, Pago: p))).ToArray();
+        var validos = pagos.Where(x => x.Pago.Fecha != default && x.Pago.Fecha.Kind == DateTimeKind.Utc).ToArray();
+        return (validos.Where(x => x.Pago.Fecha >= desde && x.Pago.Fecha < hasta).OrderBy(x => x.Pago.Fecha).ThenBy(x => x.Id).ThenBy(x => x.Pago.Id)
+            .Select(x => new PagoInforme(string.IsNullOrWhiteSpace(x.Id) ? "Desconocido" : x.Id, string.IsNullOrWhiteSpace(x.Pago.Id) ? "Desconocido" : x.Pago.Id, x.Pago.Fecha, string.IsNullOrWhiteSpace(x.Pago.MedioPago) ? "Desconocido" : x.Pago.MedioPago, x.Pago.Monto)).ToArray(), pagos.Length - validos.Length);
+    }
+
+    public static (LavadoFinalizadoInforme[] Lavados, VisitaInforme[] Visitas, int SinFecha, int SinCliente) Finalizados(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta)
+    {
+        var finalizados = lavados.Where(l => l.Estado is "Realizado" or "RealizadoParcialmente").ToArray();
+        var cohorte = finalizados.Where(l => l.TiempoFinalizacion is DateTime f && f != default && f.Kind == DateTimeKind.Utc && f >= desde && f < hasta).ToArray();
+        var detalle = cohorte.OrderBy(l => l.TiempoFinalizacion).ThenBy(l => l.Id).Select(l => new LavadoFinalizadoInforme(l.Id, l.Estado, l.ClienteId ?? "", l.TiempoFinalizacion!.Value)).ToArray();
+        var visitas = cohorte.Where(l => !string.IsNullOrWhiteSpace(l.ClienteId)).GroupBy(l => l.ClienteId).OrderBy(g => g.Key).Select(g => new VisitaInforme(g.Key, g.Count())).ToArray();
+        return (detalle, visitas, finalizados.Count(l => l.TiempoFinalizacion is not DateTime f || f == default || f.Kind != DateTimeKind.Utc), cohorte.Count(l => string.IsNullOrWhiteSpace(l.ClienteId)));
     }
 
     public static ConsumoInforme[] Consumo(IEnumerable<MovimientoStock> movimientos, IEnumerable<Lavado> lavados, IEnumerable<Insumo> insumos, DateTime desde, DateTime hasta)
