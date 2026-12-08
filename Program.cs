@@ -226,6 +226,7 @@ builder.Services.AddScoped<RolService>();
 builder.Services.AddScoped<PersonalService>();
 builder.Services.AddScoped<PersonalQueryService>();
 builder.Services.AddScoped<ServicioService>();
+builder.Services.AddScoped<ActualizacionPrecioService>();
 builder.Services.AddScoped<ServicioQueryService>();
 builder.Services.AddScoped<ServicioLifecycleService>();
 builder.Services.AddScoped<ServicioFormService>();
@@ -383,5 +384,6 @@ internal static class TurnoHostRegistrations
     {
         services.AddHostedService<Firebase.BackgroundServices.WhatsAppSessionCleanupService>();
         services.AddHostedService<Firebase.BackgroundServices.TurnoNoShowService>();
+        services.AddHostedService<Firebase.BackgroundServices.ActualizacionPrecioBackgroundService>();
     }
 }

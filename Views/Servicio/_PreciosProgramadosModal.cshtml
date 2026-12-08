@@ -1,0 +1,39 @@
+<div id="preciosProgramadosModal" tabindex="-1" aria-hidden="true" aria-labelledby="preciosProgramadosTitle"
+     class="hidden overflow-y-auto overflow-x-hidden fixed top-0 right-0 left-0 z-50 justify-center items-center w-full md:inset-0 h-[calc(100%-1rem)] max-h-full bg-gray-900/50">
+    <div class="relative p-4 w-full max-w-4xl max-h-full mx-auto">
+        <div class="relative bg-white rounded-lg shadow dark:bg-gray-800">
+            <div class="flex items-center justify-between p-4 border-b rounded-t dark:border-gray-700">
+                <h3 id="preciosProgramadosTitle" class="text-lg font-semibold text-gray-900 dark:text-white">
+                    Actualizaciones de Precios Programadas (Pendientes)
+                </h3>
+                <button type="button" onclick="cerrarPreciosProgramadosModal()" aria-label="Cerrar precios programados"
+                        class="text-gray-400 bg-transparent hover:bg-gray-200 hover:text-gray-900 rounded-lg text-sm w-8 h-8 inline-flex justify-center items-center dark:hover:bg-gray-600 dark:hover:text-white">
+                    <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"></path></svg>
+                </button>
+            </div>
+            <div class="p-4 space-y-4">
+                <div id="programadosErrorBox" class="hidden p-3 text-sm text-red-800 rounded-lg bg-red-50 dark:bg-gray-700 dark:text-red-400"></div>
+                <div id="programadosConfirmBox" class="hidden p-3 rounded-lg bg-amber-50 border border-amber-300 dark:bg-amber-900/30 dark:border-amber-700 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <p id="programadosConfirmTexto" class="text-sm text-amber-900 dark:text-amber-200"></p>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <button type="button" onclick="abortarCancelacionProgramada()"
+                                class="py-1.5 px-3 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-100 dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600">
+                            No, volver
+                        </button>
+                        <button type="button" onclick="confirmarCancelacionProgramada()"
+                                class="py-1.5 px-3 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700">
+                            Sí, cancelar programación
+                        </button>
+                    </div>
+                </div>
+                <div id="programadosListContainer" class="max-h-96 overflow-y-auto space-y-3"></div>
+            </div>
+            <div class="flex justify-end p-4 border-t border-gray-200 dark:border-gray-700">
+                <button type="button" onclick="cerrarPreciosProgramadosModal()"
+                        class="py-2 px-4 text-sm font-medium text-gray-700 bg-white rounded-lg border border-gray-300 hover:bg-gray-100 dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-600">
+                    Cerrar
+                </button>
+            </div>
+        </div>
+    </div>
+</div>

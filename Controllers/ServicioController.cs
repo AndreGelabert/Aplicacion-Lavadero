@@ -25,6 +25,7 @@ public class ServicioController : Controller
     private readonly VehiculoService _vehiculoService; // ✅ NUEVO
     private readonly InsumoService _insumoService;
     private readonly TipoInsumoService? _tipoInsumoService;
+    private readonly ActualizacionPrecioService? _actualizacionPrecioService;
 
     /// <summary>
     /// Crea una nueva instancia del controlador de servicios.
@@ -39,7 +40,9 @@ public class ServicioController : Controller
         ServicioLifecycleService lifecycle,
         ServicioFormService form,
         ServicioTypeService types,
-        InsumoService? insumoService = null, TipoInsumoService? tipoInsumoService = null)
+        InsumoService? insumoService = null,
+        TipoInsumoService? tipoInsumoService = null,
+        ActualizacionPrecioService? actualizacionPrecioService = null)
     {
         _servicioService = servicioService;
         _queries = queries;
@@ -52,6 +55,7 @@ public class ServicioController : Controller
         _vehiculoService = vehiculoService; // ✅ NUEVO
         _insumoService = insumoService;
         _tipoInsumoService = tipoInsumoService;
+        _actualizacionPrecioService = actualizacionPrecioService;
     }
     #endregion
 
@@ -135,7 +139,13 @@ public class ServicioController : Controller
     [HttpPost]
     [ValidateAntiForgeryToken]
     [Permiso("Servicios.Modificar")]
-    public async Task<IActionResult> ActualizarServicioAjax(Servicio servicio, string? EtapasJson, string? RecetaJson = null)
+    public async Task<IActionResult> ActualizarServicioAjax(
+        Servicio servicio,
+        string? EtapasJson,
+        string? RecetaJson = null,
+        bool ProgramarPrecio = false,
+        string? FechaVigenciaPrecio = null,
+        string? HoraVigenciaPrecio = null)
     {
         try
         {
@@ -148,15 +158,199 @@ public class ServicioController : Controller
 
             var servicioAntes = await _servicioService.ObtenerServicio(servicio.Id);
             var antesCaptura = AuditCampos.CapturarServicio(servicioAntes);
-            var resultado = await ProcesarActualizacionServicio(servicio);
-            var despuesActualizar = resultado.EsExitoso ? AuditCampos.CapturarServicio(await ObtenerServicioParaAuditoria(servicio.Id)) : null;
-            return await PrepararRespuestaAjax(resultado, servicio, "Actualizacion de servicio",
-                antes: antesCaptura, despues: despuesActualizar, nombreHistorico: servicioAntes?.Nombre ?? servicio.Nombre);
+
+            if (!ProgramarPrecio)
+            {
+                var resultado = await ProcesarActualizacionServicio(servicio);
+                var despuesActualizar = resultado.EsExitoso ? AuditCampos.CapturarServicio(await ObtenerServicioParaAuditoria(servicio.Id)) : null;
+                return await PrepararRespuestaAjax(resultado, servicio, "Actualizacion de servicio",
+                    antes: antesCaptura, despues: despuesActualizar, nombreHistorico: servicioAntes?.Nombre ?? servicio.Nombre);
+            }
+
+            ViewBag.ProgramarPrecio = true;
+            ViewBag.FechaVigenciaPrecio = FechaVigenciaPrecio;
+            ViewBag.HoraVigenciaPrecio = HoraVigenciaPrecio;
+
+            if (servicioAntes != null && servicio.Precio == servicioAntes.Precio)
+                ModelState.AddModelError("Precio", "Para programar un cambio de precio, ingrese un monto diferente al precio actual.");
+
+            DateTime fechaVigenciaUtc = default;
+            if (!ActualizacionPrecioService.TryConvertirFechaHoraArgentinaAUtc(FechaVigenciaPrecio, HoraVigenciaPrecio, out fechaVigenciaUtc, out var errorFecha))
+                ModelState.AddModelError("FechaVigenciaPrecio", errorFecha);
+            else if (fechaVigenciaUtc <= DateTime.UtcNow)
+                ModelState.AddModelError("FechaVigenciaPrecio", "La fecha y hora de vigencia deben ser futuras.");
+
+            await MarcarReutilizablesEnRecetas(servicio);
+            ValidateServicio(servicio);
+            if (!ModelState.IsValid)
+            {
+                Response.Headers["X-Form-Valid"] = "false";
+                await CargarListasForm();
+                return PartialView("_ServicioForm", servicio);
+            }
+
+            if (_actualizacionPrecioService == null)
+                throw new InvalidOperationException("El servicio de actualización programada de precios no está disponible.");
+
+            var nuevoPrecioProgramado = servicio.Precio;
+            if (servicioAntes != null)
+                servicio.Precio = servicioAntes.Precio;
+
+            var resultadoForm = AplicarResultadoFormulario(await _form.Actualizar(servicio));
+            if (!resultadoForm.EsExitoso)
+            {
+                servicio.Precio = nuevoPrecioProgramado;
+                Response.Headers["X-Form-Valid"] = "false";
+                await CargarListasForm();
+                return PartialView("_ServicioForm", servicio);
+            }
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
+            var userEmail = User.FindFirstValue(ClaimTypes.Email) ?? string.Empty;
+            await _actualizacionPrecioService.ProgramarIndividualAsync(
+                servicioAntes!,
+                servicio.Nombre,
+                nuevoPrecioProgramado,
+                fechaVigenciaUtc,
+                userId,
+                userEmail);
+
+            var despues = AuditCampos.CapturarServicio(await ObtenerServicioParaAuditoria(servicio.Id));
+            var huboCambiosEstructurales = AuditCampos.HayCambios(antesCaptura, despues);
+            if (huboCambiosEstructurales)
+            {
+                await RegistrarEvento("Actualizacion de servicio", servicio.Id, "Servicio",
+                    antesCaptura, despues, servicioAntes?.Nombre ?? servicio.Nombre);
+            }
+
+            var fechaTexto = Firebase.Utils.TimeZoneHelper.FormatearFechaHoraApp(fechaVigenciaUtc, "dd/MM/yyyy HH:mm");
+            Response.Headers["X-Form-Valid"] = "true";
+            Response.Headers["X-Form-Message"] = huboCambiosEstructurales
+                ? $"Servicio actualizado y cambio de precio programado para el {fechaTexto}."
+                : $"Cambio de precio programado para el {fechaTexto}.";
+            await CargarListasForm();
+            return PartialView("_ServicioForm", null);
         }
         catch (Exception ex)
         {
             return await ManejiarExcepcionAjax(ex, servicio);
         }
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Permiso("Servicios.Modificar")]
+    public async Task<IActionResult> PrevisualizarActualizacionMasiva([FromBody] ActualizacionMasivaRequest? request)
+    {
+        if (_actualizacionPrecioService == null)
+            return Json(new { success = false, message = "Servicio de actualización de precios no disponible." });
+
+        if (request == null)
+            return Json(new { success = false, message = "Solicitud inválida." });
+
+        if (request.Programar)
+        {
+            if (!ActualizacionPrecioService.TryConvertirFechaHoraArgentinaAUtc(request.FechaVigencia, request.HoraVigencia, out var fechaUtc, out var errorFecha))
+                return Json(new { success = false, message = errorFecha });
+            if (fechaUtc <= DateTime.UtcNow)
+                return Json(new { success = false, message = "La fecha y hora de vigencia deben ser futuras." });
+        }
+
+        var resultado = await _actualizacionPrecioService.PrevisualizarMasivaAsync(request);
+        if (!resultado.EsExitoso)
+            return Json(new { success = false, message = resultado.Error });
+
+        return Json(new
+        {
+            success = true,
+            detalles = resultado.Detalles.Select(d => new
+            {
+                servicioId = d.ServicioId,
+                nombre = d.ServicioNombre,
+                tipoServicio = d.TipoServicio,
+                tipoVehiculo = d.TipoVehiculo,
+                precioAnterior = d.PrecioAnterior,
+                precioNuevo = d.PrecioNuevo
+            })
+        });
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Permiso("Servicios.Modificar")]
+    public async Task<IActionResult> ConfirmarActualizacionMasiva([FromBody] ActualizacionMasivaRequest? request)
+    {
+        if (_actualizacionPrecioService == null)
+            return Json(new { success = false, message = "Servicio de actualización de precios no disponible." });
+
+        if (request == null)
+            return Json(new { success = false, message = "Solicitud inválida." });
+
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
+        var userEmail = User.FindFirstValue(ClaimTypes.Email) ?? string.Empty;
+        var resultado = await _actualizacionPrecioService.EjecutarActualizacionMasivaAsync(request, userId, userEmail);
+
+        return Json(new
+        {
+            success = resultado.EsExitoso,
+            message = resultado.Mensaje,
+            fueProgramada = resultado.FueProgramada,
+            actualizacionId = resultado.ActualizacionId,
+            cantidadServicios = resultado.CantidadServicios
+        });
+    }
+
+    [HttpGet]
+    [Permiso("Servicios.Modificar")]
+    public async Task<IActionResult> ObtenerActualizacionesProgramadas()
+    {
+        if (_actualizacionPrecioService == null)
+            return Json(new { success = false, message = "Servicio de actualización de precios no disponible." });
+
+        var pendientes = await _actualizacionPrecioService.ObtenerPendientesAsync();
+        return Json(new
+        {
+            success = true,
+            items = pendientes.Select(p => new
+            {
+                id = p.Id,
+                tipoAjuste = p.TipoAjuste,
+                criterioAlcance = p.CriterioAlcance,
+                valorCriterio = p.ValorCriterio,
+                tipoValor = p.TipoValor,
+                factorAjuste = p.FactorAjuste,
+                fechaVigencia = Firebase.Utils.TimeZoneHelper.FormatearFechaHoraApp(p.FechaVigencia, "dd/MM/yyyy HH:mm"),
+                fechaCreacion = Firebase.Utils.TimeZoneHelper.FormatearFechaHoraApp(p.FechaCreacion, "dd/MM/yyyy HH:mm"),
+                creadoPorEmail = string.IsNullOrWhiteSpace(p.CreadoPorEmail) ? p.CreadoPor : p.CreadoPorEmail,
+                cantidadServicios = p.ServiciosDetalle?.Count ?? p.ServiciosAfectadosIds?.Count ?? 0,
+                detalles = (p.ServiciosDetalle ?? new()).Select(d => new
+                {
+                    nombre = d.ServicioNombre,
+                    tipoVehiculo = d.TipoVehiculo,
+                    precioAnterior = d.PrecioAnterior,
+                    precioNuevo = d.PrecioNuevo
+                })
+            })
+        });
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Permiso("Servicios.Modificar")]
+    public async Task<IActionResult> CancelarActualizacionProgramada([FromForm] string id)
+    {
+        if (_actualizacionPrecioService == null)
+            return Json(new { success = false, message = "Servicio de actualización de precios no disponible." });
+
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
+        var userEmail = User.FindFirstValue(ClaimTypes.Email) ?? string.Empty;
+        var resultado = await _actualizacionPrecioService.CancelarActualizacionProgramadaAsync(id, userId, userEmail);
+
+        return Json(new
+        {
+            success = resultado.EsExitoso,
+            message = resultado.EsExitoso ? resultado.MensajeExito : resultado.MensajeError
+        });
     }
     #endregion
 

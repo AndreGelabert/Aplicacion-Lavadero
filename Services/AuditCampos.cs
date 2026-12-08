@@ -87,6 +87,14 @@ public static class AuditCampos
         "Nombre", "Categoria", "UnidadResumen", "EsProtegido", "EsReutilizable", "Estado"
     };
 
+    /// <summary>Campos auditables de ActualizacionPrecio.</summary>
+    public static readonly IReadOnlyList<string> ActualizacionPrecio = new[]
+    {
+        "TipoAjuste", "CriterioAlcance", "ValorCriterio", "TipoValor", "FactorAjuste",
+        "FechaVigencia", "Estado", "FechaAplicacion", "FechaCancelacion",
+        "ServiciosAfectadosIds", "ServiciosDetalle"
+    };
+
     // ── Capturadores ────────────────────────────────────────────────────────
 
     /// <summary>Captura los campos auditables de un Servicio.</summary>
@@ -349,6 +357,32 @@ public static class AuditCampos
             ["ClienteRetiraId"] = l.ClienteRetiraId ?? "", ["ClienteRetiraNombre"] = l.ClienteRetiraNombre ?? "", ["FechaRetiro"] = l.FechaRetiro?.ToString("O") ?? "",
             ["Servicios"] = System.Text.Json.JsonSerializer.Serialize(l.Servicios?.Select(s => new { s.ServicioId, s.ServicioNombre, s.TipoServicio, s.Precio, s.TiempoEstimado, s.Estado, s.Orden, s.TiempoInicio, s.TiempoFinalizacion, s.MotivoCancelacion, s.PaqueteId, s.PaqueteNombre, Etapas = s.Etapas?.Select(e => new { e.EtapaId, e.Nombre, e.Estado, e.TiempoInicio, e.TiempoFinalizacion, e.MotivoCancelacion }) })),
             ["Pago"] = System.Text.Json.JsonSerializer.Serialize(l.Pago == null ? null : new { l.Pago.Estado, l.Pago.MontoPagado, Pagos = l.Pago.Pagos?.Select(p => new { p.Id, p.Monto, p.MedioPago, p.Fecha, p.Notas }) })
+        };
+    }
+
+    /// <summary>Captura los campos auditables de una ActualizacionPrecio.</summary>
+    public static Dictionary<string, string> CapturarActualizacionPrecio(Firebase.Models.ActualizacionPrecio? a)
+    {
+        if (a == null) return new Dictionary<string, string>();
+        return new Dictionary<string, string>
+        {
+            ["TipoAjuste"] = a.TipoAjuste ?? "",
+            ["CriterioAlcance"] = a.CriterioAlcance ?? "",
+            ["ValorCriterio"] = a.ValorCriterio ?? "",
+            ["TipoValor"] = a.TipoValor ?? "",
+            ["FactorAjuste"] = a.FactorAjuste.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["FechaVigencia"] = a.FechaVigencia.ToUniversalTime().ToString("O"),
+            ["Estado"] = a.Estado ?? "",
+            ["FechaAplicacion"] = a.FechaAplicacion?.ToUniversalTime().ToString("O") ?? "",
+            ["FechaCancelacion"] = a.FechaCancelacion?.ToUniversalTime().ToString("O") ?? "",
+            ["ServiciosAfectadosIds"] = System.Text.Json.JsonSerializer.Serialize(a.ServiciosAfectadosIds ?? new()),
+            ["ServiciosDetalle"] = System.Text.Json.JsonSerializer.Serialize((a.ServiciosDetalle ?? new()).Select(d => new
+            {
+                d.ServicioId,
+                d.ServicioNombre,
+                d.PrecioAnterior,
+                d.PrecioNuevo
+            }))
         };
     }
 

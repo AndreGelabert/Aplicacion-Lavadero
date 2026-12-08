@@ -59,6 +59,7 @@
             // fallback por si se renombra el módulo
             initializeServiciosPage();
         }
+        window.initPrecioProgramadoForm?.();
     });
 
     // =====================================
@@ -1207,6 +1208,7 @@ titleSpan.textContent = isEdit ? 'Editando un Servicio' : 'Registrando un Servic
             protegerTipoServicioEnEdicion();
             renderServicioRecipeList();
             actualizarVisibilidadReceta();
+            window.initPrecioProgramadoForm?.();
 
 const accordionBody = document.getElementById('accordion-flush-body-1');
     const accordionInstance = window.FlowbiteInstances?.getInstance('Accordion', 'accordion-flush');
@@ -1269,6 +1271,7 @@ const accordionBody = document.getElementById('accordion-flush-body-1');
                 protegerTipoServicioEnEdicion(); // AGREGAR ESTA LÍNEA
                 renderServicioRecipeList();
                 actualizarVisibilidadReceta();
+                window.initPrecioProgramadoForm?.();
 
                 if (result.valid) {
                     showServicioMessage('success', result.msg || 'Operación exitosa.', 4000);
