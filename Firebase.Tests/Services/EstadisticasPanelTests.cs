@@ -6,6 +6,21 @@ namespace Firebase.Tests.Services;
 public class EstadisticasPanelTests
 {
     [Fact]
+    public void ComparacionSinPeriodoAnteriorRepresentableConservaActual()
+    {
+        var desde = new DateTime(1, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var lavado = new Lavado { Id = "a", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = desde, Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "p", Fecha = desde, Monto = 10 } } } };
+        var panel = EstadisticasPanel.Calcular(new[] { lavado }, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(1), new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), true);
+        Assert.Null((object?)panel.ComparacionDesdeUtc);
+        Assert.Equal(1m, panel.ComparacionFinalizados!.Actual);
+        Assert.Null(panel.ComparacionFinalizados.Anterior);
+        Assert.Null(panel.ComparacionFinalizados.Diferencia);
+        Assert.Equal(10m, panel.ComparacionCobros!.Actual);
+        Assert.Null(panel.ComparacionCobros.Anterior);
+        Assert.Null(panel.ComparacionCobros.Porcentaje);
+    }
+
+    [Fact]
     public void ComparacionRespetaLimitesYProtegeEconomia()
     {
         var desde = new DateTime(2025, 1, 2, 3, 0, 0, DateTimeKind.Utc);

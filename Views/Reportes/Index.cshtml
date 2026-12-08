@@ -23,7 +23,14 @@
         {
             <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3" aria-labelledby="comparacion-titulo">
                 <h2 id="comparacion-titulo" class="text-lg font-semibold">Comparación con el período anterior</h2>
-                <p class="text-sm">Período anterior: @TimeZoneInfo.ConvertTimeFromUtc(Model.ComparacionDesdeUtc, Firebase.Utils.TimeZoneHelper.ArgentinaZone).ToString("yyyy-MM-dd") al @TimeZoneInfo.ConvertTimeFromUtc(Model.ComparacionHastaUtc.AddTicks(-1), Firebase.Utils.TimeZoneHelper.ArgentinaZone).ToString("yyyy-MM-dd") inclusive, hora de Argentina. Misma duración, inmediatamente anterior. Cobertura histórica desconocida.</p>
+                @if (Model.ComparacionDesdeUtc is { } comparacionDesde)
+                {
+                    <p class="text-sm">Período anterior: @TimeZoneInfo.ConvertTimeFromUtc(comparacionDesde, Firebase.Utils.TimeZoneHelper.ArgentinaZone).ToString("yyyy-MM-dd") al @TimeZoneInfo.ConvertTimeFromUtc(Model.ComparacionHastaUtc.AddTicks(-1), Firebase.Utils.TimeZoneHelper.ArgentinaZone).ToString("yyyy-MM-dd") inclusive, hora de Argentina. Misma duración, inmediatamente anterior. Cobertura histórica desconocida.</p>
+                }
+                else
+                {
+                    <p class="text-sm">Período anterior: No disponible.</p>
+                }
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div class="p-4 bg-gray-50 dark:bg-gray-700/40 rounded-lg"><h3 class="font-semibold">Lavados finalizados</h3><p>Actual: @(comparacion.Actual?.ToString() ?? "No disponible") · Anterior: @(comparacion.Anterior?.ToString() ?? "No disponible")</p><p>Diferencia: @(comparacion.Diferencia?.ToString() ?? "No disponible") · Variación: @(comparacion.Porcentaje.HasValue ? comparacion.Porcentaje.Value.ToString("0.##") + "%" : "No disponible")</p></div>
                     @if (User.IsInRole("Administrador") && Model.ComparacionCobros is { } comparacionCobros)
