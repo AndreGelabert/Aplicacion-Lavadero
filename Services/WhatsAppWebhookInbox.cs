@@ -39,6 +39,57 @@ internal static class WhatsAppWebhookInbox
             data.TryGetValue("LeaseExpiry", out var expiry) && expiry is Timestamp;
     }
 
+    internal sealed record Registration(Result Result, long? Sequence);
+
+    private static string ScopedKey(string first, string second) =>
+        Convert.ToHexString(SHA256.HashData(Utf8.GetBytes($"{first.Length}:{first}{second.Length}:{second}")));
+
+    internal static Task<Registration> RegisterScoped(FirestoreDb db, string account, string sender, string messageId, string payload)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!ValidId(account) || !ValidId(sender) || !ValidId(messageId) || !ValidPayload(payload))
+            throw new ArgumentException("Invalid inbox message.");
+        var message = db.Collection("whatsapp_inbox_scoped").Document(ScopedKey(account, messageId));
+        var conversation = db.Collection("whatsapp_inbox_conversations").Document(ScopedKey(account, sender));
+        return db.RunTransactionAsync(async tx =>
+        {
+            var snapshot = await tx.GetSnapshotAsync(message);
+            if (snapshot.Exists)
+            {
+                var data = snapshot.ToDictionary();
+                if (data.Count != 6 || !data.TryGetValue("Account", out var a) || a is not string storedAccount || storedAccount != account ||
+                    !data.TryGetValue("Id", out var id) || id is not string storedId || storedId != messageId ||
+                    !data.TryGetValue("Sender", out var s) || s is not string storedSender || !ValidId(storedSender) ||
+                    !data.TryGetValue("Payload", out var p) || p is not string storedPayload || !ValidPayload(storedPayload) ||
+                    !data.TryGetValue("State", out var state) || state is not string status || status != "Pending" ||
+                    !data.TryGetValue("Sequence", out var seq) || seq is not long sequence || sequence <= 0)
+                    return new Registration(Result.Corrupt, null);
+                return storedSender == sender && storedPayload == payload
+                    ? new Registration(Result.Duplicate, sequence) : new Registration(Result.Conflict, null);
+            }
+            var counter = await tx.GetSnapshotAsync(conversation);
+            long previous = 0;
+            if (counter.Exists)
+            {
+                var data = counter.ToDictionary();
+                if (data.Count != 3 || !data.TryGetValue("Account", out var a) || a is not string storedAccount || storedAccount != account ||
+                    !data.TryGetValue("Sender", out var s) || s is not string storedSender || storedSender != sender ||
+                    !data.TryGetValue("Sequence", out var seq) || seq is not long value || value <= 0)
+                    return new Registration(Result.Corrupt, null);
+                previous = value;
+            }
+            var latest = await tx.GetSnapshotAsync(db.Collection("whatsapp_inbox_scoped")
+                .WhereEqualTo("Account", account).WhereEqualTo("Sender", sender).OrderByDescending("Sequence").Limit(1));
+            if (latest.Count == 0 ? counter.Exists :
+                !counter.Exists || !latest.Documents[0].TryGetValue<long>("Sequence", out var highest) || highest != previous)
+                return new Registration(Result.Corrupt, null);
+            var next = checked(previous + 1);
+            tx.Create(message, new Dictionary<string, object> { ["Account"] = account, ["Sender"] = sender, ["Id"] = messageId, ["Payload"] = payload, ["State"] = "Pending", ["Sequence"] = next });
+            tx.Set(conversation, new Dictionary<string, object> { ["Account"] = account, ["Sender"] = sender, ["Sequence"] = next });
+            return new Registration(Result.Created, next);
+        });
+    }
+
     internal static Task<Result> Register(FirestoreDb db, string id, string payload)
     {
         ArgumentNullException.ThrowIfNull(db);

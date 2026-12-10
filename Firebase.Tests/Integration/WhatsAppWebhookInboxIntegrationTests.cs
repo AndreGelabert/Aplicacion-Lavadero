@@ -12,6 +12,63 @@ public class WhatsAppWebhookInboxIntegrationTests
     private static DocumentReference Doc(FirestoreDb db, string id) => db.Collection("whatsapp_inbox").Document(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))));
 
     [LocalFirestoreFact]
+    public async Task ScopedRegistrationSequencesAreAtomicAndIsolated()
+    {
+        var db = Setup();
+        var duplicate = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id", "payload")));
+        Assert.Single(duplicate.Where(x => x.Result == WhatsAppWebhookInbox.Result.Created));
+        Assert.Single(duplicate.Where(x => x.Result == WhatsAppWebhookInbox.Result.Duplicate));
+        Assert.All(duplicate, x => Assert.Equal  (1L, x.Sequence));
+        var pair = await Task.WhenAll(WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id2", "p2"), WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id3", "p3"));
+        Assert.All(pair, x => Assert.Equal(WhatsAppWebhookInbox.Result.Created, x.Result));
+        Assert.Equal(new long?[] { 2, 3 }, pair.Select(x => x.Sequence).OrderBy(x => x));
+        var other = await WhatsAppWebhookInbox.RegisterScoped(db, "other", "sender", "id", "different");
+        Assert.Equal(WhatsAppWebhookInbox.Result.Created, other.Result); Assert.Equal(1L, other.Sequence);
+        Assert.Equal(WhatsAppWebhookInbox.Result.Conflict, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "other", "id", "payload")).Result);
+        Assert.Equal(WhatsAppWebhookInbox.Result.Conflict, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id", "Payload")).Result);
+        foreach (var input in new[] { ("", "sender", "id", "p"), ("account", "", "id", "p"), ("account", "sender", "a/b", "p"), ("account", "sender", "id", "") })
+            await Assert.ThrowsAsync<ArgumentException>(() => WhatsAppWebhookInbox.RegisterScoped(db, input.Item1, input.Item2, input.Item3, input.Item4));
+        var next = await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id4", "p4");
+        Assert.Equal(WhatsAppWebhookInbox.Result.Created, next.Result); Assert.Equal(4L, next.Sequence);
+        var otherSender = await WhatsAppWebhookInbox.RegisterScoped(db, "account", "other", "id5", "p5");
+        Assert.Equal(1L, otherSender.Sequence);
+    }
+
+    [LocalFirestoreFact]
+    public async Task MissingConversationCounterFailsClosed()
+    {
+        var db = Setup();
+        Assert.Equal(1L, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id1", "p1")).Sequence);
+        Assert.Equal(2L, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id2", "p2")).Sequence);
+        var counter = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents).Reference;
+        await counter.DeleteAsync();
+        var rejected = await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id3", "p3");
+        Assert.Equal(WhatsAppWebhookInbox.Result.Corrupt, rejected.Result); Assert.Null(rejected.Sequence);
+        Assert.Equal(1L, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id1", "p1")).Sequence);
+        Assert.Equal(2L, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id2", "p2")).Sequence);
+        await counter.SetAsync(new Dictionary<string, object> { ["Account"] = "account", ["Sender"] = "sender", ["Sequence"] = 2L });
+        var next = await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id3", "p3");
+        Assert.Equal(WhatsAppWebhookInbox.Result.Created, next.Result); Assert.Equal(3L, next.Sequence);
+    }
+
+    [LocalFirestoreFact]
+    public async Task StaleConversationCounterFailsClosed()
+    {
+        var db = Setup();
+        Assert.Equal(1L, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id1", "p1")).Sequence);
+        Assert.Equal(2L, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id2", "p2")).Sequence);
+        var counter = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents).Reference;
+        await counter.UpdateAsync("Sequence", 1L);
+        var rejected = await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id3", "p3");
+        Assert.Equal(WhatsAppWebhookInbox.Result.Corrupt, rejected.Result); Assert.Null(rejected.Sequence);
+        Assert.Equal(1L, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id1", "p1")).Sequence);
+        Assert.Equal(2L, (await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id2", "p2")).Sequence);
+        await counter.UpdateAsync("Sequence", 2L);
+        var next = await WhatsAppWebhookInbox.RegisterScoped(db, "account", "sender", "id3", "p3");
+        Assert.Equal(WhatsAppWebhookInbox.Result.Created, next.Result); Assert.Equal(3L, next.Sequence);
+    }
+
+    [LocalFirestoreFact]
     public async Task DuplicateAndConflictLeaveOriginalUntouched()
     {
         var db = Setup(); var doc = Doc(db, "wamid.test=");
