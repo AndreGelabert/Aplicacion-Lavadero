@@ -9,7 +9,42 @@ internal static class WhatsAppOutboxPersistence
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     internal sealed record Intent(string Account, string EventId, int Ordinal, string Sender, string Text, string State, DateTime CreatedAt);
-    internal sealed record Prepared(Transaction Transaction, DocumentReference Document, Intent Intent, bool Exists);
+    internal sealed class Prepared
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference document;
+        private readonly Intent intent;
+        private readonly bool exists;
+        private bool staged;
+        private Prepared(Transaction tx, DocumentReference doc, Intent value, bool exists) =>
+            (transaction, document, intent, this.exists) = (tx, doc, value, exists);
+
+        internal static async Task<Prepared> Read(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal, string sender, string text, DateTime createdAt)
+        {
+            ArgumentNullException.ThrowIfNull(db);
+            ArgumentNullException.ThrowIfNull(tx);
+            Validate(sender, text, createdAt);
+            var doc = Document(db, account, eventId, ordinal);
+            var snapshot = await tx.GetSnapshotAsync(doc);
+            var requested = new Intent(account, eventId, ordinal, sender, text, "Pending", createdAt);
+            if (!snapshot.Exists) return new Prepared(tx, doc, requested, false);
+            var existing = Parse(snapshot);
+            if (existing.Account != account || existing.EventId != eventId || existing.Ordinal != ordinal || existing.Sender != sender || existing.Text != text)
+                throw new InvalidOperationException("Conflicting outbox intent.");
+            return new Prepared(tx, doc, existing, true);
+        }
+
+        internal void Stage(Transaction tx)
+        {
+            ArgumentNullException.ThrowIfNull(tx);
+            if (!ReferenceEquals(tx, transaction)) throw new ArgumentException("Intent belongs to another transaction.");
+            if (staged) throw new InvalidOperationException("Intent already staged.");
+            staged = true;
+            if (exists) return;
+            tx.Create(document, new Dictionary<string, object> { ["Account"] = intent.Account, ["EventId"] = intent.EventId,
+                ["Ordinal"] = intent.Ordinal, ["Sender"] = intent.Sender, ["Text"] = intent.Text, ["State"] = intent.State, ["CreatedAt"] = Timestamp.FromDateTime(intent.CreatedAt) });
+        }
+    }
     internal sealed record Lease(string Token, long Generation);
     internal enum Failure { Temporary, Permanent }
 
@@ -18,7 +53,7 @@ internal static class WhatsAppOutboxPersistence
 
     private static DocumentReference Document(FirestoreDb db, string account, string eventId, int ordinal)
     {
-        if (!Valid(account, 512) || !Valid(eventId, 512) || ordinal < 0) throw new ArgumentException("Invalid outbox identity.");
+        if (!Valid(account, 512) || !Valid(eventId, 512) || ordinal != 0) throw new ArgumentException("Invalid outbox identity.");
         try
         {
             var key = $"{account.Length}:{account}{eventId.Length}:{eventId}{ordinal.ToString(CultureInfo.InvariantCulture)}";
@@ -62,33 +97,13 @@ internal static class WhatsAppOutboxPersistence
         { throw new InvalidOperationException("Corrupt outbox intent."); }
     }
 
-    internal static async Task<Prepared> Read(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal, string sender, string text, DateTime createdAt)
-    {
-        ArgumentNullException.ThrowIfNull(db);
-        ArgumentNullException.ThrowIfNull(tx);
-        Validate(sender, text, createdAt);
-        var doc = Document(db, account, eventId, ordinal);
-        var snapshot = await tx.GetSnapshotAsync(doc);
-        var requested = new Intent(account, eventId, ordinal, sender, text, "Pending", createdAt);
-        if (!snapshot.Exists) return new Prepared(tx, doc, requested, false);
-        var existing = Parse(snapshot);
-        if (existing.Account != account || existing.EventId != eventId || existing.Ordinal != ordinal || existing.Sender != sender || existing.Text != text)
-            throw new InvalidOperationException("Conflicting outbox intent.");
-        return new Prepared(tx, doc, existing, true);
-    }
+    internal static Task<Prepared> Read(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal, string sender, string text, DateTime createdAt) =>
+        Prepared.Read(db, tx, account, eventId, ordinal, sender, text, createdAt);
 
     internal static void Stage(Transaction tx, Prepared prepared)
     {
-        ArgumentNullException.ThrowIfNull(tx);
         ArgumentNullException.ThrowIfNull(prepared);
-        if (!ReferenceEquals(tx, prepared.Transaction)) throw new ArgumentException("Intent belongs to another transaction.");
-        var i = prepared.Intent;
-        Validate(i.Sender, i.Text, i.CreatedAt);
-        if ((!prepared.Exists && i.State != "Pending") || !prepared.Document.Equals(Document(prepared.Document.Database, i.Account, i.EventId, i.Ordinal)))
-            throw new ArgumentException("Invalid prepared outbox intent.");
-        if (prepared.Exists) return;
-        tx.Create(prepared.Document, new Dictionary<string, object> { ["Account"] = i.Account, ["EventId"] = i.EventId,
-            ["Ordinal"] = i.Ordinal, ["Sender"] = i.Sender, ["Text"] = i.Text, ["State"] = i.State, ["CreatedAt"] = Timestamp.FromDateTime(i.CreatedAt) });
+        prepared.Stage(tx);
     }
 
     internal static Task<Lease?> Claim(FirestoreDb db, string account, string eventId, int ordinal, DateTime now, DateTime expiry)
@@ -134,6 +149,15 @@ internal static class WhatsAppOutboxPersistence
     internal static Task<bool> BeginSend(FirestoreDb db, string account, string eventId, int ordinal, string token, long generation, DateTime now) => Transition(db, account, eventId, ordinal, token, generation, now, "Claimed", "Unknown");
     internal static Task<bool> MarkAccepted(FirestoreDb db, string account, string eventId, int ordinal, string token, long generation, DateTime now) => Transition(db, account, eventId, ordinal, token, generation, now, "Unknown", "Accepted");
     internal static Task<bool> MarkFailed(FirestoreDb db, string account, string eventId, int ordinal, string token, long generation, DateTime now, Failure failure) => Transition(db, account, eventId, ordinal, token, generation, now, "Unknown", "Failed", failure);
+
+    internal static async Task<Intent?> TransactionLoad(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal)
+    {
+        var snapshot = await tx.GetSnapshotAsync(Document(db, account, eventId, ordinal));
+        if (!snapshot.Exists) return null;
+        var intent = Parse(snapshot);
+        if (intent.Account != account || intent.EventId != eventId || intent.Ordinal != ordinal) throw new InvalidOperationException("Corrupt outbox intent.");
+        return intent;
+    }
 
     internal static async Task<Intent?> Load(FirestoreDb db, string account, string eventId, int ordinal)
     {

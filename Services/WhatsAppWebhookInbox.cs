@@ -39,6 +39,18 @@ internal static class WhatsAppWebhookInbox
             data.TryGetValue("LeaseExpiry", out var expiry) && expiry is Timestamp;
     }
 
+    private static bool ValidConversation(Dictionary<string, object> data, string account, string sender)
+    {
+        var hasHead = data.ContainsKey("Head");
+        var hasBarrier = data.ContainsKey("Barrier");
+        return data.Count == 3 + (hasHead ? 1 : 0) + (hasBarrier ? 1 : 0) &&
+            data.TryGetValue("Account", out var a) && Equals(a, account) &&
+            data.TryGetValue("Sender", out var s) && Equals(s, sender) &&
+            data.TryGetValue("Sequence", out var q) && q is long sequence && sequence > 0 &&
+            (!hasHead || data["Head"] is long head && head > 0 && head - 1 <= sequence) &&
+            (!hasBarrier || hasHead && data["Barrier"] is string id && ValidId(id));
+    }
+
     internal sealed record Registration(Result Result, long? Sequence);
 
     private static string ScopedKey(string first, string second) =>
@@ -71,12 +83,8 @@ internal static class WhatsAppWebhookInbox
             if (counter.Exists)
             {
                 var data = counter.ToDictionary();
-                if ((data.Count != 3 && data.Count != 4) || !data.TryGetValue("Account", out var a) || a is not string storedAccount || storedAccount != account ||
-                    !data.TryGetValue("Sender", out var s) || s is not string storedSender || storedSender != sender ||
-                    !data.TryGetValue("Sequence", out var seq) || seq is not long value || value <= 0 ||
-                    (data.Count == 4 && (!data.TryGetValue("Head", out var h) || h is not long head || head <= 0 || head - 1 > value)))
-                    return new Registration(Result.Corrupt, null);
-                previous = value;
+                if (!ValidConversation(data, account, sender)) return new Registration(Result.Corrupt, null);
+                previous = (long)data["Sequence"];
             }
             var latest = await tx.GetSnapshotAsync(db.Collection("whatsapp_inbox_scoped")
                 .WhereEqualTo("Account", account).WhereEqualTo("Sender", sender).OrderByDescending("Sequence").Limit(1));
@@ -121,16 +129,20 @@ internal static class WhatsAppWebhookInbox
                 !data.TryGetValue("Payload", out var p) || p is not string payload || !ValidPayload(payload))
                 throw new InvalidOperationException("Corrupt inbox message.");
             var c = counter.ToDictionary();
-            if (!c.TryGetValue("Account", out var ca) || !Equals(ca, account) || !c.TryGetValue("Sender", out var cs) || !Equals(cs, sender) ||
-                !c.TryGetValue("Sequence", out var max) || max is not long highest || highest < sequence ||
-                (c.Count != 3 && c.Count != 4) || (c.Count == 4 && (!c.TryGetValue("Head", out var h) || h is not long n || n <= 0 || n - 1 > highest)))
+            if (!ValidConversation(c, account, sender) || (long)c["Sequence"] < sequence)
                 throw new InvalidOperationException("Corrupt inbox conversation.");
-            var head = c.Count == 3 ? 1L : (long)c["Head"];
+            var head = c.TryGetValue("Head", out var headValue) ? (long)headValue : 1L;
             if (sequence != head) return null;
+            if (c.TryGetValue("Barrier", out var barrier))
+            {
+                var intent = await WhatsAppOutboxPersistence.TransactionLoad(db, tx, account, (string)barrier, 0);
+                if (intent == null || intent.Sender != sender || intent.State != "Accepted") return null;
+            }
             var state = (string)data["State"];
             if (state == "Completed" || (state == "Claimed" && ((Timestamp)data["LeaseExpiry"]).ToDateTime() > now)) return null;
             var generation = state == "Pending" ? 1 : checked((long)data["Generation"] + 1);
             tx.Update(message, new Dictionary<string, object> { ["State"] = "Claimed", ["Token"] = token, ["Generation"] = generation, ["LeaseExpiry"] = Timestamp.FromDateTime(expiry) });
+            if (c.ContainsKey("Barrier")) tx.Update(conversation, new Dictionary<string, object> { ["Barrier"] = FieldValue.Delete });
             return new Lease(token, generation);
         });
     }
@@ -176,12 +188,10 @@ internal static class WhatsAppWebhookInbox
                 !data.TryGetValue("Sender", out var s) || !Equals(s, sender) || !data.TryGetValue("Id", out var i) || !Equals(i, id) ||
                 !data.TryGetValue("Payload", out var p) || p is not string payload || !ValidPayload(payload) ||
                 !data.TryGetValue("Sequence", out var q) || q is not long sequence || sequence <= 0 ||
-                !c.TryGetValue("Account", out var ca) || !Equals(ca, account) || !c.TryGetValue("Sender", out var cs) || !Equals(cs, sender) ||
-                !c.TryGetValue("Sequence", out var max) || max is not long highest || highest < sequence ||
-                (c.Count != 3 && c.Count != 4) || (c.Count == 4 && (!c.TryGetValue("Head", out var h) || h is not long n || n <= 0 || n - 1 > highest)))
+                !ValidConversation(c, account, sender) || (long)c["Sequence"] < sequence)
                 throw new InvalidOperationException("Corrupt inbox conversation or message.");
-            var head = c.Count == 3 ? 1L : (long)c["Head"];
-            if (sequence != head || (string)data["State"] != "Claimed" || (string)data["Token"] != token || (long)data["Generation"] != generation ||
+            var head = c.TryGetValue("Head", out var headValue) ? (long)headValue : 1L;
+            if (c.ContainsKey("Barrier") || sequence != head || (string)data["State"] != "Claimed" || (string)data["Token"] != token || (long)data["Generation"] != generation ||
                 ((Timestamp)data["LeaseExpiry"]).ToDateTime() <= now) return null;
             return new ScopedCompletion(tx, message, conversation, checked(head + 1));
     }
@@ -193,6 +203,40 @@ internal static class WhatsAppWebhookInbox
         if (!ReferenceEquals(tx, completion.Transaction)) throw new ArgumentException("Completion belongs to another transaction.");
         tx.Update(completion.Message, new Dictionary<string, object> { ["State"] = "Completed" });
         tx.Update(completion.Conversation, new Dictionary<string, object> { ["Head"] = completion.NextHead });
+    }
+
+    internal sealed class ScopedResponseCompletion
+    {
+        private readonly ScopedCompletion completion;
+        private readonly WhatsAppOutboxPersistence.Prepared intent;
+        private readonly string id;
+        private ScopedResponseCompletion(ScopedCompletion completion, WhatsAppOutboxPersistence.Prepared intent, string id) =>
+            (this.completion, this.intent, this.id) = (completion, intent, id);
+
+        internal static async Task<ScopedResponseCompletion?> Read(FirestoreDb db, Transaction tx, string account, string sender, string id, string token, long generation, DateTime now, string text)
+        {
+            var completion = await ReadScopedCompletion(db, tx, account, sender, id, token, generation, now);
+            if (completion == null) return null;
+            var intent = await WhatsAppOutboxPersistence.Read(db, tx, account, id, 0, sender, text, now);
+            return new ScopedResponseCompletion(completion, intent, id);
+        }
+
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, completion.Transaction)) throw new ArgumentException("Completion belongs to another transaction.");
+            WhatsAppOutboxPersistence.Stage(tx, intent);
+            tx.Update(completion.Message, new Dictionary<string, object> { ["State"] = "Completed" });
+            tx.Update(completion.Conversation, new Dictionary<string, object> { ["Head"] = completion.NextHead, ["Barrier"] = id });
+        }
+    }
+
+    internal static Task<ScopedResponseCompletion?> ReadScopedResponseCompletion(FirestoreDb db, Transaction tx, string account, string sender, string id, string token, long generation, DateTime now, string text) =>
+        ScopedResponseCompletion.Read(db, tx, account, sender, id, token, generation, now, text);
+
+    internal static void StageScopedResponseCompletion(Transaction tx, ScopedResponseCompletion response)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        response.Stage(tx);
     }
 
     internal static Task<Result> Register(FirestoreDb db, string id, string payload)
