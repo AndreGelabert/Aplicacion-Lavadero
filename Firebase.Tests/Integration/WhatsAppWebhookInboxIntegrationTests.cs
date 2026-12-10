@@ -12,6 +12,111 @@ public class WhatsAppWebhookInboxIntegrationTests
     private static DocumentReference Doc(FirestoreDb db, string id) => db.Collection("whatsapp_inbox").Document(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))));
 
     [LocalFirestoreFact]
+    public async Task ScopedCompletionComposesSyntheticEffectsAndRollsBack()
+    {
+        var db = Setup();
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "two", "p2");
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now.AddMinutes(1)))!;
+        var business = db.Collection("synthetic_business").Document("one");
+        var outbox = db.Collection("synthetic_outbox").Document("one");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx =>
+        {
+            var fence = await WhatsAppWebhookInbox.ReadScopedCompletion(db, tx, "a", "s", "one", lease.Token, lease.Generation, now);
+            Assert.NotNull(fence);
+            await tx.GetSnapshotAsync(business);
+            tx.Create(business, new { Count = 1L });
+            tx.Create(outbox, new { State = "Pending" });
+            WhatsAppWebhookInbox.StageScopedCompletion(tx, fence!);
+            throw new InvalidOperationException("rollback");
+#pragma warning disable CS0162
+            return true;
+#pragma warning restore CS0162
+        }));
+        Assert.False((await business.GetSnapshotAsync()).Exists);
+        Assert.False((await outbox.GetSnapshotAsync()).Exists);
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "two", now, now.AddMinutes(1)));
+        Assert.True(await db.RunTransactionAsync(async tx =>
+        {
+            var fence = await WhatsAppWebhookInbox.ReadScopedCompletion(db, tx, "a", "s", "one", lease.Token, lease.Generation, now);
+            Assert.NotNull(fence);
+            Assert.False((await tx.GetSnapshotAsync(business)).Exists);
+            tx.Create(business, new { Count = 1L });
+            tx.Create(outbox, new { State = "Pending" });
+            WhatsAppWebhookInbox.StageScopedCompletion(tx, fence!);
+            return true;
+        }));
+        Assert.Equal(1L, (await business.GetSnapshotAsync()).GetValue<long>("Count"));
+        Assert.Equal("Pending", (await outbox.GetSnapshotAsync()).GetValue<string>("State"));
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "two", now, now.AddMinutes(1)));
+        Assert.False(await WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", lease.Token, lease.Generation, now));
+    }
+
+    [LocalFirestoreFact]
+    public async Task ScopedStaleFenceDoesNotStageSyntheticEffects()
+    {
+        var db = Setup();
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "two", "p2");
+        var stale = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now.AddMinutes(1)))!;
+        var current = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now.AddMinutes(1), now.AddMinutes(2)))!;
+        var business = db.Collection("synthetic_business").Document("one");
+        var outbox = db.Collection("synthetic_outbox").Document("one");
+        Assert.False(await db.RunTransactionAsync(async tx =>
+        {
+            var fence = await WhatsAppWebhookInbox.ReadScopedCompletion(db, tx, "a", "s", "one", stale.Token, stale.Generation, now.AddMinutes(1));
+            if (fence == null) return false;
+            tx.Create(business, new { Count = 1L });
+            tx.Create(outbox, new { State = "Pending" });
+            WhatsAppWebhookInbox.StageScopedCompletion(tx, fence);
+            return true;
+        }));
+        Assert.False((await business.GetSnapshotAsync()).Exists);
+        Assert.False((await outbox.GetSnapshotAsync()).Exists);
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "two", now.AddMinutes(1), now.AddMinutes(2)));
+        Assert.True(await WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", current.Token, current.Generation, now.AddMinutes(1)));
+    }
+
+    [LocalFirestoreFact]
+    public async Task ScopedConflictRetryCommitsSyntheticEffectsOnce()
+    {
+        var db = Setup();
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "two", "p2");
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now.AddMinutes(1)))!;
+        var business = db.Collection("synthetic_business").Document("one");
+        var outbox = db.Collection("synthetic_outbox").Document("one");
+        await business.SetAsync(new { Count = 0L });
+        var bothRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var readers = 0;
+        async Task<bool> Run() => await db.RunTransactionAsync(async tx =>
+        {
+            Interlocked.Increment(ref attempts);
+            var fence = await WhatsAppWebhookInbox.ReadScopedCompletion(db, tx, "a", "s", "one", lease.Token, lease.Generation, now);
+            if (fence == null) return false;
+            var count = (await tx.GetSnapshotAsync(business)).GetValue<long>("Count");
+            if (Interlocked.Increment(ref readers) == 2) bothRead.TrySetResult();
+            await bothRead.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            tx.Update(business, "Count", count + 1);
+            tx.Create(outbox, new { State = "Pending" });
+            WhatsAppWebhookInbox.StageScopedCompletion(tx, fence);
+            return true;
+        });
+        var results = await Task.WhenAll(Run(), Run());
+        Assert.Single(results.Where(x => x));
+        Assert.Single(results.Where(x => !x));
+        Assert.True(attempts >= 3);
+        Assert.Equal(1L, (await business.GetSnapshotAsync()).GetValue<long>("Count"));
+        Assert.Equal("Pending", (await outbox.GetSnapshotAsync()).GetValue<string>("State"));
+        Assert.Single((await db.Collection("synthetic_outbox").GetSnapshotAsync()).Documents);
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "two", now, now.AddMinutes(1)));
+    }
+
+    [LocalFirestoreFact]
     public async Task ScopedHeadClaimsRecoverAndFenceCompletion()
     {
         var db = Setup();

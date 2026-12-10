@@ -140,13 +140,36 @@ internal static class WhatsAppWebhookInbox
         ArgumentNullException.ThrowIfNull(db);
         if (!ValidId(account) || !ValidId(sender) || !ValidId(id) || string.IsNullOrEmpty(token) || generation <= 0 || now.Kind != DateTimeKind.Utc)
             throw new ArgumentException("Invalid inbox completion.");
-        var message = db.Collection("whatsapp_inbox_scoped").Document(ScopedKey(account, id));
-        var conversation = db.Collection("whatsapp_inbox_conversations").Document(ScopedKey(account, sender));
         return db.RunTransactionAsync(async tx =>
         {
+            var completion = await ReadScopedCompletion(db, tx, account, sender, id, token, generation, now);
+            if (completion == null) return false;
+            StageScopedCompletion(tx, completion);
+            return true;
+        });
+    }
+
+    internal sealed class ScopedCompletion
+    {
+        internal readonly Transaction Transaction;
+        internal readonly DocumentReference Message, Conversation;
+        internal readonly long NextHead;
+        internal ScopedCompletion(Transaction transaction, DocumentReference message, DocumentReference conversation, long nextHead) =>
+            (Transaction, Message, Conversation, NextHead) = (transaction, message, conversation, nextHead);
+    }
+
+    // Read before any transaction writes; stage only in this same callback and transaction.
+    internal static async Task<ScopedCompletion?> ReadScopedCompletion(FirestoreDb db, Transaction tx, string account, string sender, string id, string token, long generation, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(tx);
+        if (!ValidId(account) || !ValidId(sender) || !ValidId(id) || string.IsNullOrEmpty(token) || generation <= 0 || now.Kind != DateTimeKind.Utc)
+            throw new ArgumentException("Invalid inbox completion.");
+        var message = db.Collection("whatsapp_inbox_scoped").Document(ScopedKey(account, id));
+        var conversation = db.Collection("whatsapp_inbox_conversations").Document(ScopedKey(account, sender));
             var counter = await tx.GetSnapshotAsync(conversation);
             var snapshot = await tx.GetSnapshotAsync(message);
-            if (!counter.Exists || !snapshot.Exists) return false;
+            if (!counter.Exists || !snapshot.Exists) return null;
             var data = snapshot.ToDictionary();
             var c = counter.ToDictionary();
             if (!ValidScopedLifecycle(data) || !data.TryGetValue("Account", out var a) || !Equals(a, account) ||
@@ -159,11 +182,17 @@ internal static class WhatsAppWebhookInbox
                 throw new InvalidOperationException("Corrupt inbox conversation or message.");
             var head = c.Count == 3 ? 1L : (long)c["Head"];
             if (sequence != head || (string)data["State"] != "Claimed" || (string)data["Token"] != token || (long)data["Generation"] != generation ||
-                ((Timestamp)data["LeaseExpiry"]).ToDateTime() <= now) return false;
-            tx.Update(message, new Dictionary<string, object> { ["State"] = "Completed" });
-            tx.Update(conversation, new Dictionary<string, object> { ["Head"] = checked(head + 1) });
-            return true;
-        });
+                ((Timestamp)data["LeaseExpiry"]).ToDateTime() <= now) return null;
+            return new ScopedCompletion(tx, message, conversation, checked(head + 1));
+    }
+
+    internal static void StageScopedCompletion(Transaction tx, ScopedCompletion completion)
+    {
+        ArgumentNullException.ThrowIfNull(tx);
+        ArgumentNullException.ThrowIfNull(completion);
+        if (!ReferenceEquals(tx, completion.Transaction)) throw new ArgumentException("Completion belongs to another transaction.");
+        tx.Update(completion.Message, new Dictionary<string, object> { ["State"] = "Completed" });
+        tx.Update(completion.Conversation, new Dictionary<string, object> { ["Head"] = completion.NextHead });
     }
 
     internal static Task<Result> Register(FirestoreDb db, string id, string payload)
