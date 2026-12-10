@@ -19,6 +19,64 @@ public class WhatsAppOutboxIntegrationTests
         });
 
     [LocalFirestoreFact]
+    public async Task DispatchersCompeteAndAcceptedNeverResendsAcrossFreshInstances()
+    {
+        var db = Setup();
+        await Create(db, "a", "event", 0, "recipient", "reply");
+        var calls = 0;
+        Task<bool> Send(string to, string text, CancellationToken ct)
+        {
+            Assert.Equal("recipient", to);
+            Assert.Equal("reply", text);
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(true);
+        }
+        WhatsAppOutboxDispatcher Make() => new(Setup(db.ProjectId), "a", Send, TimeSpan.FromMinutes(2));
+        Assert.Equal(WhatsAppOutboxDispatcher.Result.PendingNotClaimed, await Make().Dispatch("other", "event", 0));
+        Assert.Equal("Pending", (await WhatsAppOutboxPersistence.Load(db, "a", "event", 0))!.State);
+        Assert.Equal(0, calls);
+        var first = Make();
+        var second = Make();
+        var results = await Task.WhenAll(first.Dispatch("a", "event", 0), second.Dispatch("a", "event", 0));
+        Assert.Single(results, x => x == WhatsAppOutboxDispatcher.Result.Accepted);
+        Assert.Single(results, x => x == WhatsAppOutboxDispatcher.Result.PendingNotClaimed);
+        Assert.Equal(1, calls);
+        Assert.Equal("Accepted", (await WhatsAppOutboxPersistence.Load(Setup(db.ProjectId), "a", "event", 0))!.State);
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(WhatsAppOutboxDispatcher.Result.PendingNotClaimed, await Make().Dispatch("a", "event", 0));
+        Assert.Equal(1, calls);
+        Assert.Equal("Accepted", (await WhatsAppOutboxPersistence.Load(Setup(db.ProjectId), "a", "event", 0))!.State);
+    }
+
+    [LocalFirestoreFact]
+    public async Task AmbiguousDispatchRemainsUnknownAcrossFreshInstances()
+    {
+        var db = Setup();
+        foreach (var throws in new[] { false, true })
+        {
+            var id = throws ? "throws" : "false";
+            await Create(db, "a", id, 0, "recipient", "reply");
+            var calls = 0;
+            Task<bool> Send(string to, string text, CancellationToken ct)
+            {
+                Assert.Equal("recipient", to);
+                Assert.Equal("reply", text);
+                Interlocked.Increment(ref calls);
+                if (throws) throw new InvalidOperationException("uncertain");
+                return Task.FromResult(false);
+            }
+            WhatsAppOutboxDispatcher Make() => new(Setup(db.ProjectId), "a", Send, TimeSpan.FromMinutes(2));
+            Assert.Equal(WhatsAppOutboxDispatcher.Result.Unknown, await Make().Dispatch("a", id, 0));
+            Assert.Equal(1, calls);
+            Assert.Equal("Unknown", (await WhatsAppOutboxPersistence.Load(Setup(db.ProjectId), "a", id, 0))!.State);
+            for (var i = 0; i < 3; i++)
+                Assert.Equal(WhatsAppOutboxDispatcher.Result.PendingNotClaimed, await Make().Dispatch("a", id, 0));
+            Assert.Equal(1, calls);
+            Assert.Equal("Unknown", (await WhatsAppOutboxPersistence.Load(Setup(db.ProjectId), "a", id, 0))!.State);
+        }
+    }
+
+    [LocalFirestoreFact]
     public async Task ExpiredClaimReclaimsWithHigherGenerationAndRejectsStaleTransitions()
     {
         var db = Setup();
