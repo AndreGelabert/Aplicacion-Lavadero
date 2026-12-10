@@ -148,18 +148,37 @@ public class WhatsAppSessionService
     internal async Task<bool> TryBookingTransition(string phone, WhatsAppSession expected, string state,
         string? selection, string? draft, int? tolerance, Dictionary<string, string>? choices)
     {
-        if (phone is null || !PhoneNumberHelper.IsValidPhoneNumber(phone) || phone.Any(c => c is < '0' or > '9') ||
-            expected == null || !ValidTransitionToken(expected.IncarnationId) || !ValidTransitionToken(expected.CurrentState) ||
-            !ValidTransitionToken(state) || string.IsNullOrWhiteSpace(expected.ClienteId) || expected.Revision < 0 ||
-            expected.Revision == long.MaxValue || (expected.SelectionId != null && !ValidTransitionToken(expected.SelectionId)) ||
-            (selection != null && !ValidTransitionToken(selection)) || tolerance is < 0 or > 525600 ||
-            !ValidBookingString(draft) ||
-            (choices != null && choices.Any(x => !ValidTransitionToken(x.Key) || string.IsNullOrWhiteSpace(x.Value) || !ValidBookingString(x.Value)))) return false;
-        var reference = _firestore.Collection(SESSIONS_COLLECTION).Document(phone);
-        return await _firestore.RunTransactionAsync(async tx =>
+        if (!ValidBookingArguments(phone, expected, state, selection, draft, tolerance, choices)) return false;
+        return await _firestore.RunTransactionAsync(async tx => {
+            var prepared = await ReadBookingTransition(tx, phone, expected, state, selection, draft, tolerance, choices);
+            if (prepared == null) return false;
+            StageBookingTransition(tx, prepared);
+            return true;
+        });
+    }
+
+    internal sealed class BookingTransition
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly Dictionary<string, object> changes;
+        private bool staged;
+        private BookingTransition(Transaction transaction, DocumentReference reference, Dictionary<string, object> changes)
+            => (this.transaction, this.reference, this.changes) = (transaction, reference, changes);
+        internal void Stage(Transaction tx)
         {
+            if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+            if (staged) throw new InvalidOperationException("Transition already staged");
+            tx.Update(reference, changes);
+            staged = true;
+        }
+        internal static async Task<BookingTransition?> Read(WhatsAppSessionService service, Transaction tx, string phone, WhatsAppSession expected, string state,
+            string? selection, string? draft, int? tolerance, Dictionary<string, string>? choices)
+        {
+            if (!ValidBookingArguments(phone, expected, state, selection, draft, tolerance, choices)) return null;
+            var reference = service._firestore.Collection(SESSIONS_COLLECTION).Document(phone);
             var snapshot = await tx.GetSnapshotAsync(reference);
-            if (!snapshot.Exists) return false;
+            if (!snapshot.Exists) return null;
             var data = snapshot.ToDictionary();
             if (!data.TryGetValue("Id", out var id) || !Equals(id, phone) ||
                 !data.TryGetValue("ClienteId", out var client) || !Equals(client, expected.ClienteId) ||
@@ -178,17 +197,32 @@ public class WhatsAppSessionService
                     (storedChoices is not Dictionary<string, object> map || map.Any(x => !ValidTransitionToken(x.Key) || x.Value is not string v || string.IsNullOrWhiteSpace(v) || !ValidBookingString(v)))) ||
                 (storedChoices is Dictionary<string, object> storedMap
                     ? expected.BookingChoices == null || storedMap.Count != expected.BookingChoices.Count || storedMap.Any(x => !expected.BookingChoices.TryGetValue(x.Key, out var v) || !Equals(x.Value, v))
-                    : expected.BookingChoices != null)) return false;
-            tx.Update(reference, new Dictionary<string, object> {
+                    : expected.BookingChoices != null)) return null;
+            return new BookingTransition(tx, reference, new Dictionary<string, object> {
                 ["Revision"] = expected.Revision + 1, ["CurrentState"] = state,
                 ["SelectionId"] = selection == null ? FieldValue.Delete : selection,
                 ["BookingRequest"] = draft == null ? FieldValue.Delete : draft,
                 ["BookingTolerance"] = tolerance == null ? FieldValue.Delete : tolerance.Value,
-                ["BookingChoices"] = choices == null ? FieldValue.Delete : choices,
+                ["BookingChoices"] = choices == null ? FieldValue.Delete : new Dictionary<string, string>(choices),
                 ["LastInteraction"] = DateTime.UtcNow });
-            return true;
-        });
+        }
     }
+
+    internal void StageBookingTransition(Transaction tx, BookingTransition prepared) => prepared.Stage(tx);
+
+    internal Task<BookingTransition?> ReadBookingTransition(Transaction tx, string phone, WhatsAppSession expected, string state,
+        string? selection, string? draft, int? tolerance, Dictionary<string, string>? choices) =>
+        BookingTransition.Read(this, tx, phone, expected, state, selection, draft, tolerance, choices);
+
+    private static bool ValidBookingArguments(string phone, WhatsAppSession expected, string state, string? selection,
+        string? draft, int? tolerance, Dictionary<string, string>? choices) =>
+        !(phone is null || !PhoneNumberHelper.IsValidPhoneNumber(phone) || phone.Any(c => c is < '0' or > '9') ||
+            expected == null || !ValidTransitionToken(expected.IncarnationId) || !ValidTransitionToken(expected.CurrentState) ||
+            !ValidTransitionToken(state) || string.IsNullOrWhiteSpace(expected.ClienteId) || expected.Revision < 0 ||
+            expected.Revision == long.MaxValue || (expected.SelectionId != null && !ValidTransitionToken(expected.SelectionId)) ||
+            (selection != null && !ValidTransitionToken(selection)) || tolerance is < 0 or > 525600 ||
+            !ValidBookingString(draft) ||
+            (choices != null && choices.Any(x => !ValidTransitionToken(x.Key) || string.IsNullOrWhiteSpace(x.Value) || !ValidBookingString(x.Value))));
 
     /// <summary>
     /// Transición aislada: otros escritores anteriores no participan en este control.

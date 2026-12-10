@@ -482,6 +482,120 @@ public class WhatsAppSessionTransitionIntegrationTests
         Assert.Equal("value", result.TemporaryData["key"]);
     }
 
+    [Fact]
+    public void BookingTransitionCannotBeConstructedByCallers()
+    {
+        Assert.Empty(typeof(WhatsAppSessionService.BookingTransition).GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).Where(c => !c.IsPrivate));
+    }
+
+    [LocalFirestoreFact]
+    public async Task BookingTransitionComposesWithCallerTransaction()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678";
+        await service.GetOrCreateSession(phone);
+        await service.AssociateClienteToSession(phone, "client");
+        var expected = await service.GetOrCreateSession(phone);
+        var other = db.Collection("synthetic").Document("second");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx => {
+            var prepared = await service.ReadBookingTransition(tx, phone, expected, "choose", "cap", "draft", 10, new() { ["key"] = "value" });
+            Assert.NotNull(prepared);
+            service.StageBookingTransition(tx, prepared);
+            tx.Set(other, new Dictionary<string, object> { ["value"] = 1 });
+            throw new InvalidOperationException("rollback");
+        }));
+        Assert.False((await other.GetSnapshotAsync()).Exists);
+        Assert.Equal(expected.Revision, (await service.GetOrCreateSession(phone)).Revision);
+        await db.RunTransactionAsync(async tx => {
+            var prepared = await service.ReadBookingTransition(tx, phone, expected, "choose", "cap", "draft", 10, new() { ["key"] = "value" });
+            Assert.NotNull(prepared);
+            service.StageBookingTransition(tx, prepared);
+            tx.Set(other, new Dictionary<string, object> { ["value"] = 1 });
+        });
+        var result = await service.GetOrCreateSession(phone);
+        Assert.Equal(expected.Revision + 1, result.Revision);
+        Assert.Equal("choose", result.CurrentState);
+        Assert.Equal("cap", result.SelectionId);
+        Assert.Equal("draft", result.BookingRequest);
+        Assert.Equal(10, result.BookingTolerance);
+        Assert.Equal("value", result.BookingChoices!["key"]);
+        Assert.True((await other.GetSnapshotAsync()).Exists);
+    }
+
+    [LocalFirestoreFact]
+    public async Task BookingWrapperRejectsInvalidArgumentsWithoutChangingSession()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678";
+        await service.GetOrCreateSession(phone);
+        await service.AssociateClienteToSession(phone, "client");
+        var expected = await service.GetOrCreateSession(phone);
+        var doc = db.Collection("whatsapp_sessions").Document(phone);
+        var before = await doc.GetSnapshotAsync();
+        Assert.False(await service.TryBookingTransition(phone, expected, "choose", "cap", "draft", -1, null));
+        Assert.False(await service.TryBookingTransition(phone, expected, "choose", "cap", "draft", 525601, null));
+        Assert.False(await service.TryBookingTransition(phone, expected, "", "cap", "draft", 10, null));
+        Assert.False(await service.TryBookingTransition(phone, expected, "choose", "cap", "draft", 10, new() { ["key"] = "" }));
+        Assert.Equal(before.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+    }
+
+    [LocalFirestoreFact]
+    public async Task BookingPreparedInAnotherTransactionCannotWrite()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678";
+        await service.GetOrCreateSession(phone);
+        await service.AssociateClienteToSession(phone, "client");
+        var expected = await service.GetOrCreateSession(phone);
+        var session = db.Collection("whatsapp_sessions").Document(phone);
+        var other = db.Collection("synthetic").Document("cross-transaction");
+        await other.SetAsync(new Dictionary<string, object> { ["value"] = 1 });
+        var before = await session.GetSnapshotAsync();
+        var otherBefore = await other.GetSnapshotAsync();
+        var prepared = await db.RunTransactionAsync(tx => service.ReadBookingTransition(tx, phone, expected, "choose", "cap", "draft", 10, null));
+        Assert.NotNull(prepared);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(tx => {
+            tx.Update(other, "value", 2);
+            service.StageBookingTransition(tx, prepared);
+            return Task.CompletedTask;
+        }));
+        Assert.Equal(before.UpdateTime, (await session.GetSnapshotAsync()).UpdateTime);
+        Assert.Equal(otherBefore.UpdateTime, (await other.GetSnapshotAsync()).UpdateTime);
+    }
+
+    [LocalFirestoreFact]
+    public async Task BookingPreparedSnapshotsChoicesAndPreservesUnrelatedFields()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678";
+        await service.GetOrCreateSession(phone);
+        await service.AssociateClienteToSession(phone, "client");
+        await service.SaveTemporaryData(phone, "key", "value");
+        var expected = await service.GetOrCreateSession(phone);
+        var choices = new Dictionary<string, string> { ["key"] = "original" };
+        var before = DateTime.UtcNow;
+        await db.RunTransactionAsync(async tx => {
+            var prepared = await service.ReadBookingTransition(tx, phone, expected, "choose", "cap", "draft", 10, choices);
+            Assert.NotNull(prepared);
+            choices["key"] = "mutated";
+            service.StageBookingTransition(tx, prepared);
+        });
+        var after = DateTime.UtcNow;
+        var result = await service.GetOrCreateSession(phone);
+        Assert.Equal("original", result.BookingChoices!["key"]);
+        Assert.InRange(result.LastInteraction, before, after);
+        Assert.Equal(expected.Id, result.Id);
+        Assert.Equal(expected.IncarnationId, result.IncarnationId);
+        Assert.Equal(expected.ClienteId, result.ClienteId);
+        Assert.Equal(expected.CreatedAt, result.CreatedAt);
+        Assert.Equal("value", result.TemporaryData["key"]);
+        Assert.Equal(expected.Revision + 1, result.Revision);
+    }
+
     [LocalFirestoreFact]
     public async Task ExistingStateWriterStillWorks()
     {
