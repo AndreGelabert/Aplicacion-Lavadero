@@ -70,11 +70,34 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
                 if (identity == null || string.IsNullOrWhiteSpace(role))
                     return;
 
-                // Refresh role permissions from their source of truth on authenticated requests.
-                // Keep identity and session-tracking claims intact; only reissue the cookie when grants changed.
+                var userId = identity.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+                var personalService = context.HttpContext.RequestServices.GetService<PersonalService>();
+                if (personalService != null && !string.IsNullOrWhiteSpace(userId))
+                {
+                    var estadoRol = await personalService.ObtenerRolYEstadoEmpleadoAsync(userId);
+                    if (estadoRol.HasValue)
+                    {
+                        if (!string.Equals(estadoRol.Value.Estado, "Activo", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var sessionId = identity.FindFirst(Firebase.Security.SessionTracking.AuthenticationSessionClaimType)?.Value;
+                            var registry = context.HttpContext.RequestServices.GetService<Firebase.Security.AuthenticationSessionRegistry>();
+                            if (!string.IsNullOrWhiteSpace(sessionId) && registry != null)
+                                registry.Revoke(sessionId);
+                            context.RejectPrincipal();
+                            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                            return;
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(estadoRol.Value.Rol))
+                            role = estadoRol.Value.Rol;
+                    }
+                }
+
+                // Refresh role and permissions from their source of truth on authenticated requests.
+                // Keep identity and session-tracking claims intact; only reissue the cookie when role or grants changed.
                 var rolService = context.HttpContext.RequestServices.GetRequiredService<RolService>();
                 var permisosVigentes = await rolService.ObtenerPermisosRolAsync(role);
-                if (!Firebase.Security.PermissionClaims.Refresh(identity, permisosVigentes))
+                if (!Firebase.Security.PermissionClaims.RefreshRoleAndPermissions(identity, role, permisosVigentes))
                     return;
 
                 context.ReplacePrincipal(context.Principal!);
@@ -193,6 +216,9 @@ builder.Services.AddScoped<Firebase.Services.ICarQueryService>(provider => new F
     provider.GetRequiredService<ILogger<Firebase.Services.HybridVehicleCatalogue>>(),
     provider.GetRequiredService<Firebase.Services.IApprovedVehicleCatalogue>()));
 
+builder.Services.AddScoped<EstadisticasPanel>();
+builder.Services.AddScoped<InformesService>();
+builder.Services.AddScoped<ExportacionInformesService>();
 builder.Services.AddScoped<AuditService>();
 builder.Services.AddScoped<AuditQueryService>();
 builder.Services.AddScoped<IAuditWriter>(provider => provider.GetRequiredService<AuditService>());
@@ -200,6 +226,7 @@ builder.Services.AddScoped<RolService>();
 builder.Services.AddScoped<PersonalService>();
 builder.Services.AddScoped<PersonalQueryService>();
 builder.Services.AddScoped<ServicioService>();
+builder.Services.AddScoped<ActualizacionPrecioService>();
 builder.Services.AddScoped<ServicioQueryService>();
 builder.Services.AddScoped<ServicioLifecycleService>();
 builder.Services.AddScoped<ServicioFormService>();
@@ -221,6 +248,7 @@ builder.Services.AddScoped<TurnoInicioRecursosService>();
 builder.Services.AddScoped<TurnoNoShowSweep>();
 builder.Services.AddScoped<TurnoWebBookingAdapter>();
 builder.Services.AddSingleton<TurnoFormIdentity>();
+builder.Services.AddScoped<Firebase.Services.HistorialPagosService>();
 builder.Services.AddScoped<Firebase.Services.LavadoService>();
 builder.Services.AddScoped<Firebase.Services.LavadoCreationService>();
 builder.Services.AddScoped<Firebase.Services.LavadoAssociatedClientService>();
@@ -356,5 +384,6 @@ internal static class TurnoHostRegistrations
     {
         services.AddHostedService<Firebase.BackgroundServices.WhatsAppSessionCleanupService>();
         services.AddHostedService<Firebase.BackgroundServices.TurnoNoShowService>();
+        services.AddHostedService<Firebase.BackgroundServices.ActualizacionPrecioBackgroundService>();
     }
 }

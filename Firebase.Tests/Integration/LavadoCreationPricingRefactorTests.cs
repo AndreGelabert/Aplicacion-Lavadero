@@ -128,7 +128,7 @@ public class LavadoCreationPricingRefactorTests
         });
 
         var response = Json(await fixture.Controller.CrearLavadoAjax(Request(new[] { Item("one") }, 0m)));
-        AssertError(response, "No se pudo crear el lavado. Inténtalo nuevamente.");
+        AssertError(response, "No hay suficientes empleados disponibles. Se requieren 2 pero solo hay 1 disponibles.");
         Assert.Equal(before.Select(d => (d.Id, d.UpdateTime)), (await fixture.Db.Collection("lavados").GetSnapshotAsync()).Documents.Select(d => (d.Id, d.UpdateTime)));
         Assert.Equal(audits.Select(d => (d.Id, d.UpdateTime)), (await fixture.Db.Collection("registros_auditoria").GetSnapshotAsync()).Documents.Select(d => (d.Id, d.UpdateTime)));
         Assert.Empty((await fixture.Db.Collection("reservasHerramientas").GetSnapshotAsync()).Documents);
@@ -266,8 +266,8 @@ public class LavadoCreationPricingRefactorTests
             var stock = new StockService(fixture.Db);
             var insumos = new InsumoService(fixture.Db);
             await new TipoInsumoService(fixture.Db).AsegurarTipoHerramienta("fixture", "fixture");
-            var tool = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", UnidadMedida = "unidad" };
-            var chemical = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
+            var tool = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", UnidadMedida = "unidad", StockMinimo = 1, StockMaximo = 2 };
+            var chemical = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
             Assert.True((await insumos.Guardar(tool, true)).EsExitoso);
             Assert.True((await insumos.Guardar(chemical, true)).EsExitoso);
             Assert.True((await stock.Ajustar(tool.Id, 1, true, "Ingreso", "actor")).EsExitoso);
@@ -285,7 +285,7 @@ public class LavadoCreationPricingRefactorTests
             Assert.Single(auditsPrevios.Where(d => d.GetValue<string>("TargetType") == "TipoInsumo"));
             Assert.Equal(shortage ? 3 : 4, auditsPrevios.Count(d => d.GetValue<string>("TargetType") == "Insumo"));
             var response = Json(await fixture.Controller.CrearLavadoAjax(Request(new[] { Item("one") }, 0m)));
-            AssertError(response, "No se pudo crear el lavado. Inténtalo nuevamente.");
+            AssertError(response, shortage ? "No hay stock suficiente de 'Jabon' para iniciar la operación." : "No hay herramientas suficientes disponibles.");
             Assert.Empty((await fixture.Db.Collection("lavados").GetSnapshotAsync()).Documents);
             var auditsPost = (await fixture.Db.Collection("registros_auditoria").GetSnapshotAsync()).Documents;
             Assert.Equal(auditsPrevios.Select(d => (d.Id, d.GetValue<string>("Action"), d.GetValue<string>("TargetId"))).OrderBy(x => x.Id),
@@ -401,10 +401,25 @@ public class LavadoCreationPricingRefactorTests
         using var fixture = await Fixture.Create();
         fixture.SetClosedSchedule();
         var response = Json(await fixture.Controller.CrearLavadoAjax(Request(new[] { Item("one") }, 0m)));
-        Assert.False(response.GetProperty("success").GetBoolean());
-        Assert.StartsWith("El lavadero está cerrado los días ", response.GetProperty("message").GetString());
+        AssertError(response, "El lavadero se encuentra cerrado en el horario seleccionado.");
         Assert.Empty((await fixture.Db.Collection("lavados").GetSnapshotAsync()).Documents);
         Assert.Empty((await fixture.Db.Collection("registros_auditoria").GetSnapshotAsync()).Documents);
+        Assert.Empty((await fixture.Db.Collection("reservasHerramientas").GetSnapshotAsync()).Documents);
+    }
+
+    [LocalFirestoreFact]
+    public async Task Horario_ServiceReportsClosedDay()
+    {
+        using var fixture = await Fixture.Create();
+        fixture.SetClosedSchedule();
+        var before = DateTime.Now.DayOfWeek;
+        var error = await Assert.ThrowsAsync<HorarioOperacionException>(() => fixture.Washes.ValidarHorarioOperacion());
+        var after = DateTime.Now.DayOfWeek;
+        var days = new[] { "Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado" };
+        Assert.Contains(error.Message, new[] { $"El lavadero está cerrado los días {days[(int)before]}.", $"El lavadero está cerrado los días {days[(int)after]}." });
+        Assert.Empty((await fixture.Db.Collection("lavados").GetSnapshotAsync()).Documents);
+        Assert.Empty((await fixture.Db.Collection("registros_auditoria").GetSnapshotAsync()).Documents);
+        Assert.Empty((await fixture.Db.Collection("reservasHerramientas").GetSnapshotAsync()).Documents);
     }
 
     private static CrearLavadoRequest TwoVehicles()
@@ -474,6 +489,11 @@ public class LavadoCreationPricingRefactorTests
     private sealed class Fixture : IDisposable
     {
         private readonly MemoryCache _cache = new(new MemoryCacheOptions());
+        private static Dictionary<string, string> OpenSchedule() => new()
+        {
+            ["Lunes"] = "00:00-23:59", ["Martes"] = "00:00-23:59", ["Miércoles"] = "00:00-23:59",
+            ["Jueves"] = "00:00-23:59", ["Viernes"] = "00:00-23:59", ["Sábado"] = "00:00-23:59", ["Domingo"] = "00:00-23:59"
+        };
         public FirestoreDb Db { get; }
         public LavadoService Washes { get; }
         public LavadosController Controller { get; private set; }
@@ -487,7 +507,7 @@ public class LavadoCreationPricingRefactorTests
             var packages = new PaqueteServicioService(db, services, _cache);
             var staff = new PersonalService(db);
             var config = new ConfiguracionService(db, _cache);
-            _cache.Set("system_configuration", new Configuracion { HorariosOperacion = new(), CapacidadMaximaConcurrente = 10 });
+            _cache.Set("system_configuration", new Configuracion { HorariosOperacion = OpenSchedule(), CapacidadMaximaConcurrente = 10 });
             Washes = new LavadoService(db, services, packages, staff, config);
             IAuditWriter audit = new AuditService(db);
             if (failFirstAudit) audit = new FailFirstAudit(audit);
@@ -506,7 +526,7 @@ public class LavadoCreationPricingRefactorTests
 
         public async Task EnableNotifications()
         {
-            _cache.Set("system_configuration", new Configuracion { NombreLavadero = "Lavadero Prueba", HorariosOperacion = new(), CapacidadMaximaConcurrente = 10 });
+            _cache.Set("system_configuration", new Configuracion { NombreLavadero = "Lavadero Prueba", HorariosOperacion = OpenSchedule(), CapacidadMaximaConcurrente = 10 });
             await Db.Collection("clientes").Document("client").UpdateAsync(new Dictionary<string, object> { ["NotificarPorEmail"] = true, ["NotificarPorWhatsApp"] = true, ["Telefono"] = "3751000000" });
             await Db.Collection("servicios").Document("one").UpdateAsync(new Dictionary<string, object> { ["Etapas"] = new[] { new Etapa { Id = "e1", Nombre = "Primera" }, new Etapa { Id = "e2", Nombre = "Segunda" } } });
             var services = new ServicioService(Db);
@@ -533,7 +553,7 @@ public class LavadoCreationPricingRefactorTests
 
         public void SetStaffMaximum(int maximum) => _cache.Set("system_configuration", new Configuracion
         {
-            HorariosOperacion = new(), CapacidadMaximaConcurrente = 10, EmpleadosMaximosPorLavado = maximum
+            HorariosOperacion = OpenSchedule(), CapacidadMaximaConcurrente = 10, EmpleadosMaximosPorLavado = maximum
         });
 
         public Task AddSecondVehicle() => Db.Collection("vehiculos").Document("vehicle2").SetAsync(new Vehiculo { Id = "vehicle2", Patente = "DEF456", TipoVehiculo = "Auto", Marca = "Marca", Modelo = "Modelo", Color = "Azul", ClienteId = "client" });

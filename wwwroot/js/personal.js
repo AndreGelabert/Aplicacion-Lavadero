@@ -118,14 +118,13 @@
             const term = this.value.trim();
             if (searchTimeout) clearTimeout(searchTimeout);
 
-            if (term === '') {
-                currentSearchTerm = '';
-                reloadPersonalTable(1);
-                return;
-            }
-
             searchTimeout = setTimeout(() => {
-                performServerSearch(term);
+                if (term === '') {
+                    currentSearchTerm = '';
+                    reloadPersonalTable(1, undefined, { silent: true });
+                    return;
+                }
+                performServerSearch(term, { silent: true });
             }, 500);
         });
     }
@@ -134,7 +133,7 @@
      * Realiza búsqueda en el servidor
      * @param {string} searchTerm - Término de búsqueda
      */
-    function performServerSearch(searchTerm) {
+    function performServerSearch(searchTerm, filterOptions = { silent: true }) {
         currentSearchTerm = searchTerm;
 
         const params = buildFilterParams();
@@ -144,7 +143,7 @@
         params.set('sortBy', sortBy);
         params.set('sortOrder', sortOrder);
 
-        loadTablePartial('/Personal/SearchPartial?' + params.toString());
+        loadTablePartial('/Personal/SearchPartial?' + params.toString(), undefined, filterOptions);
     }
 
     // ===================== Ordenamiento de tabla =====================
@@ -200,7 +199,7 @@
      * @param {number} page - Número de página
      * @param {Function} callback - Función de callback opcional
      */
-    function reloadPersonalTable(page, callback) {
+    function reloadPersonalTable(page, callback, filterOptions = { silent: true }) {
         const params = buildFilterParams();
         params.set('pageNumber', String(page));
 
@@ -216,7 +215,7 @@
             url = '/Personal/TablePartial?' + params.toString();
         }
 
-        return loadTablePartial(url, callback);
+        return loadTablePartial(url, callback, filterOptions);
     }
 
     function refreshPersonalTableControls() {
@@ -229,7 +228,7 @@
      * @param {string} url - URL de la tabla parcial
      * @param {Function} callback - Función de callback opcional
      */
-    function loadTablePartial(url, callback) {
+    function loadTablePartial(url, callback, filterOptions = { silent: true }) {
         const antiCache = (url.includes('?') ? '&' : '?') + '_=' + Date.now();
 
         const sequence = ++tableSequence;
@@ -253,7 +252,7 @@
 
                 if (typeof callback === 'function') callback();
             })
-        );
+        , filterOptions);
     }
 
     /**
@@ -303,7 +302,7 @@
             const dropdown = document.getElementById('filterDropdown');
             if (dropdown) dropdown.classList.add('hidden');
 
-            reloadPersonalTable(1).finally(() => { form.dataset.submitting = 'false'; });
+            reloadPersonalTable(1, undefined, { silent: false }).finally(() => { form.dataset.submitting = 'false'; });
 
             if (history.replaceState) history.replaceState(null, '', window.location.pathname);
         });

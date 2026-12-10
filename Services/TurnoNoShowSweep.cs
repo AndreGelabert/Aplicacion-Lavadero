@@ -11,12 +11,7 @@ internal sealed class TurnoNoShowSweep(FirestoreDb db, TurnoService turnos, ILog
         ArgumentNullException.ThrowIfNull(utcNow);
         if (pageSize <= 0) throw new ArgumentOutOfRangeException(nameof(pageSize));
         cancellationToken.ThrowIfCancellationRequested();
-        var config = await db.Collection("configuracion").Document("system_config").GetSnapshotAsync(cancellationToken);
-        long grace = 5;
-        if (config.Exists && config.ToDictionary().TryGetValue("ToleranciaLlegadaTurnosMinutos", out var raw) && raw is long g && g >= 5)
-            grace = g;
-        if (grace < 5 || grace > 525600)
-            throw new InvalidOperationException("Tolerancia de llegada no disponible.");
+        await db.Collection("configuracion").Document("system_config").GetSnapshotAsync(cancellationToken);
 
         // Equality uses the automatic Estado index, whose document-name tie breaker
         // supports this stable cursor; changes behind it are revisited on wrap.

@@ -313,7 +313,9 @@ public class VehiculoService
     {
         var snapshot = await _firestore.Collection("vehiculos").GetSnapshotAsync();
         var marcas = snapshot.Documents
-            .Select(d => d.ConvertTo<Vehiculo>().Marca)
+            .Select(d => d.ConvertTo<Vehiculo>().Marca?.Trim())
+            .Where(m => !string.IsNullOrWhiteSpace(m))
+            .Select(m => m!)
             .Distinct()
             .OrderBy(m => m)
             .ToList();
@@ -324,7 +326,9 @@ public class VehiculoService
     {
         var snapshot = await _firestore.Collection("vehiculos").GetSnapshotAsync();
         var colores = snapshot.Documents
-            .Select(d => d.ConvertTo<Vehiculo>().Color)
+            .Select(d => d.ConvertTo<Vehiculo>().Color?.Trim())
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c!)
             .Distinct()
             .OrderBy(c => c)
             .ToList();

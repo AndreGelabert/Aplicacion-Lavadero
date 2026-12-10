@@ -62,7 +62,7 @@ public class AuditWriterContractTests
     {
         var assembly = typeof(AuditService).Assembly;
         foreach (var name in new[] { "ClienteController", "ConfiguracionController", "LavadosController", "PaqueteServicioController",
-            "PersonalController", "RolController", "ServicioController", "TipoDocumentoController", "TipoVehiculoController",
+            "PersonalController", "RolController", "ServicioController", "TipoDocumentoService", "TipoVehiculoController",
             "VehiculoController", "AuthenticationService", "SessionActivityMiddleware" })
         {
             var type = Assert.Single(assembly.GetTypes(), t => t.Name == name);
@@ -72,5 +72,9 @@ public class AuditWriterContractTests
             Assert.DoesNotContain(parameters, p => p.ParameterType == typeof(AuditService));
             Assert.Contains(parameters, p => p.ParameterType.FullName == "Firebase.Services.IAuditWriter");
         }
+
+        var controllerParameters = typeof(TipoDocumentoController).GetConstructors().SelectMany(c => c.GetParameters()).ToList();
+        Assert.DoesNotContain(controllerParameters, p => p.ParameterType == typeof(AuditService));
+        Assert.Contains(controllerParameters, p => p.ParameterType == typeof(TipoDocumentoService));
     }
 }

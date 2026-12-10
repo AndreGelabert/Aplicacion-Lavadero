@@ -33,6 +33,16 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
                 }
             }
         }
+        if (ControllerContext?.HttpContext != null)
+        {
+            var configService = HttpContext.RequestServices.GetService<ConfiguracionService>();
+            if (configService != null)
+            {
+                var config = await configService.ObtenerConfiguracion();
+                ViewBag.HorariosOperacionJson = System.Text.Json.JsonSerializer.Serialize(config.HorariosOperacion ?? new Dictionary<string, string>());
+                ViewBag.IntervaloInicioTurnosMinutos = config.IntervaloInicioTurnosMinutos;
+            }
+        }
         var items = await consulta.Listar();
         var zona = Firebase.Utils.TimeZoneHelper.ArgentinaZone;
         var estadosValidos = (filtroEstado != null && filtroEstado.Count > 0)
@@ -212,9 +222,12 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
             !identity.TryRead(User, form.FormIdentity, out var id))
             return BadRequest(new { success = false, editable = true, message = "Datos de turno inválidos. Corrija los datos e intente nuevamente." });
 
-        var todayAr = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-3));
+        var ahoraAr = Firebase.Utils.TimeZoneHelper.ConvertirUtcAZonaApp(DateTime.UtcNow);
+        var todayAr = DateOnly.FromDateTime(ahoraAr);
         if (form.Fecha.HasValue && form.Fecha.Value < todayAr)
             return BadRequest(new { success = false, editable = true, message = "La fecha del turno no puede ser anterior a hoy." });
+        if (form.Fecha.HasValue && form.Fecha.Value == todayAr && form.Hora.HasValue && form.Hora.Value.ToTimeSpan() < ahoraAr.TimeOfDay)
+            return BadRequest(new { success = false, editable = true, message = "Hora inválida" });
 
         try
         {
@@ -276,15 +289,24 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
         var provider = HttpContext.RequestServices;
         var identity = new TurnoEditFormIdentity(provider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>());
         if (!ModelState.IsValid || form == null || !ValidEditId(form.Id) || !identity.TryRead(User, form.Id, form.FormIdentity, out var key))
-            return BadRequest(new { success = false, message = "Datos de turno inválidos." });
+            return BadRequest(new { success = false, editable = true, message = "Datos de turno inválidos." });
+
+        var ahoraAr = Firebase.Utils.TimeZoneHelper.ConvertirUtcAZonaApp(DateTime.UtcNow);
+        var todayAr = DateOnly.FromDateTime(ahoraAr);
+        if (form.Fecha.HasValue && form.Fecha.Value < todayAr)
+            return BadRequest(new { success = false, editable = true, message = "La fecha del turno no puede ser anterior a hoy." });
+        if (form.Fecha.HasValue && form.Fecha.Value == todayAr && form.Hora.HasValue && form.Hora.Value.ToTimeSpan() < ahoraAr.TimeOfDay)
+            return BadRequest(new { success = false, editable = true, message = "Hora inválida" });
+
         try
         {
             var adapter = new TurnoWebEditAdapter(provider.GetRequiredService<Google.Cloud.Firestore.FirestoreDb>(), provider.GetRequiredService<TurnoService>());
-            return await adapter.Editar(form, key)
+            var result = await adapter.EditarConDetalle(form, key);
+            return result.Success
                 ? Ok(new { success = true, message = "Turno modificado correctamente." })
-                : Conflict(new { success = false, message = "No hay disponibilidad para el turno." });
+                : Conflict(new { success = false, editable = true, message = result.ErrorMessage ?? "No hay disponibilidad para el turno." });
         }
-        catch (ArgumentException) { return BadRequest(new { success = false, message = "Datos de turno inválidos." }); }
+        catch (ArgumentException) { return BadRequest(new { success = false, editable = true, message = "Datos de turno inválidos." }); }
         catch (InvalidOperationException) { return Conflict(new { success = false, message = "No se pudo modificar el turno." }); }
         catch (Exception) { return StatusCode(StatusCodes.Status503ServiceUnavailable, new { success = false, message = "No se pudo modificar el turno." }); }
     }

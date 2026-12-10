@@ -1,0 +1,293 @@
+@model Firebase.Models.InformeVista
+@using Firebase.Utils
+@{
+    ViewData["Title"] = "Informes analíticos";
+    var minDate = Model.FechaMinimaDisponible?.ToString("yyyy-MM-dd");
+    var maxDate = (Model.HoyArgentina != default ? Model.HoyArgentina : DateTime.Today).ToString("yyyy-MM-dd");
+    var tituloInforme = ReporteFormatoHelper.TituloInforme(Model.Tipo);
+    var lavadero = string.IsNullOrWhiteSpace(Model.NombreLavadero) ? "LavaFácil" : Model.NombreLavadero;
+    var generadoPor = string.IsNullOrWhiteSpace(Model.GeneradoPor) ? "Administrador" : Model.GeneradoPor;
+    var emitidoArt = ReporteFormatoHelper.FormatearFechaHoraArgentina(Model.GeneradoEnUtc == default ? DateTime.UtcNow : Model.GeneradoEnUtc);
+    var totalRegistros = Model.Tipo switch
+    {
+        "demanda" => Model.Demanda.Paquetes.Length + Model.Demanda.Servicios.Length,
+        "agenda" => Model.Turnos.Length,
+        "pagos" => Model.Pagos.Length,
+        "lavados" => Model.Lavados.Length,
+        "visitas" => Model.Visitas.Length,
+        "consumo" => Model.Consumos.Length,
+        "desvios" => Model.Desvios.Length + Model.Justificaciones.Length,
+        _ => Model.Balances.Length
+    };
+    const string tablaClases = "w-full text-sm text-left text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 [&_caption]:text-left [&_caption]:text-sm [&_caption]:font-semibold [&_caption]:text-gray-700 [&_caption]:dark:text-gray-200 [&_caption]:mb-2 [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3";
+    const string theadClases = "text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-300";
+    const string tbodyClases = "divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800";
+}
+<section class="p-4 bg-white dark:bg-gray-800 dark:text-white rounded-lg">
+    <div class="flex flex-col gap-6">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-gray-200 dark:border-gray-700 pb-4">
+            <div>
+                <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Informes analíticos</h1>
+                <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Generá vistas previas del período y exportalas a PDF o Excel con encabezado oficial.</p>
+            </div>
+            <a asp-controller="Reportes" asp-action="Index" asp-route-desde="@Model.Desde.ToString("yyyy-MM-dd")" asp-route-hasta="@Model.Hasta.ToString("yyyy-MM-dd")" class="app-button app-button--secondary">Volver al panel</a>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <form method="get" data-date-filter-form data-min-date="@minDate" data-max-date="@maxDate" class="xl:col-span-2 flex flex-col gap-3 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-700">
+                <div class="flex flex-wrap items-end gap-4">
+                    <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                        <label for="tipo">Tipo de informe</label>
+                        <select id="tipo" name="tipo" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                            <option value="demanda" selected="@(Model.Tipo == "demanda")">Demanda de servicios</option>
+                            <option value="agenda" selected="@(Model.Tipo == "agenda")">Agenda y asistencia</option>
+                            <option value="pagos" selected="@(Model.Tipo == "pagos")">Pagos registrados</option>
+                            <option value="lavados" selected="@(Model.Tipo == "lavados")">Lavados finalizados</option>
+                            <option value="visitas" selected="@(Model.Tipo == "visitas")">Frecuencia de visitas</option>
+                            <option value="consumo" selected="@(Model.Tipo == "consumo")">Consumo por orden y servicio</option>
+                            <option value="inventario" selected="@(Model.Tipo == "inventario")">Balance de inventario</option>
+                            <option value="desvios" selected="@(Model.Tipo == "desvios")">Desvíos confirmados y justificaciones de consumo</option>
+                        </select>
+                    </div>
+                    <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                        <label for="desde">Desde</label>
+                        <input id="desde" name="desde" type="date" min="@minDate" max="@maxDate" value="@Model.Desde.ToString("yyyy-MM-dd")" required class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                    </div>
+                    <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                        <label for="hasta">Hasta</label>
+                        <input id="hasta" name="hasta" type="date" min="@minDate" max="@maxDate" value="@Model.Hasta.ToString("yyyy-MM-dd")" required class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                    </div>
+                    <button type="submit" class="app-button app-button--primary">Generar vista previa</button>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span class="text-gray-500 dark:text-gray-400">Atajos:</span>
+                    <button type="button" data-date-preset="este-mes" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Este mes</button>
+                    <button type="button" data-date-preset="7d" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Últimos 7 días</button>
+                    <button type="button" data-date-preset="30d" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Últimos 30 días</button>
+                    <button type="button" data-date-preset="mes-anterior" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Mes anterior</button>
+                    @if (Model.FechaMinimaDisponible.HasValue)
+                    {
+                        <button type="button" data-date-preset="todo" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Todo el historial</button>
+                        <span class="text-gray-500 dark:text-gray-400 ml-auto">Primer registro: @Model.FechaMinimaDisponible.Value.ToString("dd/MM/yyyy")</span>
+                    }
+                </div>
+                <p data-date-filter-error role="alert" class="hidden text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2"></p>
+            </form>
+
+            @if (Model.ExportacionToken != null)
+            {
+                <form asp-action="Exportar" method="post" class="flex flex-wrap items-end justify-between gap-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
+                    <input type="hidden" name="token" value="@Model.ExportacionToken" />
+                    <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                        <label for="formato">Formato de exportación</label>
+                        <select id="formato" name="formato" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                            <option value="pdf">PDF (A4 apaisado)</option>
+                            <option value="excel">Excel (.xlsx)</option>
+                        </select>
+                    </div>
+                    <button type="submit" class="app-button app-button--success gap-2">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V3" /></svg>
+                        Confirmar exportación
+                    </button>
+                </form>
+            }
+        </div>
+
+        <article class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-sm overflow-hidden">
+            <header class="p-5 bg-gray-50 dark:bg-gray-700/40 border-b-2 border-blue-600 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <div>
+                    <p class="text-sm font-semibold text-blue-700 dark:text-blue-400">@lavadero</p>
+                    <h2 class="text-xl font-bold text-gray-900 dark:text-white">@tituloInforme</h2>
+                </div>
+                <dl class="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-1 text-xs text-gray-600 dark:text-gray-300">
+                    <div><dt class="font-semibold text-gray-800 dark:text-gray-100">Período</dt><dd class="tabular-nums">@Model.Desde.ToString("dd/MM/yyyy") al @Model.Hasta.ToString("dd/MM/yyyy")</dd></div>
+                    <div><dt class="font-semibold text-gray-800 dark:text-gray-100">Generado por</dt><dd>@generadoPor</dd></div>
+                    <div><dt class="font-semibold text-gray-800 dark:text-gray-100">Fecha de emisión</dt><dd class="tabular-nums">@emitidoArt ART</dd></div>
+                </dl>
+            </header>
+
+            <div class="p-5 space-y-6">
+                @if (Model.Tipo == "demanda")
+                {
+                    var totalPaq = Model.Demanda.Paquetes.Sum(x => x.Cantidad);
+                    var totalServ = Model.Demanda.Servicios.Sum(x => x.Cantidad);
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        @foreach (var seccion in new[] { (Nombre: "Paquetes registrados", Items: Model.Demanda.Paquetes, Total: totalPaq), (Nombre: "Servicios realizados", Items: Model.Demanda.Servicios, Total: totalServ) })
+                        {
+                            <div class="space-y-3">
+                                <h3 class="text-base font-semibold text-gray-900 dark:text-white">@seccion.Nombre</h3>
+                                @if (!seccion.Items.Any())
+                                {
+                                    <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                                        <p>No hay datos para los filtros seleccionados.</p>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="overflow-x-auto" tabindex="0" role="region" aria-label="@seccion.Nombre"><table class="@tablaClases"><caption>@seccion.Nombre</caption><thead class="@theadClases"><tr><th scope="col">Nombre</th><th scope="col" class="text-right">Cantidad</th><th scope="col" class="text-right">Proporción</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in seccion.Items) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="font-medium text-gray-900 dark:text-white">@fila.Nombre</td><td class="text-right tabular-nums">@fila.Cantidad</td><td class="text-right tabular-nums">@ReporteFormatoHelper.FormatearPorcentaje(fila.Cantidad, seccion.Total)</td></tr> }</tbody></table></div>
+                                }
+                            </div>
+                        }
+                    </div>
+                    <div class="space-y-3">
+                        <h3 class="text-base font-semibold text-gray-900 dark:text-white">Detalle por orden</h3>
+                        @if (!Model.Demanda.Detalle.Any())
+                        {
+                            <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                                <p>No hay datos para los filtros seleccionados.</p>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Detalle por orden"><table class="@tablaClases"><caption>Detalle por orden</caption><thead class="@theadClases"><tr><th scope="col">Vehículo / Orden</th><th scope="col">Cliente</th><th scope="col">Categoría</th><th scope="col">Ítem</th><th scope="col" class="text-right">Cantidad</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in Model.Demanda.Detalle) { var etiquetaOrden = !string.IsNullOrWhiteSpace(fila.VehiculoDescripcion) ? fila.VehiculoDescripcion : fila.LavadoId; <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="font-medium text-gray-900 dark:text-white">@if (User.TienePermiso("Lavados.Consultar")) { <a asp-controller="Lavados" asp-action="Detalle" asp-route-id="@fila.LavadoId" class="text-blue-700 dark:text-blue-400 hover:underline">@etiquetaOrden</a> } else { @etiquetaOrden }</td><td>@(fila.ClienteNombre ?? "Cliente desconocido")</td><td><span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium @(fila.Categoria == "Paquete" ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200" : "bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200")">@fila.Categoria</span></td><td>@(fila.ItemNombre ?? fila.ItemId)</td><td class="text-right tabular-nums">@fila.Cantidad</td></tr> }</tbody></table></div>
+                        }
+                    </div>
+                    <details class="text-xs text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                        <summary class="cursor-pointer font-medium text-gray-700 dark:text-gray-200">Notas técnicas de cobertura</summary>
+                        <p class="mt-2">@Model.AvisoDemanda</p>
+                    </details>
+                }
+                else if (Model.Tipo == "agenda")
+                {
+                    @if (!Model.Turnos.Any())
+                    {
+                        <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                            <p>No hay datos para los filtros seleccionados.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Agenda y asistencia"><table class="@tablaClases"><caption>Agenda y asistencia</caption><thead class="@theadClases"><tr><th scope="col">Inicio (ART)</th><th scope="col">Cliente</th><th scope="col">Vehículo</th><th scope="col">Estado</th><th scope="col">Acción</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in Model.Turnos) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="tabular-nums whitespace-nowrap">@ReporteFormatoHelper.FormatearFechaHoraArgentina(fila.Inicio)</td><td class="font-medium text-gray-900 dark:text-white">@(fila.ClienteNombre ?? "Cliente desconocido")</td><td>@(fila.VehiculoDescripcion ?? fila.Id)</td><td><span class="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium @ReporteFormatoHelper.ClaseBadgeEstadoTurno(fila.Estado)">@ReporteFormatoHelper.FormatearEstadoTurno(fila.Estado)</span></td><td>@if (User.TienePermiso("Turnos.Consultar")) { <a asp-controller="Turnos" asp-action="Detalle" asp-route-id="@fila.Id" class="text-blue-700 dark:text-blue-400 hover:underline text-xs font-medium">Ver turno</a> } else { <span class="text-gray-400 text-xs">—</span> }</td></tr> }</tbody></table></div>
+                    }
+                    <details class="text-xs text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                        <summary class="cursor-pointer font-medium text-gray-700 dark:text-gray-200">Notas técnicas de cobertura</summary>
+                        <p class="mt-2">@Model.AvisoAgenda</p>
+                    </details>
+                }
+                else if (Model.Tipo == "pagos")
+                {
+                    @if (!Model.Pagos.Any())
+                    {
+                        <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                            <p>No hay datos para los filtros seleccionados.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="flex flex-wrap items-center justify-between gap-2 p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg text-sm">
+                            <span class="font-medium text-blue-900 dark:text-blue-200">Total cobrado en el período (@Model.Pagos.Length pagos)</span>
+                            <span class="text-base font-bold text-blue-900 dark:text-white tabular-nums">@ReporteFormatoHelper.FormatearMoneda(Model.Pagos.Sum(p => p.Monto))</span>
+                        </div>
+                        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Pagos registrados"><table class="@tablaClases"><caption>Pagos registrados</caption><thead class="@theadClases"><tr><th scope="col">Fecha (ART)</th><th scope="col">Cliente</th><th scope="col">Vehículo</th><th scope="col">Medio de pago</th><th scope="col" class="text-right">Monto</th><th scope="col">Orden</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in Model.Pagos) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="tabular-nums whitespace-nowrap">@ReporteFormatoHelper.FormatearFechaHoraArgentina(fila.Fecha)</td><td class="font-medium text-gray-900 dark:text-white">@(fila.ClienteNombre ?? "Cliente desconocido")</td><td>@(fila.VehiculoDescripcion ?? fila.Orden)</td><td><span class="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">@fila.Medio</span></td><td class="text-right font-semibold text-gray-900 dark:text-white tabular-nums">@ReporteFormatoHelper.FormatearMoneda(fila.Monto)</td><td>@if (User.TienePermiso("Lavados.Consultar")) { <a asp-controller="Lavados" asp-action="Detalle" asp-route-id="@fila.Orden" class="text-blue-700 dark:text-blue-400 hover:underline text-xs font-medium">Ver orden</a> } else { <span class="text-gray-400 text-xs">—</span> }</td></tr> }</tbody></table></div>
+                    }
+                    <details class="text-xs text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                        <summary class="cursor-pointer font-medium text-gray-700 dark:text-gray-200">Notas técnicas de cobertura</summary>
+                        <p class="mt-2">@Model.AvisoPagos</p>
+                    </details>
+                }
+                else if (Model.Tipo is "lavados" or "visitas")
+                {
+                    @if (Model.Tipo == "lavados")
+                    {
+                        @if (!Model.Lavados.Any())
+                        {
+                            <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                                <p>No hay datos para los filtros seleccionados.</p>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Lavados finalizados"><table class="@tablaClases"><caption>Lavados finalizados</caption><thead class="@theadClases"><tr><th scope="col">Vehículo</th><th scope="col">Cliente</th><th scope="col">Estado</th><th scope="col">Finalización (ART)</th><th scope="col" class="text-right">Importe</th><th scope="col">Orden</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in Model.Lavados) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="font-medium text-gray-900 dark:text-white">@(fila.VehiculoDescripcion ?? fila.Orden)</td><td>@(string.IsNullOrWhiteSpace(fila.ClienteNombre) ? (string.IsNullOrWhiteSpace(fila.ClienteId) ? "Desconocido" : fila.ClienteId) : fila.ClienteNombre)</td><td><span class="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium @ReporteFormatoHelper.ClaseBadgeEstadoLavado(fila.Estado)">@ReporteFormatoHelper.FormatearEstadoLavado(fila.Estado)</span></td><td class="tabular-nums whitespace-nowrap">@ReporteFormatoHelper.FormatearFechaHoraArgentina(fila.Fecha)</td><td class="text-right tabular-nums">@(fila.Precio.HasValue ? ReporteFormatoHelper.FormatearMoneda(fila.Precio.Value) : "—")</td><td>@if (User.TienePermiso("Lavados.Consultar")) { <a asp-controller="Lavados" asp-action="Detalle" asp-route-id="@fila.Orden" class="text-blue-700 dark:text-blue-400 hover:underline text-xs font-medium">Ver orden</a> } else { <span class="text-gray-400 text-xs">—</span> }</td></tr> }</tbody></table></div>
+                        }
+                    }
+                    else
+                    {
+                        @if (!Model.Visitas.Any())
+                        {
+                            <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                                <p>No hay datos para los filtros seleccionados.</p>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Frecuencia de visitas"><table class="@tablaClases"><caption>Frecuencia de visitas</caption><thead class="@theadClases"><tr><th scope="col">Cliente</th><th scope="col" class="text-right">Visitas</th><th scope="col">Vehículo</th><th scope="col">Estado</th><th scope="col">Finalización (ART)</th><th scope="col">Orden</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in Model.Visitas) { foreach (var lavado in Model.Lavados.Where(l => l.ClienteId == fila.ClienteId)) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="font-medium text-gray-900 dark:text-white">@(fila.ClienteNombre ?? lavado.ClienteNombre ?? fila.ClienteId)</td><td class="text-right tabular-nums font-semibold">@fila.Cantidad</td><td>@(lavado.VehiculoDescripcion ?? lavado.Orden)</td><td><span class="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium @ReporteFormatoHelper.ClaseBadgeEstadoLavado(lavado.Estado)">@ReporteFormatoHelper.FormatearEstadoLavado(lavado.Estado)</span></td><td class="tabular-nums whitespace-nowrap">@ReporteFormatoHelper.FormatearFechaHoraArgentina(lavado.Fecha)</td><td>@if (User.TienePermiso("Lavados.Consultar")) { <a asp-controller="Lavados" asp-action="Detalle" asp-route-id="@lavado.Orden" class="text-blue-700 dark:text-blue-400 hover:underline text-xs font-medium">Ver orden</a> } else { <span class="text-gray-400 text-xs">—</span> }</td></tr> } }</tbody></table></div>
+                        }
+                    }
+                    <details class="text-xs text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                        <summary class="cursor-pointer font-medium text-gray-700 dark:text-gray-200">Notas técnicas de cobertura</summary>
+                        <p class="mt-2">@Model.AvisoFinalizados</p>
+                    </details>
+                }
+                else if (Model.Tipo == "desvios")
+                {
+                    <div class="p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-sm text-amber-800 dark:text-amber-200">
+                        <p>@Firebase.Models.InformeVista.LimitacionDesvios</p>
+                    </div>
+                    <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Desvíos de consumo registrados</h3>
+                    @if (!Model.Desvios.Any())
+                    {
+                        <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                            <p>No hay desvíos registrados para los filtros seleccionados.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de desvíos"><table class="@tablaClases"><caption>Desvíos de consumo registrados</caption><thead class="@theadClases"><tr><th scope="col">Fecha (ART)</th><th scope="col">Referencia</th><th scope="col">Insumo</th><th scope="col" class="text-right">Esperado</th><th scope="col" class="text-right">Real</th><th scope="col">Justificación</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in Model.Desvios) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="tabular-nums whitespace-nowrap">@ReporteFormatoHelper.FormatearFechaHoraArgentina(fila.Fecha)</td><td>@(fila.OrdenDescripcion ?? fila.Referencia)</td><td class="font-medium text-gray-900 dark:text-white">@fila.Insumo</td><td class="text-right tabular-nums">@fila.Esperado @fila.Unidad</td><td class="text-right tabular-nums">@fila.Real @fila.Unidad</td><td>@fila.Justificacion</td></tr> }</tbody></table></div>
+                    }
+                    <h3 class="text-lg font-semibold text-gray-900 dark:text-white pt-2">Justificaciones de consumo registradas (desvío no inferido)</h3>
+                    @if (!Model.Justificaciones.Any())
+                    {
+                        <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                            <p>No hay datos para los filtros seleccionados.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de justificaciones"><table class="@tablaClases"><caption>Justificaciones de consumo registradas (desvío no inferido)</caption><thead class="@theadClases"><tr><th scope="col">Fecha (ART)</th><th scope="col">Referencia</th><th scope="col">Insumo</th><th scope="col" class="text-right">Cantidad</th><th scope="col">Justificación</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in Model.Justificaciones) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="tabular-nums whitespace-nowrap">@ReporteFormatoHelper.FormatearFechaHoraArgentina(fila.Fecha)</td><td>@(fila.OrdenDescripcion ?? fila.Referencia)</td><td class="font-medium text-gray-900 dark:text-white">@fila.Insumo</td><td class="text-right tabular-nums">@fila.Cantidad @fila.Unidad</td><td>@fila.Justificacion</td></tr> }</tbody></table></div>
+                    }
+                }
+                else if (Model.Tipo == "consumo")
+                {
+                    @if (!Model.Consumos.Any())
+                    {
+                        <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                            <p>No hay datos para los filtros seleccionados.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de consumos"><table class="@tablaClases"><caption>Consumo por orden y servicio</caption><thead class="@theadClases"><tr><th scope="col">Vehículo / Orden</th><th scope="col">Servicio</th><th scope="col">Insumo</th><th scope="col" class="text-right">Cantidad</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in Model.Consumos) { var etiqueta = !string.IsNullOrWhiteSpace(fila.VehiculoDescripcion) ? fila.VehiculoDescripcion : fila.Orden; <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="font-medium text-gray-900 dark:text-white">@if (User.TienePermiso("Lavados.Consultar")) { <a asp-controller="Lavados" asp-action="Detalle" asp-route-id="@fila.Orden" class="text-blue-700 dark:text-blue-400 hover:underline">@etiqueta</a> } else { @etiqueta }</td><td>@fila.Servicio</td><td>@fila.Insumo</td><td class="text-right tabular-nums">@fila.Cantidad @fila.Unidad</td></tr> }</tbody></table></div>
+                    }
+                }
+                else
+                {
+                    <div class="p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-sm text-amber-800 dark:text-amber-200 space-y-1">
+                        <p>@Firebase.Models.InformeVista.LimitacionInventario</p>
+                        @if (!Model.HayMovimientosInventario)
+                        {
+                            <p>@Firebase.Models.InformeVista.SinMovimientosInventario</p>
+                        }
+                    </div>
+                    @if (!Model.Balances.Any())
+                    {
+                        <div class="p-6 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+                            <p>No hay datos para los filtros seleccionados.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de inventario"><table class="@tablaClases"><caption>Balance de movimientos registrados del período</caption><thead class="@theadClases"><tr><th scope="col">Insumo</th><th scope="col">Unidad</th><th scope="col" class="text-right">Saldo inicial</th><th scope="col" class="text-right">Entradas</th><th scope="col" class="text-right">Salidas</th><th scope="col" class="text-right">Saldo final</th></tr></thead><tbody class="@tbodyClases">@foreach (var fila in Model.Balances) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td class="font-medium text-gray-900 dark:text-white">@fila.Insumo</td><td>@fila.Unidad</td><td class="text-right tabular-nums">@(fila.Inicial?.ToString() ?? "Desconocido")</td><td class="text-right tabular-nums">@fila.Entradas</td><td class="text-right tabular-nums">@fila.Salidas</td><td class="text-right font-semibold text-gray-900 dark:text-white tabular-nums">@(fila.Final?.ToString() ?? "Desconocido")</td></tr> }</tbody></table></div>
+                    }
+                }
+            </div>
+
+            <footer class="px-5 py-3 bg-gray-50 dark:bg-gray-700/40 border-t border-gray-200 dark:border-gray-700 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
+                <span>@lavadero · @tituloInforme · @totalRegistros registro(s)</span>
+                <span>Página 1 de 1 (vista previa) · Generado por @generadoPor</span>
+            </footer>
+        </article>
+    </div>
+</section>
+@section Scripts {
+    <script src="~/js/reportes-dashboard.js" asp-append-version="true"></script>
+}

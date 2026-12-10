@@ -2,7 +2,7 @@
 @{
     var edit = Model != null && !string.IsNullOrWhiteSpace(Model.Id);
     string formAction = Url.Action("ActualizarVehiculoAjax", "Vehiculo");
-    string submitText = "Guardar";
+    string submitText = edit ? "Guardar" : "Agregar";
     string clearText = "Cancelar";
     var puedeCrearTipoVehiculo = User.TieneAlgunPermiso("Vehiculos.Crear", "Servicios.Crear");
     var puedeEliminarTipoVehiculo = User.TieneAlgunPermiso("Vehiculos.Modificar", "Vehiculos.Eliminar", "Servicios.Modificar", "Servicios.Eliminar");

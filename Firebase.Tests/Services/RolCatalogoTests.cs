@@ -15,8 +15,8 @@ namespace Firebase.Tests.Services
         [Fact]
         public void TodosLosPermisos_ShouldHave39UniqueKeys()
         {
-            Assert.Equal(39, RolCatalogo.TodosLosPermisos.Count);
-            Assert.Equal(39, RolCatalogo.TodosLosPermisos.Distinct().Count());
+            Assert.Equal(41, RolCatalogo.TodosLosPermisos.Count);
+            Assert.Equal(41, RolCatalogo.TodosLosPermisos.Distinct().Count());
         }
 
         [Theory]
@@ -123,6 +123,7 @@ namespace Firebase.Tests.Services
                 "Servicios.Consultar", "Paquetes.Consultar",
                 "Lavados.Consultar", "Lavados.Crear", "Lavados.Modificar",
                 "Turnos.Consultar", "Turnos.Crear", "Turnos.Modificar", "Turnos.Cancelar"
+                , "Reportes.Consultar", "PagosReportes.Consultar"
             }, empleado.Permisos.Where(p => !p.StartsWith("Insumos.")));
         }
 
@@ -152,6 +153,33 @@ namespace Firebase.Tests.Services
         }
 
         [LocalFirestoreFact]
+        public async Task Inicializacion_PreservaPermisosReportesYReparaSoloCriticosDelAdministrador()
+        {
+            var db = new FirestoreDbBuilder { ProjectId = "demo-rol-reportes-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+            var admin = db.Collection("roles").Document("admin-existing");
+            var empleado = db.Collection("roles").Document("employee-existing");
+            var custom = db.Collection("roles").Document("custom-existing");
+            await admin.SetAsync(new Dictionary<string, object> { ["Nombre"] = "Administrador", ["Estado"] = "Activo", ["Permisos"] = new[] { "Reportes.Consultar", "Clientes.Consultar" } });
+            await empleado.SetAsync(new Dictionary<string, object> { ["Nombre"] = "Empleado", ["Estado"] = "Activo", ["Permisos"] = new[] { "PagosReportes.Consultar" } });
+            await custom.SetAsync(new Dictionary<string, object> { ["Nombre"] = "Especial", ["Estado"] = "Activo", ["Permisos"] = new[] { "Reportes.Consultar" } });
+            var beforeEmpleado = await empleado.GetSnapshotAsync();
+            var beforeCustom = await custom.GetSnapshotAsync();
+            using var cache = new MemoryCache(new MemoryCacheOptions());
+            var service = new RolService(db, cache);
+            await service.AsegurarRolesBaseAsync();
+            var afterAdmin = await admin.GetSnapshotAsync();
+            Assert.Equal(RolCatalogo.NormalizarPermisos(new[] { "Reportes.Consultar", "Clientes.Consultar" }.Concat(RolCatalogo.PermisosCriticosAdministrador)), afterAdmin.GetValue<List<string>>("Permisos"));
+            foreach (var before in new[] { beforeEmpleado, beforeCustom })
+            {
+                var after = await before.Reference.GetSnapshotAsync();
+                Assert.Equal(before.UpdateTime, after.UpdateTime);
+                Assert.Equal(before.GetValue<List<string>>("Permisos"), after.GetValue<List<string>>("Permisos"));
+            }
+            Assert.Equal(new[] { "PagosReportes.Consultar" }, await service.ObtenerPermisosRolAsync("Empleado"));
+            Assert.Equal(new[] { "Reportes.Consultar" }, await service.ObtenerPermisosRolAsync("Especial"));
+        }
+
+        [LocalFirestoreFact]
         public async Task Inicializacion_RolesNuevosRecibenPermisosTurnos()
         {
             var db = new FirestoreDbBuilder { ProjectId = "demo-rol-new-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
@@ -172,12 +200,12 @@ namespace Firebase.Tests.Services
             var admin = RolCatalogo.RolesBase.Single(r => r.Nombre == "Administrador");
             var empleado = RolCatalogo.RolesBase.Single(r => r.Nombre == "Empleado");
 
-            Assert.Equal(39, admin.Permisos.Count);
+            Assert.Equal(41, admin.Permisos.Count);
             Assert.Equal(new[] { "Turnos.Consultar", "Turnos.Crear", "Turnos.Modificar", "Turnos.Cancelar" },
                 admin.Permisos.Where(p => p.StartsWith("Turnos.")));
             Assert.Equal(new[] { "Turnos.Consultar", "Turnos.Crear", "Turnos.Modificar", "Turnos.Cancelar" },
                 empleado.Permisos.Where(p => p.StartsWith("Turnos.")));
-            Assert.Equal(17, empleado.Permisos.Count);
+            Assert.Equal(19, empleado.Permisos.Count);
             Assert.DoesNotContain(empleado.Permisos, p => p.StartsWith("Roles."));
             Assert.All(RolCatalogo.PermisosCriticosAdministrador, p => Assert.Contains(p, admin.Permisos));
         }

@@ -46,5 +46,8 @@ public class TurnoBookingToleranceIntegrationTests
             Assert.True(await service.Reservar(request));
             Assert.Equal(saved, await State());
         }
+        await config.UpdateAsync("ToleranciaLlegadaTurnosMinutos", 0);
+        Assert.False(await service.Reservar(request with { Id = "unavailable", ClaveIdempotencia = "unavailable", InicioUtc = request.InicioUtc.AddMinutes(1) }));
+        Assert.Equal(saved, await State());
     }
 }

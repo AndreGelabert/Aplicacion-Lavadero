@@ -46,9 +46,9 @@ public sealed class ConfiguracionStockIntegrationTests
         var insumos = new InsumoService(db);
         foreach (var (name, amount, minimum) in new[] { ("Igual", 10.0, 10m), ("Menor", 9.0, 10m), ("Umbral", 25.0, 10m), ("Fuera", 25.01, 10m), ("MinimoCero", 0.0, 0m) })
         {
-            var item = new Insumo { Nombre = name, StockMinimo = minimum };
+            var item = new Insumo { Nombre = name, StockMinimo = minimum == 0 ? 1 : minimum, CantidadReabastecimiento = 1 };
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
-            await db.Collection("insumos").Document(item.Id).UpdateAsync("StockActual", amount);
+            await db.Collection("insumos").Document(item.Id).UpdateAsync(new Dictionary<string, object> { ["StockActual"] = amount, ["StockMinimo"] = (double)minimum });
         }
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
@@ -343,7 +343,7 @@ public sealed class ConfiguracionStockIntegrationTests
         var db = new FirestoreDbBuilder { ProjectId = "demo-stock-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
         await db.Collection("configuracion").Document("system_config").SetAsync(new Dictionary<string, object> { ["NombreLavadero"] = "Lavadero histórico" });
         var items = new InsumoService(db);
-        var item = new Insumo { Nombre = "Alerta histórica", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 10 };
+        var item = new Insumo { Nombre = "Alerta histórica", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 10, CantidadReabastecimiento = 1 };
         Assert.True((await items.Guardar(item, true)).EsExitoso);
         await db.Collection("insumos").Document(item.Id).UpdateAsync("StockActual", 12.0);
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });

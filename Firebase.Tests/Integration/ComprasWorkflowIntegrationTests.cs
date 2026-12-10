@@ -223,11 +223,14 @@ public sealed class ComprasWorkflowIntegrationTests
     {
         var antes = (await compras.ObtenerSolicitudes()).Select(s => s.Id).ToHashSet();
         Assert.True((await compras.CrearSolicitudes(new() { solicitud.ProveedorId }, solicitud.Items, solicitud.Notas)).EsExitoso);
-        return Assert.Single((await compras.ObtenerSolicitudes()).Where(s => !antes.Contains(s.Id)));
+        var creada = Assert.Single((await compras.ObtenerSolicitudes()).Where(s => !antes.Contains(s.Id)));
+        Assert.True((await compras.MarcarEmailSolicitudEnviado(creada.Id)).EsExitoso);
+        return creada;
     }
 
     private static async Task Responder(ComprasService compras, SolicitudCotizacion solicitud)
     {
+        if (!solicitud.EmailEnviado) Assert.True((await compras.MarcarEmailSolicitudEnviado(solicitud.Id)).EsExitoso);
         var respuesta = new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "2", Items = solicitud.Items.Select(x => new OrdenCompraItem { InsumoId = x.InsumoId, PrecioUnitario = 5 }).ToList() };
         Assert.True((await compras.RegistrarRespuesta(respuesta)).EsExitoso);
     }
@@ -1170,6 +1173,7 @@ public sealed class ComprasWorkflowIntegrationTests
         var compras = new ComprasService(db);
         Assert.True((await compras.CrearSolicitudes(new() { "p" }, new() { new() { InsumoId = "i", Cantidad = 1000m } }, null)).EsExitoso);
         var solicitud = Assert.Single(await compras.ObtenerSolicitudes());
+        Assert.True((await compras.MarcarEmailSolicitudEnviado(solicitud.Id)).EsExitoso);
 
         var respuesta = new CotizacionRespuesta
         {
@@ -1217,6 +1221,7 @@ public sealed class ComprasWorkflowIntegrationTests
         // Caso 1: todos responden sin disponibilidad -> cancelación automática
         foreach (var s in sols)
         {
+            Assert.True((await compras.MarcarEmailSolicitudEnviado(s.Id)).EsExitoso);
             var r = await compras.RegistrarRespuesta(new CotizacionRespuesta
             {
                 SolicitudId = s.Id,
@@ -1242,6 +1247,7 @@ public sealed class ComprasWorkflowIntegrationTests
             },
             null);
         var sol2 = Assert.Single(creacion2.Solicitudes!);
+        Assert.True((await compras.MarcarEmailSolicitudEnviado(sol2.Id)).EsExitoso);
         Assert.True((await compras.RegistrarRespuesta(new CotizacionRespuesta
         {
             SolicitudId = sol2.Id,

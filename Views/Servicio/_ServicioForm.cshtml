@@ -11,6 +11,10 @@
     var tiposReceta = (ViewBag.TiposInsumoDisponibles as List<Firebase.Models.TipoInsumo>) ?? new List<Firebase.Models.TipoInsumo>();
     // The service creates random IDs; legacy Herramienta records can lack EsProtegido.
     var tiposHerramientaIds = tiposReceta.Where(t => t.EsInsumoReutilizable()).Select(t => t.Id).ToArray();
+    var hoyArgentina = Firebase.Utils.TimeZoneHelper.ConvertirUtcAZonaApp(DateTime.UtcNow).ToString("yyyy-MM-dd");
+    var programarPrecio = ViewBag.ProgramarPrecio as bool? == true;
+    var fechaVigenciaPrecio = ViewBag.FechaVigenciaPrecio as string ?? string.Empty;
+    var horaVigenciaPrecio = ViewBag.HoraVigenciaPrecio as string ?? "00:00";
 }
 <form id="servicio-form" data-validate="true" data-edit="@edit" method="post" action="@formAction" onsubmit="return submitServicioAjax(this);">
     @Html.AntiForgeryToken()
@@ -39,6 +43,36 @@
                    value="@(Model?.Precio.ToString(System.Globalization.CultureInfo.InvariantCulture))"
                    min="0" step="100" required />
             <span asp-validation-for="Precio" class="text-red-600 text-xs"></span>
+            @if (edit)
+            {
+                <div class="mt-2 space-y-2">
+                    <label class="inline-flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
+                        <input type="checkbox" name="ProgramarPrecio" id="ProgramarPrecio" value="true"
+                               @(programarPrecio ? "checked" : "")
+                               class="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600" />
+                        <span>Programar cambio de precio a futuro</span>
+                    </label>
+                    <div id="precio-programado-fields" class="@(programarPrecio ? "" : "hidden") p-2.5 rounded-lg bg-gray-50 dark:bg-gray-700/60 border border-gray-200 dark:border-gray-600 space-y-2">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                                <label for="FechaVigenciaPrecio" class="block mb-1 text-xs font-medium text-gray-700 dark:text-gray-300">Fecha de vigencia</label>
+                                <input type="date" name="FechaVigenciaPrecio" id="FechaVigenciaPrecio" min="@hoyArgentina" value="@fechaVigenciaPrecio"
+                                       class="bg-white border border-gray-300 text-gray-900 text-xs rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                            </div>
+                            <div>
+                                <label for="HoraVigenciaPrecio" class="block mb-1 text-xs font-medium text-gray-700 dark:text-gray-300">Hora (Arg.)</label>
+                                <input type="time" name="HoraVigenciaPrecio" id="HoraVigenciaPrecio" value="@horaVigenciaPrecio"
+                                       class="bg-white border border-gray-300 text-gray-900 text-xs rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                            </div>
+                        </div>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">Solo aplica al precio; los demás cambios se guardan de inmediato.</p>
+                        @if (ViewData.ModelState.TryGetValue("FechaVigenciaPrecio", out var fechaEntry) && fechaEntry.Errors.Count > 0)
+                        {
+                            <span class="text-red-600 text-xs block">@fechaEntry.Errors[0].ErrorMessage</span>
+                        }
+                    </div>
+                </div>
+            }
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
         <div class="min-w-0">

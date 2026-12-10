@@ -18,6 +18,8 @@ public class TurnoOfertaSweepIntegrationTests
         await db.Collection("turnos").Document("cancelled").SetAsync(Booking("cancelled", Vacancy));
         await db.Collection("configuracion").Document("system_config").SetAsync(new Configuracion());
         await new TurnoService(db).Cancelar("cancelled");
+        foreach (var id in new[] { "near", "later" })
+            await db.Collection("clientes").Document(id).SetAsync(new { Id = id, Estado = "Activo", Email = "owner@example.invalid" });
         await db.Collection("turnos").Document("near").SetAsync(Booking("near", Vacancy.AddDays(1)));
         await db.Collection("turnos").Document("later").SetAsync(Booking("later", Vacancy.AddDays(2)));
         var now = Vacancy.AddDays(-1);
@@ -64,6 +66,8 @@ public class TurnoOfertaSweepIntegrationTests
         await db.Collection("turnos").Document("cancelled").SetAsync(Booking("cancelled", Vacancy));
         await db.Collection("configuracion").Document("system_config").SetAsync(new Configuracion());
         await new TurnoService(db).Cancelar("cancelled");
+        foreach (var id in new[] { "near", "later" })
+            await db.Collection("clientes").Document(id).SetAsync(new { Id = id, Estado = "Activo", Email = "owner@example.invalid" });
         await db.Collection("turnos").Document("near").SetAsync(Booking("near", Vacancy.AddDays(1)));
         await db.Collection("turnos").Document("later").SetAsync(Booking("later", Vacancy.AddDays(2)));
         var now = Vacancy.AddDays(-1);
@@ -89,6 +93,7 @@ public class TurnoOfertaSweepIntegrationTests
         await db.Collection("configuracion").Document("system_config").SetAsync(new Configuracion());
         await db.Collection("turnos").Document("cancelled").SetAsync(Booking("cancelled", Vacancy));
         await new TurnoService(db).Cancelar("cancelled");
+        await db.Collection("clientes").Document("candidate").SetAsync(new { Id = "candidate", Estado = "Activo", Email = "owner@example.invalid" });
         await db.Collection("turnos").Document("candidate").SetAsync(Booking("candidate", Vacancy.AddDays(1)));
         var bad = db.Collection("turno_cascadas").Document("!");
         await bad.SetAsync(new { ContinuationState = "Pendiente", CancelledAppointmentId = "missing" });
@@ -170,6 +175,7 @@ public class TurnoOfertaSweepIntegrationTests
         await db.Collection("turnos").Document("cancelled").SetAsync(Booking("cancelled", Vacancy));
         await db.Collection("configuracion").Document("system_config").SetAsync(new Configuracion { RespuestaOfertaAdelantoMinutos = 0 });
         await new TurnoService(db).Cancelar("cancelled");
+        await db.Collection("clientes").Document("candidate").SetAsync(new { Id = "candidate", Estado = "Activo", Email = "owner@example.invalid" });
         await db.Collection("turnos").Document("candidate").SetAsync(Booking("candidate", Vacancy.AddDays(1)));
         var cascade = Assert.Single((await db.Collection("turno_cascadas").GetSnapshotAsync()).Documents);
         var sweep = new TurnoOfertaSweep(db, NullLogger<TurnoOfertaSweep>.Instance);

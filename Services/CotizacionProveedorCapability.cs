@@ -265,7 +265,7 @@ public sealed class CotizacionProveedorCapability(FirestoreDb db, TimeProvider? 
 
     private static bool CapacidadValida(DocumentSnapshot capSnap, SolicitudCotizacion solicitud, string tokenHash, DateTime now)
     {
-        if (solicitud.Estado != "Pendiente") return false;
+        if (solicitud.Estado != "Pendiente" || !solicitud.EmailEnviado) return false;
         if (!capSnap.TryGetValue<string>("Hash", out var storedHash) ||
             !capSnap.TryGetValue<string>("SolicitudId", out var storedSolId) ||
             !capSnap.TryGetValue<string>("ProveedorId", out var storedProvId) ||
@@ -287,9 +287,18 @@ public sealed class CotizacionProveedorLinkService
     private readonly string? origin;
 
     public CotizacionProveedorLinkService(CotizacionProveedorCapability capability, IConfiguration configuration)
-        : this(capability, configuration["Insumos:PublicOrigin"] ?? configuration["TurnoOffer:Origin"])
+        : this(capability, ResolverOrigenPublico(configuration))
     {
     }
+
+    private static string? ResolverOrigenPublico(IConfiguration configuration) =>
+        new[]
+        {
+            configuration["APP_URL"],
+            configuration["FRONTEND_URL"],
+            configuration["Insumos:PublicOrigin"],
+            configuration["TurnoOffer:Origin"]
+        }.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
 
     public CotizacionProveedorLinkService(CotizacionProveedorCapability? capability, string? origin)
     {

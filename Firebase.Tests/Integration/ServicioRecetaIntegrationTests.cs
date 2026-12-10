@@ -199,8 +199,9 @@ public sealed class ServicioRecetaIntegrationTests
         var tipo = new TipoInsumo { Nombre = "Jabon original", Categoria = "Volumen", UnidadResumen = "l" };
         Assert.True((await tipos.Guardar(tipo, true, actor)).EsExitoso);
         var insumos = new InsumoService(db);
-        var insumo = new Insumo { Nombre = "Producto original", TipoId = tipo.Id, Tipo = tipo.Nombre, UnidadMedida = "l" };
-        Assert.True((await insumos.GuardarConAuditoria(insumo, true, actor)).Resultado.EsExitoso);
+        var insumo = new Insumo { Nombre = "Producto original", TipoId = tipo.Id, Tipo = tipo.Nombre, UnidadMedida = "l", StockMinimo = 1, StockMaximo = 5 };
+        var creacionInsumo = (await insumos.GuardarConAuditoria(insumo, true, actor)).Resultado;
+        Assert.True(creacionInsumo.EsExitoso, creacionInsumo.MensajeError);
         var service = new ServicioService(db);
         var servicio = Nuevo();
         servicio.Etapas.Add(new Etapa { Id = "etapa", Nombre = "Limpieza", Receta = new() {
@@ -257,8 +258,9 @@ public sealed class ServicioRecetaIntegrationTests
         var tipo = new TipoInsumo { Nombre = "Jabon", Categoria = "Volumen", UnidadResumen = "l" };
         Assert.True((await tipos.Guardar(tipo, true, actor)).EsExitoso);
         var insumos = new InsumoService(db);
-        var insumo = new Insumo { Nombre = "Producto", TipoId = tipo.Id, Tipo = tipo.Nombre, UnidadMedida = "l" };
-        Assert.True((await insumos.GuardarConAuditoria(insumo, true, actor)).Resultado.EsExitoso);
+        var insumo = new Insumo { Nombre = "Producto", TipoId = tipo.Id, Tipo = tipo.Nombre, UnidadMedida = "l", StockMinimo = 1, StockMaximo = 5 };
+        var creacionInsumo = (await insumos.GuardarConAuditoria(insumo, true, actor)).Resultado;
+        Assert.True(creacionInsumo.EsExitoso, creacionInsumo.MensajeError);
         var stock = new StockService(db);
         Assert.True((await stock.Ajustar(insumo.Id, 1m, true, "Ingreso", "snapshot-test")).EsExitoso);
         var servicios = new ServicioService(db);

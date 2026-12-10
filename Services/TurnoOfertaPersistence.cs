@@ -58,8 +58,14 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
     private static void ValidatePendingBooking(TurnoOferta item, Turno turno)
     {
         if (turno.Id != item.AppointmentId || turno.Validar().Count != 0 || turno.Estado != "Pendiente" ||
-            !ValidId(turno.ClienteId) || turno.ClienteId != item.ClienteId || turno.InicioUtc != item.OriginalUtc ||
-            !Utc(item.ProposedUtc) || !Utc(item.ProposedEndUtc) || item.ProposedEndUtc <= item.ProposedUtc ||
+            !ValidId(turno.ClienteId) || turno.ClienteId != item.ClienteId || turno.InicioUtc != item.OriginalUtc)
+            throw new InvalidOperationException("Oferta incompatible con el turno.");
+        ValidateOfferDuration(item, turno);
+    }
+
+    private static void ValidateOfferDuration(TurnoOferta item, Turno turno)
+    {
+        if (!Utc(item.ProposedUtc) || !Utc(item.ProposedEndUtc) || item.ProposedEndUtc <= item.ProposedUtc ||
             item.ProposedEndUtc.Ticks - item.ProposedUtc.Ticks != turno.FinUtc.Ticks - turno.InicioUtc.Ticks)
             throw new InvalidOperationException("Oferta incompatible con el turno.");
     }
@@ -722,6 +728,7 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
             var turno = appointment.ConvertTo<Turno>();
             if (turno.Id != item.AppointmentId || !ValidId(turno.ClienteId) || turno.ClienteId != item.ClienteId)
                 throw new InvalidOperationException("Oferta incompatible con el turno.");
+            ValidateOfferDuration(item, turno);
             if (ledger.Exists) throw new InvalidOperationException("Horario ya ofrecido.");
             if (session != null) ConsumeWhatsApp(tx, session, capability!);
             if (emailAuth != null) ConsumeEmail(tx, emailAuth.Value.Reference, "Reject", offerId, item.AppointmentId);

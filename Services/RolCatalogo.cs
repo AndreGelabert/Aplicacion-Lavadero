@@ -36,6 +36,8 @@ public static class RolCatalogo
         new ModuloPermisos("Personal", "Personal", new[] { Consultar, Modificar }),
         new ModuloPermisos("Configuracion", "Configuración", new[] { Consultar, Modificar }),
         new ModuloPermisos("Auditoria", "Auditoría", new[] { Consultar }),
+        new ModuloPermisos("Reportes", "Estadísticas y reportes", new[] { Consultar }),
+        new ModuloPermisos("PagosReportes", "Historial de pagos", new[] { Consultar }),
         new ModuloPermisos("Roles", "Roles y Permisos", new[] { Consultar, Crear, Modificar, Eliminar })
         ,new ModuloPermisos("Insumos", "Insumos y Stock", new[] { Consultar, Crear, Modificar, Eliminar, "AjustarStock", "Recepcionar", "Kardex" })
     };
@@ -76,7 +78,7 @@ public static class RolCatalogo
                 "Servicios.Consultar", "Paquetes.Consultar",
                 "Lavados.Consultar", "Lavados.Crear", "Lavados.Modificar",
                 "Turnos.Consultar", "Turnos.Crear", "Turnos.Modificar", "Turnos.Cancelar"
-                , "Insumos.Consultar", "Insumos.Recepcionar"
+                , "Insumos.Consultar", "Insumos.Recepcionar", "Reportes.Consultar", "PagosReportes.Consultar"
             })
     };
 

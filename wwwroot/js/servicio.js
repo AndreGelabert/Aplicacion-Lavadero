@@ -59,6 +59,7 @@
             // fallback por si se renombra el módulo
             initializeServiciosPage();
         }
+        window.initPrecioProgramadoForm?.();
     });
 
     // =====================================
@@ -152,16 +153,14 @@
 
             if (searchTimeout) clearTimeout(searchTimeout);
 
-            if (searchTerm === '') {
-                // limpiar estado y volver a la tabla base
-                currentSearchTerm = '';
-                reloadServicioTable(1);
-                return;
-            }
-
             // Debouncing
             searchTimeout = setTimeout(() => {
-                performServerSearch(searchTerm);
+                if (searchTerm === '') {
+                    currentSearchTerm = '';
+                    reloadServicioTable(1, { silent: true });
+                    return;
+                }
+                performServerSearch(searchTerm, { silent: true });
             }, 500);
         });
     }
@@ -169,9 +168,9 @@
     /**
      * Realiza búsqueda en el servidor
      */
-    function performServerSearch(searchTerm = '') {
+    function performServerSearch(searchTerm = '', filterOptions = { silent: true }) {
         currentSearchTerm = searchTerm;
-        return reloadServicioTable(1);
+        return reloadServicioTable(1, filterOptions);
     }
 
     // =====================================
@@ -221,7 +220,7 @@
      * Recarga la tabla de servicios con filtros y ordenamiento actuales
      * @param {number} page - Número de página
      */
-    function reloadServicioTable(page) {
+    function reloadServicioTable(page, filterOptions = { silent: true }) {
         if (!document.getElementById('servicio-table-container')) return;
         // Obtener filtros actuales del formulario
         const filterForm = document.getElementById('filterForm');
@@ -261,7 +260,7 @@
                 if (typeof initModals === 'function') { initModals(); }
                 if (typeof initDropdowns === 'function') { initDropdowns(); }
             })
-        );
+        , filterOptions);
     }
 
     /**
@@ -1209,6 +1208,7 @@ titleSpan.textContent = isEdit ? 'Editando un Servicio' : 'Registrando un Servic
             protegerTipoServicioEnEdicion();
             renderServicioRecipeList();
             actualizarVisibilidadReceta();
+            window.initPrecioProgramadoForm?.();
 
 const accordionBody = document.getElementById('accordion-flush-body-1');
     const accordionInstance = window.FlowbiteInstances?.getInstance('Accordion', 'accordion-flush');
@@ -1271,10 +1271,11 @@ const accordionBody = document.getElementById('accordion-flush-body-1');
                 protegerTipoServicioEnEdicion(); // AGREGAR ESTA LÍNEA
                 renderServicioRecipeList();
                 actualizarVisibilidadReceta();
+                window.initPrecioProgramadoForm?.();
 
                 if (result.valid) {
                     showServicioMessage('success', result.msg || 'Operación exitosa.', 4000);
-                    reloadServicioTable(1);
+                    reloadServicioTable(1, { silent: false });
                     const formContainer = document.getElementById('servicio-form-container');
                     const accordion = document.getElementById('accordion-flush');
                     if (wasEdit && formContainer?.dataset.canCreate !== 'true') {
@@ -2171,7 +2172,7 @@ const accordionBody = document.getElementById('accordion-flush-body-1');
             if (dd) dd.classList.add('hidden');
 
             // Recargar tabla con nuevos filtros
-            reloadServicioTable(1);
+            reloadServicioTable(1, { silent: false });
 
             // Limpiar query string para evitar acumulación de parámetros
             if (history.replaceState) history.replaceState(null, '', window.location.pathname);

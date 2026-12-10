@@ -74,9 +74,10 @@ public sealed class InsumosPermisosHttpIntegrationTests
         await using var fixture = await Fixture.Start();
         // Quote and award are direct service setup, not HTTP coverage. The sender is fake.
         var insumos = new InsumoService(fixture.Db);
-        var a = new Insumo { Nombre = "A", Tipo = "Quimico" };
-        var b = new Insumo { Nombre = "B", Tipo = "Quimico" };
-        Assert.True((await insumos.Guardar(a, true)).EsExitoso);
+        var a = new Insumo { Nombre = "A", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 5 };
+        var b = new Insumo { Nombre = "B", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 5 };
+        var guardadoA = await insumos.Guardar(a, true);
+        Assert.True(guardadoA.EsExitoso, guardadoA.MensajeError);
         Assert.True((await insumos.Guardar(b, true)).EsExitoso);
         var proveedor = new Proveedor { RazonSocial = "Proveedor", IdentificacionTributaria = "30-00000001-5", Contacto = "1234567890", EmailOrdenes = "p@example.invalid" };
         Assert.True((await new ProveedorService(fixture.Db).Guardar(proveedor, true)).EsExitoso);
@@ -148,8 +149,9 @@ public sealed class InsumosPermisosHttpIntegrationTests
         await using var fixture = await Fixture.Start();
         // Only catalogue setup is direct; all workflow transitions below are HTTP.
         var insumos = new InsumoService(fixture.Db);
-        var insumo = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
-        Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
+        var insumo = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 5 };
+        var guardadoInsumo = await insumos.Guardar(insumo, true);
+        Assert.True(guardadoInsumo.EsExitoso, guardadoInsumo.MensajeError);
         var proveedores = new ProveedorService(fixture.Db);
         var p1 = new Proveedor { RazonSocial = "Proveedor A", IdentificacionTributaria = "30-00000001-5", Contacto = "1234567890", EmailOrdenes = "a@example.invalid" };
         var p2 = new Proveedor { RazonSocial = "Proveedor B", IdentificacionTributaria = "30-00000002-3", Contacto = "1234567891", EmailOrdenes = "b@example.invalid" };

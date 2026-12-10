@@ -10,7 +10,12 @@ internal static class TurnoOfferHostRegistration
     internal static void Add(IServiceCollection services, IConfiguration configuration, bool localEmulators)
     {
         var section = configuration.GetSection("TurnoOffer");
-        var origin = section["Origin"];
+        var origin = new[]
+        {
+            configuration["APP_URL"],
+            configuration["FRONTEND_URL"],
+            section["Origin"]
+        }.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
         if (localEmulators || !bool.TryParse(section["Enabled"], out var enabled) || !enabled ||
             !TimeSpan.TryParse(section["Lease"], CultureInfo.InvariantCulture, out var lease) || lease <= TimeSpan.Zero)
             return;

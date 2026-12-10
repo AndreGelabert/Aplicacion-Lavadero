@@ -37,19 +37,35 @@
     }
 
     const filters = new Map();
-    async function filtrar(key, apply) {
+    const filterResults = new Map();
+    async function filtrar(key, apply, options = {}) {
+        const silent = options?.silent === true;
+        const successMessage = typeof options?.successMessage === 'string' && options.successMessage.trim()
+            ? options.successMessage
+            : 'Filtros aplicados.';
         const previous = filters.get(key);
         if (previous) previous.dismiss();
-        const state = { dismiss: window.Notificaciones.cargando('Aplicando filtros…') };
+        const previousResult = filterResults.get(key);
+        if (previousResult) {
+            previousResult();
+            filterResults.delete(key);
+        }
+        const state = {
+            dismiss: silent ? () => {} : window.Notificaciones.cargando('Aplicando filtros…')
+        };
         filters.set(key, state);
         try {
             await apply();
             if (filters.get(key) !== state) return false;
-            window.Notificaciones.exito('Filtros aplicados.');
+            if (!silent) {
+                const dismissResult = window.Notificaciones.exito(successMessage);
+                if (typeof dismissResult === 'function') filterResults.set(key, dismissResult);
+            }
             return true;
         } catch (error) {
             if (filters.get(key) === state && error.name !== 'AbortError') {
-                window.Notificaciones.error('No se pudieron aplicar los filtros.');
+                const dismissError = window.Notificaciones.error('No se pudieron aplicar los filtros.');
+                if (typeof dismissError === 'function') filterResults.set(key, dismissError);
             }
             return false;
         } finally {

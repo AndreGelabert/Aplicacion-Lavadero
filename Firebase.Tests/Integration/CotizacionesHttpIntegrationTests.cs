@@ -24,7 +24,7 @@ public sealed class CotizacionesHttpIntegrationTests
     {
         var db = new FirestoreDbBuilder { ProjectId = "demo-cotiza-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
         var proveedor = new Proveedor { Id = "p", RazonSocial = "Proveedor", Estado = "Activo" };
-        var solicitud = new SolicitudCotizacion { Id = "s", GrupoId = "g", ProveedorId = "p", Items = new() { new OrdenCompraItem { InsumoId = "i", NombreInsumo = "Jabon", Cantidad = 2 } } };
+        var solicitud = new SolicitudCotizacion { Id = "s", GrupoId = "g", ProveedorId = "p", EmailEnviado = true, Items = new() { new OrdenCompraItem { InsumoId = "i", NombreInsumo = "Jabon", Cantidad = 2 } } };
         proveedor.EmailOrdenes = "p@example.invalid";
         await db.Collection("proveedores").Document("p").SetAsync(proveedor);
         await db.Collection("proveedores").Document("p2").SetAsync(new Proveedor { Id = "p2", RazonSocial = "Segundo", EmailOrdenes = "p2@example.invalid" });

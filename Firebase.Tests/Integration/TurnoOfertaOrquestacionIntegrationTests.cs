@@ -13,6 +13,8 @@ public class TurnoOfertaOrquestacionIntegrationTests
     private static async Task<(FirestoreDb Db, string Cascade)> Setup(bool candidate = true)
     {
         var db = new FirestoreDbBuilder { ProjectId = "demo-orch-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        foreach (var id in new[] { "near", "later" })
+            await db.Collection("clientes").Document(id).SetAsync(new { Id = id, Estado = "Activo", Email = "owner@example.invalid" });
         await db.Collection("turnos").Document("cancelled").SetAsync(Booking("cancelled", Vacancy));
         await db.Collection("configuracion").Document("system_config").SetAsync(new Configuracion());
         await new TurnoService(db).Cancelar("cancelled");

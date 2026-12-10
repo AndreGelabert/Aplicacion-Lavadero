@@ -14,6 +14,8 @@ public class TurnoOfertaSeleccionIntegrationTests
     private static async Task<(FirestoreDb Db, string Cascade)> Setup()
     {
         var db = new FirestoreDbBuilder { ProjectId = "demo-select-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        foreach (var id in new[] { "near", "later", "z-old", "a-new" })
+            await db.Collection("clientes").Document(id).SetAsync(new { Id = id, Estado = "Activo", Email = "owner@example.invalid" });
         await db.Collection("turnos").Document("cancelled").SetAsync(Booking("cancelled", Vacancy));
         await db.Collection("configuracion").Document("system_config").SetAsync(new Configuracion());
         await new TurnoService(db).Cancelar("cancelled");
@@ -137,6 +139,7 @@ public class TurnoOfertaSeleccionIntegrationTests
         var db = new FirestoreDbBuilder { ProjectId = "demo-select-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
         var t = new DateTime(2030, 1, 8, 12, 0, 0, DateTimeKind.Utc);
         Turno Booking(string id, DateTime start) => new() { Id = id, ClienteId = id, Estado = "Pendiente", Origen = "test", ClaveIdempotencia = id, AceptaAdelanto = true, InicioUtc = start, FinUtc = start.AddMinutes(30), Vehiculos = [new() { VehiculoId = "vehicle", CantidadEmpleadosRequeridos = 1, Servicios = [new() { ServicioId = "service", TiempoEstimado = 30 }] }] };
+        await db.Collection("clientes").Document("near").SetAsync(new { Id = "near", Estado = "Activo", Email = "owner@example.invalid" });
         await db.Collection("turnos").Document("cancelled").SetAsync(Booking("cancelled", t));
         await db.Collection("turnos").Document("later").SetAsync(Booking("later", t.AddDays(2)));
         await db.Collection("turnos").Document("near").SetAsync(Booking("near", t.AddDays(1)));

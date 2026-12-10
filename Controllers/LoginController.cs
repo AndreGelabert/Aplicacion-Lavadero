@@ -54,7 +54,7 @@ public class LoginController : Controller
     /// </summary>
     /// <param name="expired">Indica el tipo de expiración de sesión.</param>
     /// <returns>Vista de login.</returns>
-    public IActionResult Index(string? expired = null)
+    public IActionResult Index(string? expired = null, string? verified = null)
     {
         if (!string.IsNullOrEmpty(expired))
         {
@@ -67,7 +67,33 @@ public class LoginController : Controller
             };
         }
 
+        if (string.Equals(verified, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            ViewBag.Success = "Su correo electrónico fue verificado correctamente. Ya puede iniciar sesión.";
+        }
+
         return View();
+    }
+
+    [HttpGet]
+    [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+    public async Task<IActionResult> VerifyEmail(string? oobCode = null, string? mode = null)
+    {
+        if (string.IsNullOrWhiteSpace(oobCode) ||
+            (!string.IsNullOrWhiteSpace(mode) && !string.Equals(mode, "verifyEmail", StringComparison.OrdinalIgnoreCase)))
+        {
+            TempData["Error"] = "El enlace de verificación no es válido o ha expirado.";
+            return Redirect("/login");
+        }
+
+        var result = await _authService.ConfirmEmailVerificationAsync(oobCode);
+        if (!result.IsSuccess)
+        {
+            TempData["Error"] = result.ErrorMessage ?? "El enlace de verificación no es válido o ha expirado.";
+            return Redirect("/login");
+        }
+
+        return Redirect("/login?verified=true");
     }
     #endregion
 

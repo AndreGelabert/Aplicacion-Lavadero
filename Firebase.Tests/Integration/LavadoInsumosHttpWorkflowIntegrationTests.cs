@@ -30,7 +30,7 @@ public sealed class LavadoInsumosHttpWorkflowIntegrationTests
         await f.Seed(1m, false);
         var stock = new StockService(f.Db);
         var antes = await f.Snapshot();
-        await f.Post("IniciarEtapa", new() { ["lavadoId"] = "l", ["servicioId"] = "s", ["etapaId"] = "e", ["seleccionJson"] = "{\"0\":\"insuficiente\"}" }, false, "No se pudo iniciar la etapa. Inténtalo nuevamente.");
+        await f.Post("IniciarEtapa", new() { ["lavadoId"] = "l", ["servicioId"] = "s", ["etapaId"] = "e", ["seleccionJson"] = "{\"0\":\"insuficiente\"}" }, false, "No hay stock suficiente de 'insuficiente' para iniciar la operación.");
         Assert.Equal(antes, await f.Snapshot());
         await f.Post("IniciarEtapa", new() { ["lavadoId"] = "l", ["servicioId"] = "s", ["etapaId"] = "e", ["seleccionJson"] = "{\"0\":\"i\"}" }, true, "Etapa iniciada correctamente.");
         Assert.Equal(1m, (await new InsumoService(f.Db).Obtener("i"))!.StockActual);
@@ -79,7 +79,7 @@ public sealed class LavadoInsumosHttpWorkflowIntegrationTests
         var before = await f.Snapshot();
         var resultado = await f.CrearLote();
         Assert.False(resultado.GetProperty("success").GetBoolean());
-        Assert.Equal("No se pudo crear el lavado. Inténtalo nuevamente.", resultado.GetProperty("message").GetString());
+        Assert.Equal("No hay stock suficiente de 'i' para iniciar la operación.", resultado.GetProperty("message").GetString());
         Assert.Equal(before, await f.Snapshot());
         var stock = new StockService(f.Db);
         Assert.Equal(0.4m, (await new InsumoService(f.Db).Obtener("i"))!.StockActual);
@@ -152,7 +152,7 @@ public sealed class LavadoInsumosHttpWorkflowIntegrationTests
         Assert.Equal(0.25m, (await stock.ObtenerReservasInventario(new[] { "i" }))["i"]);
 
         // Intento de finalizar con desvío (350ml vs 250ml teórica) SIN justificación
-        await f.Post("FinalizarEtapa", new() { ["lavadoId"] = "l", ["servicioId"] = "s", ["etapaId"] = "e", ["consumoRealJson"] = "{\"i\":350}", ["justificacionDesvio"] = "" }, false, "No se pudo finalizar la etapa. Inténtalo nuevamente.");
+        await f.Post("FinalizarEtapa", new() { ["lavadoId"] = "l", ["servicioId"] = "s", ["etapaId"] = "e", ["consumoRealJson"] = "{\"i\":350}", ["justificacionDesvio"] = "" }, false, "Debe informar la justificación del desvío.");
 
         // Stock y reservas intactos, sin movimientos de consumo
         Assert.Equal(1m, (await new InsumoService(f.Db).Obtener("i"))!.StockActual);
@@ -229,7 +229,7 @@ public sealed class LavadoInsumosHttpWorkflowIntegrationTests
         // Direct fixture setup mirrors the existing local integration fixture; creation itself is HTTP.
         public async Task SeedAlta(decimal cantidad)
         {
-            scope.ServiceProvider.GetRequiredService<IMemoryCache>().Set("system_configuration", new Configuracion { HorariosOperacion = new(), CapacidadMaximaConcurrente = 10 });
+            scope.ServiceProvider.GetRequiredService<IMemoryCache>().Set("system_configuration", new Configuracion { HorariosOperacion = new() { ["Lunes"] = "00:00-23:59", ["Martes"] = "00:00-23:59", ["Miércoles"] = "00:00-23:59", ["Jueves"] = "00:00-23:59", ["Viernes"] = "00:00-23:59", ["Sábado"] = "00:00-23:59", ["Domingo"] = "00:00-23:59" }, CapacidadMaximaConcurrente = 10 });
             await Db.Collection("clientes").Document("c").SetAsync(new Cliente { Id = "c", Nombre = "Ana", Apellido = "Perez", TipoDocumento = "DNI", NumeroDocumento = "123", Telefono = "1234567890", Email = "ana@example.invalid" });
             foreach (var id in new[] { "v1", "v2" }) await Db.Collection("vehiculos").Document(id).SetAsync(new Vehiculo { Id = id, TipoVehiculo = "Auto", Patente = id, Marca = "Marca", Modelo = "Modelo", Color = "Azul" });
             foreach (var id in new[] { "p1", "p2" }) await Db.Collection("empleados").Document(id).SetAsync(new Dictionary<string, object> { ["Nombre"] = id, ["Email"] = id + "@example.invalid", ["Rol"] = "Empleado", ["Estado"] = "Activo" });

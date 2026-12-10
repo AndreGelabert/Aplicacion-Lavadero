@@ -15,33 +15,35 @@
 
     // ==================== FUNCIÓN DE INICIALIZACIÓN PRINCIPAL ====================
     function initVehiculoApiSelects() {
-
-
-        // Evitar inicialización múltiple
-        if (initialized) {
-
-            return;
-        }
-
         const vehiculoForm = document.getElementById('vehiculo-form');
-
 
         if (!vehiculoForm) {
             console.error('? No se encontró formulario vehiculo-form');
             return;
         }
 
+        // Evitar inicialización múltiple sobre la misma instancia del formulario
+        if (initialized && vehiculoForm.dataset.apiInitialized === 'true') {
+            return;
+        }
+
         const editValue = vehiculoForm.dataset.edit;
-
-
         const isEdit = editValue === 'true' || editValue === 'True' || editValue === true;
 
-
         initialized = true;
+        vehiculoForm.dataset.apiInitialized = 'true';
 
         // Inicializar de forma asíncrona
         setTimeout(async () => {
             try {
+                if (isEdit) {
+                    // En edición Marca y Modelo son de solo lectura: solo hidratar color
+                    setupColorToggle();
+                    await loadColores();
+                    const colorDelServidor = vehiculoForm.dataset.color || vehiculoForm.getAttribute('data-color') || '';
+                    renderColorOptions(colorDelServidor);
+                    return;
+                }
 
                 // Inicializar estado
                 lockMarcaSelect();
@@ -56,8 +58,6 @@
                 // Cargar datos iniciales
                 await loadMarcas();
                 await loadColores();
-
-
             } catch (error) {
                 console.error('?? ERROR en inicialización:', error);
             }
@@ -109,7 +109,7 @@
     // ==================== BLOQUEAR SELECT DE MARCA ====================
     function lockMarcaSelect() {
         const marcaInput = document.getElementById('Marca');
-        if (!marcaInput) return;
+        if (!marcaInput || marcaInput.readOnly) return;
 
         marcaInput.disabled = true;
         marcaInput.placeholder = 'Primero seleccione un tipo de vehículo';
@@ -475,7 +475,7 @@
             modeloDropdown.classList.add('hidden');
         }
         const modeloInput = document.getElementById('Modelo');
-        if (modeloInput) {
+        if (modeloInput && !modeloInput.readOnly) {
             modeloInput.value = '';
             modeloInput.disabled = true;
             modeloInput.placeholder = 'Primero seleccione una marca...';
@@ -1011,14 +1011,17 @@
                 }
             }
         } else {
-            if (toggle) toggle.checked = false;
-            colorSelect.style.display = 'block';
-            colorSelect.setAttribute('required', 'required');
-            colorSelect.setAttribute('name', 'Color');
-            if (colorInput) {
-                colorInput.style.display = 'none';
-                colorInput.removeAttribute('required');
-                colorInput.removeAttribute('name');
+            const keepCustom = toggle && toggle.checked && colorInput && (document.activeElement === colorInput || colorInput.value.trim().length > 0);
+            if (!keepCustom) {
+                if (toggle) toggle.checked = false;
+                colorSelect.style.display = 'block';
+                colorSelect.setAttribute('required', 'required');
+                colorSelect.setAttribute('name', 'Color');
+                if (colorInput) {
+                    colorInput.style.display = 'none';
+                    colorInput.removeAttribute('required');
+                    colorInput.removeAttribute('name');
+                }
             }
         }
     }
@@ -1029,6 +1032,14 @@
         const colorSelect = document.getElementById('Color');
         const colorInput = document.getElementById('ColorCustom');
         if (!colorSelect || !colorInput) return;
+
+        const colorError = document.getElementById('Color-validation-error');
+        if (colorError) {
+            colorError.textContent = '';
+            colorError.classList.add('hidden');
+        }
+        colorSelect.classList.remove('border-red-500');
+        colorInput.classList.remove('border-red-500');
 
         if (toggle.checked) {
             // Activar modo personalizado
@@ -1146,7 +1157,11 @@
         loadMarcas,
         loadModelos,
         loadColores,
-        resetInitialized: () => { initialized = false; },
+        resetInitialized: () => {
+            initialized = false;
+            const vehiculoForm = document.getElementById('vehiculo-form');
+            if (vehiculoForm) delete vehiculoForm.dataset.apiInitialized;
+        },
         initColor: initColorAfterAjax,
         get coloresCache() { return coloresCache; },
         renderColorOptions,

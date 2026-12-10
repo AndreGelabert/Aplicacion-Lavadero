@@ -23,6 +23,9 @@ public class RolService
     #region Dependencias
     private readonly FirestoreDb _firestore;
     private readonly IMemoryCache _cache;
+    private static int _roleCacheVersion;
+
+    internal static void InvalidateRoleCache() => Interlocked.Increment(ref _roleCacheVersion);
 
     /// <summary>
     /// Inicializa una nueva instancia del servicio de roles.
@@ -151,17 +154,23 @@ public class RolService
             return Array.Empty<string>();
         }
 
+        var cacheKey = $"rol_permisos:{Volatile.Read(ref _roleCacheVersion)}:{RolReglas.NormalizarNombre(nombreRol)}";
+        if (_cache.TryGetValue<IReadOnlyList<string>>(cacheKey, out var cached) && cached != null)
+        {
+            return cached;
+        }
+
         await AsegurarRolesBaseAsync();
 
         var roles = await ObtenerTodosLosRolesAsync();
         var rol = roles.FirstOrDefault(r => RolReglas.SonNombresIguales(r.Nombre, nombreRol));
 
-        if (rol == null || !string.Equals(rol.Estado, ESTADO_DEFECTO, StringComparison.OrdinalIgnoreCase))
-        {
-            return Array.Empty<string>();
-        }
+        IReadOnlyList<string> result = rol == null || !string.Equals(rol.Estado, ESTADO_DEFECTO, StringComparison.OrdinalIgnoreCase)
+            ? Array.Empty<string>()
+            : RolCatalogo.NormalizarPermisos(rol.Permisos);
 
-        return RolCatalogo.NormalizarPermisos(rol.Permisos);
+        _cache.Set(cacheKey, result, TimeSpan.FromSeconds(15));
+        return result;
     }
 
     /// <summary>
@@ -400,6 +409,7 @@ public class RolService
         rol.Id = docRef.Id;
 
         await docRef.SetAsync(CrearDiccionarioRol(rol));
+        InvalidateRoleCache();
         return docRef.Id;
     }
 
@@ -421,6 +431,7 @@ public class RolService
 
         var docRef = _firestore.Collection(COLLECTION_NAME).Document(rol.Id);
         await docRef.SetAsync(CrearDiccionarioRol(rol), SetOptions.Overwrite);
+        InvalidateRoleCache();
     }
 
     /// <summary>
@@ -488,6 +499,9 @@ public class RolService
 
             await batch.CommitAsync();
         } while (indice < empleadosAfectados.Count);
+
+        InvalidateRoleCache();
+        PersonalService.InvalidateAllAuthCaches();
     }
 
     /// <summary>
@@ -502,6 +516,7 @@ public class RolService
         }
 
         await _firestore.Collection(COLLECTION_NAME).Document(id).UpdateAsync("Estado", "Inactivo");
+        InvalidateRoleCache();
     }
 
     /// <summary>Reactiva un rol sin modificar sus demás datos.</summary>
@@ -511,6 +526,7 @@ public class RolService
             throw new ArgumentException("El ID del rol no puede estar vacío.", nameof(id));
 
         await _firestore.Collection(COLLECTION_NAME).Document(id).UpdateAsync("Estado", "Activo");
+        InvalidateRoleCache();
     }
 
     /// <summary>

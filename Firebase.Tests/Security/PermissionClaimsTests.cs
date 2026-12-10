@@ -35,4 +35,22 @@ public class PermissionClaimsTests
         Assert.False(PermissionClaims.Refresh(identity, new[] { "Clientes.Consultar" }));
         Assert.Single(identity.FindAll(PermisoClaim.Tipo));
     }
+
+    [Fact]
+    public void RefreshRoleAndPermissions_UpdatesRoleAndPermissionsImmediately()
+    {
+        var identity = new ClaimsIdentity(new[]
+        {
+            new Claim(ClaimTypes.NameIdentifier, "user-1"),
+            new Claim(ClaimTypes.Role, "Empleado"),
+            new Claim(PermisoClaim.Tipo, "Clientes.Consultar")
+        }, "Cookies");
+
+        var changed = PermissionClaims.RefreshRoleAndPermissions(identity, "Administrador", new[] { "Reportes.Consultar", "Clientes.Consultar" });
+
+        Assert.True(changed);
+        Assert.Equal("Administrador", identity.FindFirst(ClaimTypes.Role)?.Value);
+        Assert.Equal(new[] { "Clientes.Consultar", "Reportes.Consultar" }, PermisoClaim.Obtener(new ClaimsPrincipal(identity)));
+        Assert.False(PermissionClaims.RefreshRoleAndPermissions(identity, "Administrador", new[] { "Clientes.Consultar", "Reportes.Consultar" }));
+    }
 }

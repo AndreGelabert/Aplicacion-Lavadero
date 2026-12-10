@@ -1,0 +1,28 @@
+{
+  "title": "Estadísticas y reportes",
+  "brief": "Dashboard operativo y administrativo con separación temporal, datos auditables y estados accesibles.",
+  "feature": "odd/tasks/estadisticas-reportes.md",
+  "artboards": [
+    {
+      "file": "01-resumen-operativo.html",
+      "title": "Resumen operativo",
+      "tradeoff": "Lectura inmediata de operación y rango; exige desplazarse para explorar el detalle.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-analisis-comparativo.html",
+      "title": "Análisis comparativo",
+      "tradeoff": "Prioriza tendencias y comparación; la operación actual aparece después del análisis.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "03-centro-de-actividad.html",
+      "title": "Centro de actividad",
+      "tradeoff": "Agrupa información por bloques compactos; más densidad visual en escritorio.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}

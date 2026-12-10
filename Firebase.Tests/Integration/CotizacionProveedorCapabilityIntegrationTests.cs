@@ -41,6 +41,8 @@ public sealed class CotizacionProveedorCapabilityIntegrationTests
             "Entregar por portón lateral");
         Assert.True(creacion.Resultado.EsExitoso);
         var solicitud = Assert.Single(creacion.Solicitudes!);
+        await compras.MarcarEmailSolicitudEnviado(solicitud.Id);
+        solicitud.EmailEnviado = true;
         return (db, solicitud);
     }
 

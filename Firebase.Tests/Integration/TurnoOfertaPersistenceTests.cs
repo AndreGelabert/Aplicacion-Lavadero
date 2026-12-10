@@ -16,6 +16,8 @@ public class TurnoOfertaPersistenceTests
     private static Turno Booking(string id, DateTime start) => new() { Id = id, ClienteId = "client", Estado = "Pendiente", Origen = "test", ClaveIdempotencia = id, AceptaAdelanto = true, InicioUtc = start, FinUtc = start.AddMinutes(30), Vehiculos = [new() { VehiculoId = "vehicle", CantidadEmpleadosRequeridos = 1, Servicios = [new() { ServicioId = "service", TiempoEstimado = 30 }] }] };
     private static async Task Seed(FirestoreDb db)
     {
+        await db.Collection("clientes").Document("client").SetAsync(new { Id = "client", Estado = "Activo", Email = "client@example.invalid" });
+        await db.Collection("clientes").Document("second-client").SetAsync(new { Id = "second-client", Estado = "Activo", Email = "second-client@example.invalid" });
         await db.Collection("turnos").Document("appointment").SetAsync(Booking("appointment", T.AddDays(2)));
         await db.Collection("empleados").Document("one").SetAsync(new { Estado = "Activo" });
         await db.Collection("configuracion").Document("system_config").SetAsync(new Configuracion { CapacidadMaximaConcurrente = 1, HorariosOperacion = new() { ["Miércoles"] = "00:00-23:59", ["Jueves"] = "00:00-23:59", ["Viernes"] = "00:00-23:59", ["Sábado"] = "00:00-23:59", ["Domingo"] = "00:00-23:59", ["Lunes"] = "00:00-23:59", ["Martes"] = "00:00-23:59" } });
@@ -71,6 +73,43 @@ public class TurnoOfertaPersistenceTests
             Task Replay() => expire ? offers.Expire("cascade", "one", T.AddMinutes(10)) : offers.Reject("cascade", "one", T.AddMinutes(1));
             await Assert.ThrowsAsync<InvalidOperationException>(Replay);
             Assert.Equal(before.UpdateTime, (await offer.GetSnapshotAsync()).UpdateTime);
+        }
+    }
+
+    [LocalFirestoreFact]
+    public async Task ConsistentRejectAndExpireUpdateClaimLedgerCascadeAndReplayWithoutWrites()
+    {
+        foreach (var expire in new[] { false, true })
+        {
+            var (db, offers) = Setup(); await Seed(db);
+            await db.Collection("turnos").Document("cancelled").SetAsync(Booking("cancelled", T));
+            await new TurnoService(db).Cancelar("cancelled");
+            var cascade = Assert.Single((await db.Collection("turno_cascadas").GetSnapshotAsync()).Documents).Reference;
+            await offers.Create(RootOffer("one", cascade.Id));
+            var claim = db.Collection("turno_ofertas_pendientes").Document("appointment");
+            var offer = db.Collection("turno_ofertas").Document("one");
+            Assert.Equal("one", (await claim.GetSnapshotAsync()).GetValue<string>("OfferId"));
+            Assert.Empty((await db.Collection("turno_ofertas_terminales").GetSnapshotAsync()).Documents);
+            Task Finish() => expire ? offers.Expire(cascade.Id, "one", T.AddMinutes(10)) : offers.Reject(cascade.Id, "one", T.AddMinutes(1));
+            await Finish();
+            var target = expire ? "Expirada" : "Rechazada";
+            Assert.False((await claim.GetSnapshotAsync()).Exists);
+            Assert.Equal(target, (await offer.GetSnapshotAsync()).GetValue<string>("Estado"));
+            var terminal = Assert.Single((await db.Collection("turno_ofertas_terminales").GetSnapshotAsync()).Documents);
+            Assert.Equal("one", terminal.GetValue<string>("OfferId"));
+            Assert.Equal(target, terminal.GetValue<string>("Estado"));
+            var state = await cascade.GetSnapshotAsync();
+            Assert.Equal("", state.GetValue<string>("PendingId"));
+            Assert.Equal("Pendiente", state.GetValue<string>("ContinuationState"));
+            Assert.Equal("one", state.GetValue<string>("LastTerminalOfferId"));
+            Assert.Equal(T, state.GetValue<DateTime>("VacancyStartUtc"));
+            Assert.Equal(T.AddMinutes(30), state.GetValue<DateTime>("VacancyEndUtc"));
+            var refs = new[] { claim, offer, terminal.Reference, cascade, db.Collection("turnos").Document("appointment") };
+            var before = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
+            await Finish();
+            var after = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
+            for (var i = 0; i < refs.Length; i++) { Assert.Equal(before[i].Exists, after[i].Exists); Assert.Equal(before[i].UpdateTime, after[i].UpdateTime); }
+            Assert.Single((await db.Collection("turno_ofertas_terminales").GetSnapshotAsync()).Documents);
         }
     }
 
@@ -755,6 +794,7 @@ public class TurnoOfertaPersistenceTests
             }
             var refs = new[] { offer, appointment, db.Collection("turno_cascadas").Document("cascade"),
                 db.Collection("turno_adelanto_anclas").Document("appointment"), db.Collection("turno_aceptaciones").Document("one"),
+                db.Collection("turno_ofertas_pendientes").Document("appointment"),
                 db.Collection("coordinacion").Document("turnos"), db.Collection("coordinacion").Document("empleados") };
             var before = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
             Task Act() => operation switch { "accept" => offers.Accept("cascade", "one", T.AddMinutes(1)),

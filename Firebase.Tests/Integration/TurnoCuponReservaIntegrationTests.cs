@@ -202,7 +202,8 @@ public class TurnoCuponReservaIntegrationTests
             var coupon = await db.Collection("turno_cupones").Document("coupon").GetSnapshotAsync();
             var capacity = await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync();
             var membership = await db.Collection("coordinacion").Document("empleados").GetSnapshotAsync();
-            await Assert.ThrowsAsync<InvalidOperationException>(() => service.Reservar(request));
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.Reservar(request));
+            Assert.Equal("Términos de cupón inválidos.", error.Message);
             Assert.Equal(marker.UpdateTime, (await marker.Reference.GetSnapshotAsync()).UpdateTime);
             Assert.Equal(appointment.UpdateTime, (await appointment.Reference.GetSnapshotAsync()).UpdateTime);
             Assert.Equal(coupon.UpdateTime, (await coupon.Reference.GetSnapshotAsync()).UpdateTime);

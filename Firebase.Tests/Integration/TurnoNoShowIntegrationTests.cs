@@ -46,26 +46,36 @@ public class TurnoNoShowIntegrationTests
         Assert.True(await new TurnoService(db2).MarcarAusencia("t", Start.AddMinutes(16)));
     }
     [LocalFirestoreFact]
-    public async Task ZeroUsesNoExtraGraceAndNullFailsClosed()
+    public async Task ZeroAndNullUseFiveMinuteGraceAtomically()
     {
         var db = await Setup(); var config = db.Collection("configuracion").Document("system_config");
         await config.UpdateAsync("ToleranciaLlegadaTurnosMinutos", 0);
         var service = new TurnoService(db); var before = await Snapshot(db);
         Assert.False(await service.MarcarAusencia("t", Start));
         Assert.Equal(before, await Snapshot(db));
-        Assert.True(await service.MarcarAusencia("t", Start.AddTicks(10)));
+        Assert.False(await service.MarcarAusencia("t", Start.AddMinutes(5)));
+        Assert.Equal(before, await Snapshot(db));
+        Assert.True(await service.MarcarAusencia("t", Start.AddMinutes(5).AddTicks(10)));
         Assert.Equal("Ausente", (await db.Collection("turnos").Document("t").GetSnapshotAsync()).GetValue<string>("Estado"));
         Assert.Empty((await db.Collection("turno_cupones").GetSnapshotAsync()).Documents);
         Assert.Empty((await db.Collection("turno_cascadas").GetSnapshotAsync()).Documents);
         var after = await Snapshot(db);
-        Assert.True(await service.MarcarAusencia("t", Start.AddMinutes(1)));
+        Assert.True(await service.MarcarAusencia("t", Start.AddMinutes(6)));
         Assert.Equal(after, await Snapshot(db));
         var db2 = await Setup();
         await db2.Collection("configuracion").Document("system_config").UpdateAsync("ToleranciaLlegadaTurnosMinutos", null);
         var unchanged = await Snapshot(db2);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new TurnoService(db2).MarcarAusencia("t", Start.AddMinutes(16)));
-        Assert.Equal("Tolerancia de llegada no disponible.", error.Message);
+        var service2 = new TurnoService(db2);
+        Assert.False(await service2.MarcarAusencia("t", Start.AddMinutes(5)));
         Assert.Equal(unchanged, await Snapshot(db2));
+        Assert.True(await service2.MarcarAusencia("t", Start.AddMinutes(5).AddTicks(10)));
+        Assert.Equal("Ausente", (await db2.Collection("turnos").Document("t").GetSnapshotAsync()).GetValue<string>("Estado"));
+        Assert.Equal(8L, (await db2.Collection("coordinacion").Document("turnos").GetSnapshotAsync()).GetValue<long>("Version"));
+        Assert.Empty((await db2.Collection("turno_cupones").GetSnapshotAsync()).Documents);
+        Assert.Empty((await db2.Collection("turno_cascadas").GetSnapshotAsync()).Documents);
+        var after2 = await Snapshot(db2);
+        Assert.True(await service2.MarcarAusencia("t", Start.AddMinutes(16)));
+        Assert.Equal(after2, await Snapshot(db2));
     }
     [LocalFirestoreFact]
     public async Task StartedCompletedAndMalformedInputsNeverWrite()

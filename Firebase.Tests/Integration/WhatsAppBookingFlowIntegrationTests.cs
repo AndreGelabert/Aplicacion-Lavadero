@@ -64,6 +64,20 @@ public class WhatsAppBookingFlowIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task UnavailableBookingReturnsFalseWithoutWrites()
+    {
+        var (db, service, request, auth) = await Setup();
+        await db.Collection("empleados").Document("e").UpdateAsync("Estado", "Inactivo");
+        var session = await db.Collection("whatsapp_sessions").Document(auth.Phone).GetSnapshotAsync();
+        Assert.False(await service.ReservarWhatsApp(request, auth));
+        Assert.Equal(session.UpdateTime, (await session.Reference.GetSnapshotAsync()).UpdateTime);
+        Assert.Empty((await db.Collection("turnos").GetSnapshotAsync()).Documents);
+        Assert.Empty((await db.Collection("turno_solicitudes").GetSnapshotAsync()).Documents);
+        Assert.False((await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync()).Exists);
+        Assert.False((await db.Collection("coordinacion").Document("empleados").GetSnapshotAsync()).Exists);
+    }
+
+    [LocalFirestoreFact]
     public async Task ExistingWebReservationRemainsSupported()
     {
         var (db, service, request, _) = await Setup();

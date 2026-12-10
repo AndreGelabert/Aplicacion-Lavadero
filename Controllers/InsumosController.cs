@@ -140,7 +140,7 @@ public sealed class InsumosController(
 
     [HttpGet]
     [Permiso("Insumos.Kardex")]
-    public async Task<IActionResult> Kardex(string? insumoId, string? tipo, DateTime? desde, DateTime? hasta, int page = 1, string? sortOrder = null, string? cursor = null)
+    public async Task<IActionResult> Kardex(string? insumoId, string? tipo, DateTime? desde, DateTime? hasta, int page = 1, string? sortOrder = null, string? cursor = null, bool agruparPorTipo = false)
     {
         if (!ModelState.IsValid || (desde.HasValue && hasta.HasValue && desde.Value.Date > hasta.Value.Date))
             return BadRequest("Rango de fechas no válido.");
@@ -171,6 +171,7 @@ public sealed class InsumosController(
         ViewBag.PrevCursor = resultado.CursorAnterior;
         ViewBag.NextCursor = resultado.CursorSiguiente;
         ViewBag.Cursor = cursor;
+        ViewBag.AgruparPorTipo = agruparPorTipo;
         return View(resultado.Movimientos);
     }
 

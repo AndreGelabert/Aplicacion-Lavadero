@@ -127,15 +127,13 @@
 
             if (searchTimeout) clearTimeout(searchTimeout);
 
-            if (searchTerm === '') {
-                // limpiar estado y volver a la tabla base
-                currentSearchTerm = '';
-                reloadAuditoriaTable(1);
-                return;
-            }
-
             searchTimeout = setTimeout(() => {
-                performServerSearch(searchTerm);
+                if (searchTerm === '') {
+                    currentSearchTerm = '';
+                    reloadAuditoriaTable(1, { silent: true });
+                    return;
+                }
+                performServerSearch(searchTerm, { silent: true });
             }, 500);
         });
     }
@@ -144,7 +142,7 @@
      * Realiza b�squeda en el servidor
      * @param {string} searchTerm - T�rmino de b�squeda
      */
-    function performServerSearch(searchTerm) {
+    function performServerSearch(searchTerm, filterOptions = { silent: true }) {
         // Persistir b�squeda activa
         currentSearchTerm = searchTerm;
 
@@ -165,7 +163,7 @@
 
         const url = `/Auditoria/SearchPartial?${params.toString()}`;
 
-        applyAuditoriaTable(url, false);
+        applyAuditoriaTable(url, false, filterOptions);
     }
 
     // =====================================
@@ -214,7 +212,7 @@
      * Recarga la tabla de auditor�a con filtros y ordenamiento actuales
      * @param {number} page - N�mero de p�gina
      */
-    function reloadAuditoriaTable(page) {
+    function reloadAuditoriaTable(page, filterOptions = { silent: true }) {
         // Obtener filtros actuales del formulario
         const filterForm = document.getElementById('filterForm');
         const params = new URLSearchParams();
@@ -245,7 +243,7 @@
             url = `/Auditoria/TablePartial?${params.toString()}`;
         }
 
-        return applyAuditoriaTable(url, true);
+        return applyAuditoriaTable(url, true, filterOptions);
     }
 
     function appendFormDataToParams(params, form) {
@@ -258,7 +256,7 @@
         return params;
     }
 
-    function applyAuditoriaTable(url, initialize) {
+    function applyAuditoriaTable(url, initialize, filterOptions = { silent: true }) {
         const sequence = ++tableSequence;
         return Peticiones.filtrar('auditoria', async () => {
             const html = await Peticiones.texto(url);
@@ -271,7 +269,7 @@
                 window.CommonUtils?.setupDefaultFilterForm?.();
                 if (typeof initDropdowns === 'function') initDropdowns();
             }
-        });
+        }, filterOptions);
     }
 
     /**
@@ -323,7 +321,7 @@
             if (dd) dd.classList.add('hidden');
 
             // Recargar tabla con filtros aplicados (y b�squeda/orden actuales)
-            reloadAuditoriaTable(1);
+            reloadAuditoriaTable(1, { silent: false });
 
         });
 

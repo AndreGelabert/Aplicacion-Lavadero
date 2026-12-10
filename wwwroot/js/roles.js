@@ -74,21 +74,14 @@
         searchInput.parentNode.replaceChild(cloned, searchInput);
 
         cloned.addEventListener('input', function () {
-            const term = this.value.trim();
-
             if (searchTimeout) {
                 clearTimeout(searchTimeout);
                 searchTimeout = null;
             }
 
-            if (term === '') {
-                applyRolFilters();
-                return;
-            }
-
             searchTimeout = setTimeout(() => {
                 searchTimeout = null;
-                applyRolFilters();
+                applyRolFilters({ silent: true });
             }, 400);
         });
     }
@@ -132,8 +125,8 @@
      * Recarga la tabla de roles considerando búsqueda, filtros, orden y página.
      * @param {number} page
      */
-    function applyRolFilters() {
-        window.Peticiones.filtrar('roles', () => reloadRolTable(1, true));
+    function applyRolFilters(filterOptions) {
+        window.Peticiones.filtrar('roles', () => reloadRolTable(1, true), filterOptions);
     }
 
     function reloadRolTable(page, filtering = false) {

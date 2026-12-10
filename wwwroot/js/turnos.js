@@ -3,7 +3,22 @@
     if (!form) return;
     const $ = id => document.getElementById(id);
     const message = (text, type) => {
-        if ($('turnoMensaje')) $('turnoMensaje').textContent = text;
+        const msgEl = $('turnoMensaje');
+        if (msgEl) {
+            msgEl.textContent = text || '';
+            if (msgEl.classList) {
+                msgEl.classList.remove('hidden', 'bg-red-50', 'text-red-800', 'border-red-200', 'dark:bg-red-900/30', 'dark:text-red-200', 'bg-green-50', 'text-green-800', 'border-green-200', 'dark:bg-green-900/30', 'dark:text-green-200', 'bg-blue-50', 'text-blue-800', 'border-blue-200');
+                if (!text) {
+                    msgEl.classList.add('hidden');
+                } else if (type === 'error' || type === 'warning') {
+                    msgEl.classList.add('bg-red-50', 'text-red-800', 'border', 'border-red-200', 'dark:bg-red-900/30', 'dark:text-red-200');
+                } else if (type === 'success') {
+                    msgEl.classList.add('bg-green-50', 'text-green-800', 'border', 'border-green-200', 'dark:bg-green-900/30', 'dark:text-green-200');
+                } else {
+                    msgEl.classList.add('bg-blue-50', 'text-blue-800', 'border', 'border-blue-200');
+                }
+            }
+        }
         if (text && typeof window !== 'undefined' && window.Notificaciones && typeof window.Notificaciones.mostrar === 'function') {
             window.Notificaciones.mostrar(text, type || (text.includes('correctamente') || text.includes('éxito') ? 'success' : 'info'));
         }
@@ -23,7 +38,7 @@
     let selectedOrder = [];
     let bookingPending = false, lockedPlate = '', capturedBooking = null, ambiguous = false, clientPending = false;
     let disabledControls = [];
-    let editing = null, editLoading = false, editChanged = false;
+    let editing = null, editLoading = false, editChanged = false, editingFallbackServices = [];
     const container = $('turno-form-container');
     const canCreate = !container || container.dataset.puedeCrear === 'true';
 
@@ -73,7 +88,7 @@
     };
 
     const resetVehicle = () => {
-        vehicle = null; selectedOrder = []; $('VehiculoId').value = ''; $('ClienteId').value = ''; clearCoupons();
+        vehicle = null; selectedOrder = []; editingFallbackServices = []; $('VehiculoId').value = ''; $('ClienteId').value = ''; clearCoupons();
         if ($('abrirRegistroCliente')) $('abrirRegistroCliente').disabled = true;
         if ($('turnoVehiculoSeleccionado') && $('turnoVehiculoSeleccionado').classList) $('turnoVehiculoSeleccionado').classList.add('hidden');
         if ($('turnoVehiculoNombre')) $('turnoVehiculoNombre').textContent = '';
@@ -454,7 +469,25 @@
                 $('ClienteId').value = initial.clienteId;
                 couponGeneration++;
                 renderCards();
+                const matchedChecked = [...$('turnoServiciosPorVehiculo').querySelectorAll('input:checked')];
+                const matchedIds = new Set(matchedChecked.flatMap(c => JSON.parse(c.dataset.selections || '[]')).map(s => s.servicioId));
+                editingFallbackServices = (initial.vehiculos?.[0]?.servicios || [])
+                    .filter(s => !matchedIds.has(s.servicioId))
+                    .map(s => ({ tiempoEstimado: Number(s.tiempoEstimado || 0), precio: Number(s.precio || 0) }));
+                const totalTime = matchedChecked.reduce((n, c) => n + Number(c.dataset.duration || 0), 0)
+                    + editingFallbackServices.reduce((n, s) => n + s.tiempoEstimado, 0);
+                const subtotal = matchedChecked.reduce((n, c) => n + Number(c.dataset.price || 0), 0)
+                    + editingFallbackServices.reduce((n, s) => n + s.precio, 0);
+                if ($('turnoTiempo')) $('turnoTiempo').textContent = `${totalTime} min`;
                 $('turnoPrecio').textContent = `$${Number(initial.precioAcordado).toFixed(2)}`;
+                if ($('turnoPrecioOriginal') && $('turnoPrecioOriginal').classList) {
+                    if (Number(initial.descuento || 0) > 0 && subtotal > Number(initial.precioAcordado)) {
+                        $('turnoPrecioOriginal').textContent = `$${subtotal.toFixed(2)}`;
+                        $('turnoPrecioOriginal').classList.remove('hidden');
+                    } else {
+                        $('turnoPrecioOriginal').classList.add('hidden');
+                    }
+                }
             }
             if (!clients.length) message('El vehículo no tiene clientes activos asociados.', 'warning');
         } catch {
@@ -574,12 +607,105 @@
         });
     }
 
+    function getSelectedDurationMinutes() {
+        const checked = [...($('turnoServiciosPorVehiculo')?.querySelectorAll ? $('turnoServiciosPorVehiculo').querySelectorAll('input:checked') : [])];
+        if (editing && !editChanged && checked.length === 0 && editingFallbackServices.length > 0) {
+            return editingFallbackServices.reduce((n, s) => n + s.tiempoEstimado, 0);
+        }
+        return checked.reduce((n, c) => n + Number(c.dataset.duration || 0), 0)
+            + (editing && !editChanged ? editingFallbackServices.reduce((n, s) => n + s.tiempoEstimado, 0) : 0);
+    }
+
+    function parseMinutes(hhmm) {
+        if (!hhmm || !/^\d{1,2}:\d{2}/.test(hhmm)) return null;
+        const [h, m] = hhmm.split(':').map(Number);
+        return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+    }
+
+    function setHoraError(msg) {
+        const errEl = $('hora-error');
+        const horaEl = $('Hora');
+        if (errEl) {
+            errEl.textContent = msg || '';
+            if (errEl.classList) {
+                if (msg) errEl.classList.remove('hidden');
+                else errEl.classList.add('hidden');
+            }
+        }
+        if (horaEl && horaEl.classList) {
+            if (msg) horaEl.classList.add('border-red-500');
+            else horaEl.classList.remove('border-red-500');
+        }
+    }
+
+    function validateSchedule() {
+        const fecha = $('Fecha')?.value;
+        const hora = $('Hora')?.value;
+        if (!fecha || !hora) {
+            setHoraError('');
+            return { valid: true, message: '' };
+        }
+
+        const now = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const todayLocal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+        const nowHHmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+        if (fecha === todayLocal && hora < nowHHmm) {
+            setHoraError('Hora inválida');
+            return { valid: false, message: 'Hora inválida' };
+        }
+
+        const rawHorarios = form.dataset?.horarios;
+        if (rawHorarios && rawHorarios !== '{}') {
+            try {
+                const horarios = JSON.parse(rawHorarios);
+                const dias = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+                const dayIndex = new Date(`${fecha}T12:00:00`).getDay();
+                const dayName = dias[dayIndex];
+                const daySchedule = horarios[dayName];
+                if (daySchedule) {
+                    if (daySchedule.trim().toUpperCase() === 'CERRADO') {
+                        const msg = 'El lavadero se encuentra cerrado en el día seleccionado.';
+                        setHoraError(msg);
+                        return { valid: false, message: msg };
+                    }
+                    const startMin = parseMinutes(hora);
+                    if (startMin !== null) {
+                        const ranges = daySchedule.split(',').map(r => r.trim().split('-')).filter(p => p.length === 2)
+                            .map(([a, b]) => ({ open: parseMinutes(a.trim()), close: parseMinutes(b.trim()), closeStr: b.trim() }))
+                            .filter(r => r.open !== null && r.close !== null);
+                        if (ranges.length > 0) {
+                            const matching = ranges.find(r => r.open <= startMin && startMin < r.close);
+                            if (!matching) {
+                                const msg = 'El lavadero se encuentra cerrado en el horario seleccionado.';
+                                setHoraError(msg);
+                                return { valid: false, message: msg };
+                            }
+                            const duration = getSelectedDurationMinutes();
+                            if (duration > 0 && startMin + duration > matching.close) {
+                                const msg = `La duración estimada de los servicios (${duration} min) supera el horario de cierre (${matching.closeStr}).`;
+                                setHoraError(msg);
+                                return { valid: false, message: msg };
+                            }
+                        }
+                    }
+                }
+            } catch { }
+        }
+
+        setHoraError('');
+        return { valid: true, message: '' };
+    }
+
     function summary() {
         const checked = [...$('turnoServiciosPorVehiculo').querySelectorAll('input:checked')];
-        const discount = $('CuponId').value ? couponPercentages.get($('CuponId').value) || 0 : Number($('Descuento').value || 0);
-        const subtotal = checked.reduce((n, c) => n + Number(c.dataset.price), 0);
+        const rawDiscount = $('CuponId').value ? couponPercentages.get($('CuponId').value) || 0 : Number($('Descuento').value || 0);
+        const discount = Math.min(100, Math.max(0, Number.isFinite(rawDiscount) ? rawDiscount : 0));
+        const fallbackSubtotal = editing && !editChanged ? editingFallbackServices.reduce((n, s) => n + s.precio, 0) : 0;
+        const fallbackTime = editing && !editChanged ? editingFallbackServices.reduce((n, s) => n + s.tiempoEstimado, 0) : 0;
+        const subtotal = checked.reduce((n, c) => n + Number(c.dataset.price), 0) + fallbackSubtotal;
         const price = subtotal * (1 - discount / 100);
-        const time = checked.reduce((n, c) => n + Number(c.dataset.duration), 0);
+        const time = checked.reduce((n, c) => n + Number(c.dataset.duration), 0) + fallbackTime;
 
         if ($('turnoPrecioOriginal') && $('turnoPrecioOriginal').classList) {
             if (discount > 0 && subtotal > 0) {
@@ -593,6 +719,7 @@
         $('turnoTiempo').textContent = `${time} min`;
         $('turnoResumen').textContent = 'El servidor confirma el precio.';
         actualizarBotonSubmit();
+        validateSchedule();
     }
 
     function actualizarBotonSubmit() {
@@ -610,10 +737,10 @@
         submitBtn.disabled = !(canCreate && hasVehicle && hasCliente && hasTrajo && hasRetira && hasFecha && hasHora && hasServices);
     }
 
-    $('Fecha')?.addEventListener('input', actualizarBotonSubmit);
-    $('Fecha')?.addEventListener('change', actualizarBotonSubmit);
-    $('Hora')?.addEventListener('input', actualizarBotonSubmit);
-    $('Hora')?.addEventListener('change', actualizarBotonSubmit);
+    $('Fecha')?.addEventListener('input', () => { actualizarBotonSubmit(); validateSchedule(); });
+    $('Fecha')?.addEventListener('change', () => { actualizarBotonSubmit(); validateSchedule(); });
+    $('Hora')?.addEventListener('input', () => { actualizarBotonSubmit(); validateSchedule(); });
+    $('Hora')?.addEventListener('change', () => { actualizarBotonSubmit(); validateSchedule(); });
     $('ClienteTrajoId')?.addEventListener('change', actualizarBotonSubmit);
     $('ClienteRetiraId')?.addEventListener('change', actualizarBotonSubmit);
 
@@ -646,6 +773,7 @@
             $('AceptaAdelanto').checked = data.aceptaAdelanto;
             $('Notas').value = data.notas || '';
             $('Descuento').value = data.descuento;
+            validateSchedule();
             $('CuponId').replaceChildren(new Option(data.cuponId ? 'Cupón aplicado' : 'Sin cupón', data.cuponId || ''));
             $('CuponId').disabled = true;
             if ($('CuponId')?.classList) $('CuponId').classList.add('bg-gray-200', 'dark:bg-gray-600', 'cursor-not-allowed');
@@ -712,6 +840,8 @@
         if (bookingPending || editLoading || (!editing && !canCreate)) return;
         if (clientPending) { message('Espere a que termine el registro del cliente.'); return; }
         if (!capturedBooking) {
+            const scheduleCheck = validateSchedule();
+            if (!scheduleCheck.valid) { message(scheduleCheck.message, 'error'); return; }
             const selections = [...$('turnoServiciosPorVehiculo').querySelectorAll('input:checked')].flatMap(c => JSON.parse(c.dataset.selections));
             if (!vehicle || ((!editing || editChanged) && !selections.length)) { message('Seleccione un vehículo y al menos un servicio o paquete.'); return; }
             if (new Set(selections.map(s => s.servicioId)).size !== selections.length) { message('No seleccione el mismo servicio más de una vez.'); return; }
@@ -770,28 +900,39 @@
             }
             const detail = typeof result.message === 'string' && result.message ? `${result.message} ` : '';
             ambiguous = true; bookingPending = false; button.disabled = false;
+            if ($('clear-button')) $('clear-button').disabled = false;
             message(`${detail}No se pudo confirmar el resultado. Reintente la misma solicitud sin modificarla.`, 'error');
             return;
         } catch { /* The server may have committed despite a missing response. */ }
         ambiguous = true; bookingPending = false; button.disabled = false;
+        if ($('clear-button')) $('clear-button').disabled = false;
         message('No se pudo confirmar el resultado. Reintente la misma solicitud sin modificarla.');
     });
 
     const clearBtn = $('clear-button');
     if (clearBtn) {
         clearBtn.addEventListener('click', () => {
-            if (bookingPending || capturedBooking) return;
+            if (bookingPending) return;
+            if (capturedBooking) {
+                capturedBooking = null;
+                ambiguous = false;
+                unlockControls();
+            }
             if (editing) { window.location.href = '/Turnos'; return; }
             form.reset();
             resetVehicle();
             $('turnoPatente').value = '';
+            setHoraError('');
             actualizarBotonSubmit();
-            button.innerHTML = `
+            const submitBtn = form.querySelector('[type=submit]');
+            if (submitBtn) {
+                submitBtn.innerHTML = `
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="w-5 h-5 mr-1.5 shrink-0" aria-hidden="true">
                     <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clip-rule="evenodd" />
                 </svg>
                 Registrar Turno
             `;
+            }
             clearBtn.innerHTML = `
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="w-5 h-5 mr-1.5 shrink-0" aria-hidden="true">
                     <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.28 7.22a.75.75 0 00-1.06 1.06L8.94 10l-1.72 1.72a.75.75 0 101.06 1.06L10 11.06l1.72 1.72a.75.75 0 101.06-1.06L11.06 10l1.72-1.72a.75.75 0 00-1.06-1.06L10 8.94 8.28 7.22z" clip-rule="evenodd" />

@@ -31,7 +31,7 @@ public sealed class InsumoRecetaPrecisionIntegrationTests
         var db = Db();
         var insumos = new InsumoService(db);
         var stock = new StockService(db);
-        var insumo = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml" };
+        var insumo = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
         Assert.True((await stock.Ajustar(insumo.Id, 2m, true, "Ingreso", "actor")).EsExitoso);
         var movimientosAntes = (await stock.ObtenerMovimientos(insumo.Id)).Select(m => m.Id).OrderBy(x => x).ToArray();
@@ -54,7 +54,7 @@ public sealed class InsumoRecetaPrecisionIntegrationTests
         var db = Db();
         var insumos = new InsumoService(db);
         var stock = new StockService(db);
-        var insumo = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml" };
+        var insumo = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
         Assert.True((await stock.Ajustar(insumo.Id, 10m, true, "Ingreso", "actor")).EsExitoso);
         var receta = new[] { new RecetaInsumo { InsumoId = insumo.Id, DosisTeorica = 2.5m } };

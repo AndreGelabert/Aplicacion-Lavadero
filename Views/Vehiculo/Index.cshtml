@@ -109,12 +109,12 @@
                     </svg>
                 </button>
                 <!-- Dropdown de Filtro -->
-                <div id="filterDropdown" class="z-50 hidden bg-white rounded-lg shadow-lg border border-gray-200 dark:bg-gray-700 dark:border-gray-600">
+                <div id="filterDropdown" class="z-50 hidden w-[calc(100vw-2rem)] sm:w-[680px] lg:w-[760px] max-w-[calc(100vw-2rem)] bg-white rounded-lg shadow-lg border border-gray-200 dark:bg-gray-700 dark:border-gray-600">
                     <form method="get" asp-action="Index" id="filterForm" class="p-4">
                         <input type="hidden" name="pageNumber" value="1" />
-                        <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 min-w-[600px]">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 w-full">
                             <!-- Filtro de Estado -->
-                            <div>
+                            <div class="min-w-0">
                                 <h6 class="mb-3 text-sm font-medium text-gray-900 dark:text-white border-b border-gray-200 dark:border-gray-600 pb-2">
                                     Estado
                                 </h6>
@@ -135,7 +135,7 @@
                             </div>
 
                             <!-- Filtro: Tipo de Vehículo -->
-                            <div>
+                            <div class="min-w-0">
                                 <h6 class="mb-3 text-sm font-medium text-gray-900 dark:text-white border-b border-gray-200 dark:border-gray-600 pb-2">
                                     Tipo de Vehículo
                                 </h6>
@@ -156,7 +156,7 @@
                             </div>
 
                             <!-- Filtro: Marca (Dropdown con búsqueda) -->
-                            <div>
+                            <div class="min-w-0">
                                 <h6 class="mb-3 text-sm font-medium text-gray-900 dark:text-white border-b border-gray-200 dark:border-gray-600 pb-2">
                                     Marca
                                 </h6>
@@ -175,7 +175,7 @@
                             </div>
 
                             <!-- Filtro: Color (Dropdown con búsqueda) -->
-                            <div>
+                            <div class="min-w-0">
                                 <h6 class="mb-3 text-sm font-medium text-gray-900 dark:text-white border-b border-gray-200 dark:border-gray-600 pb-2">
                                     Color
                                 </h6>

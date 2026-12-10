@@ -316,7 +316,7 @@ namespace Firebase.Models
             if (ahora < ventanaInicio)
             {
                 var inicioLocal = TimeZoneInfo.ConvertTimeFromUtc(ventanaInicio, Firebase.Utils.TimeZoneHelper.ArgentinaZone);
-                motivoInhabilitado = $"El turno estará habilitado para iniciar a partir de las {inicioLocal:HH:mm}.";
+                motivoInhabilitado = $"El turno estará habilitado para iniciar a partir del {inicioLocal:dd/MM/yyyy} a las {inicioLocal:HH:mm}.";
                 return false;
             }
 

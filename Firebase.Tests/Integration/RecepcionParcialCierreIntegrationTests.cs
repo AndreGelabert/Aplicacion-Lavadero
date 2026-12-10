@@ -161,7 +161,7 @@ public sealed class RecepcionParcialCierreIntegrationTests
         var insumos = new InsumoService(db);
         var stock = new StockService(db, email.Object, proveedores, NullLogger<StockService>.Instance);
         await db.Collection("insumos").Document("b").UpdateAsync(new Dictionary<string, object> {
-            ["StockMinimo"] = 16, ["CantidadReabastecimiento"] = 3, ["ReabastecimientoAutomatico"] = true, ["ProveedoresIds"] = new[] { "p" } });
+            ["StockMinimo"] = 16, ["StockMaximo"] = 18, ["CantidadReabastecimiento"] = 3, ["ReabastecimientoAutomatico"] = true, ["ProveedoresIds"] = new[] { "p" } });
         Assert.True((await proveedores.Obtener("p"))!.EmailOrdenesBloqueado);
         Assert.True((await compras.Recibir("o", new Dictionary<string, decimal> { ["a"] = 2, ["b"] = 10 })).EsExitoso);
         Assert.Equal("RecibidaParcial", Assert.Single(await compras.ObtenerOrdenes()).Estado);

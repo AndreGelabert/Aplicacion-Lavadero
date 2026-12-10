@@ -56,9 +56,9 @@ public class TurnoNoShowSchedulerIntegrationTests
     {
         var db = new FirestoreDbBuilder { ProjectId = "demo-batch-" + Guid.NewGuid().ToString("N")[..12], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
         var now = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-        await db.Collection("configuracion").Document("system_config").SetAsync(new { ToleranciaLlegadaTurnosMinutos = 0 });
+        await db.Collection("configuracion").Document("system_config").SetAsync(new { ToleranciaLlegadaTurnosMinutos = 5 });
         foreach (var id in new[] { "a", "b", "c" })
-            await db.Collection("turnos").Document(id).SetAsync(new { Estado = "Pendiente", InicioUtc = now });
+            await db.Collection("turnos").Document(id).SetAsync(new { Estado = "Pendiente", InicioUtc = now.AddMinutes(-5) });
         var sweep = new TurnoNoShowSweep(db, new TurnoService(db), NullLogger<TurnoNoShowSweep>.Instance);
         var calls = 0;
         DateTime Clock() => now.AddSeconds(++calls);
@@ -99,18 +99,49 @@ public class TurnoNoShowSchedulerIntegrationTests
     }
 
     [LocalFirestoreFact]
-    public async Task MissingOrInvalidConfigurationFailsClosedWithoutWrites()
+    public async Task MissingOrInvalidConfigurationUsesFiveMinutesWithStrictBoundaries()
     {
         var db = new FirestoreDbBuilder { ProjectId = "demo-config-" + Guid.NewGuid().ToString("N")[..12], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
         var now = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-        var turn = db.Collection("turnos").Document("a");
-        await turn.SetAsync(new { Estado = "Pendiente", InicioUtc = now.AddHours(-1) });
-        var before = await turn.GetSnapshotAsync();
-        var sweep = new TurnoNoShowSweep(db, new TurnoService(db), NullLogger<TurnoNoShowSweep>.Instance);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => sweep.RunBatchAsync(() => now, 2, null, CancellationToken.None));
-        await db.Collection("configuracion").Document("system_config").SetAsync(new { ToleranciaLlegadaTurnosMinutos = -1 });
-        await Assert.ThrowsAsync<InvalidOperationException>(() => sweep.RunBatchAsync(() => now, 2, null, CancellationToken.None));
-        Assert.Equal(before.UpdateTime, (await turn.GetSnapshotAsync()).UpdateTime);
-        Assert.Empty((await db.Collection("coordinacion").GetSnapshotAsync()).Documents);
+        var config = db.Collection("configuracion").Document("system_config");
+        var service = new TurnoService(db);
+        var sweep = new TurnoNoShowSweep(db, service, NullLogger<TurnoNoShowSweep>.Instance);
+        var cases = new (string Name, object? Value, int Grace)[] {
+            ("missing-document", null, 5), ("missing-field", null, 5), ("null", null, 5),
+            ("negative", -1, 5), ("zero", 0, 5), ("below", 4, 5), ("above", 525601, 5),
+            ("text", "30", 5), ("double", 30.0, 5), ("minimum", 5, 5), ("maximum", 525600, 525600)
+        };
+        var version = 0L;
+        foreach (var (name, value, grace) in cases)
+        {
+            if (name != "missing-document")
+                await config.SetAsync(name == "missing-field" ? new Dictionary<string, object?> { ["Other"] = 1 } :
+                    new Dictionary<string, object?> { ["ToleranciaLlegadaTurnosMinutos"] = value });
+            var boundary = db.Collection("turnos").Document(name + "-boundary");
+            var overdue = db.Collection("turnos").Document(name + "-overdue");
+            await boundary.SetAsync(new { Estado = "Pendiente", InicioUtc = now.AddMinutes(-grace), Marker = name });
+            await overdue.SetAsync(new { Estado = "Pendiente", InicioUtc = now.AddMinutes(-grace).AddSeconds(-1), Marker = name });
+            var before = await boundary.GetSnapshotAsync();
+            var coordinator = db.Collection("coordinacion").Document("turnos");
+            var beforeCoordinator = await coordinator.GetSnapshotAsync();
+            var beforeOverdue = await overdue.GetSnapshotAsync();
+            var beforeConfig = await config.GetSnapshotAsync();
+            Assert.False(await service.MarcarAusencia(boundary.Id, now));
+            Assert.Equal(before.UpdateTime, (await boundary.GetSnapshotAsync()).UpdateTime);
+            Assert.Equal(beforeCoordinator.UpdateTime, (await coordinator.GetSnapshotAsync()).UpdateTime);
+            Assert.Equal(beforeOverdue.UpdateTime, (await overdue.GetSnapshotAsync()).UpdateTime);
+            Assert.Equal(beforeConfig.UpdateTime, (await config.GetSnapshotAsync()).UpdateTime);
+            Assert.Empty((await db.Collection("turno_cupones").GetSnapshotAsync()).Documents);
+            Assert.Empty((await db.Collection("turno_cascadas").GetSnapshotAsync()).Documents);
+            Assert.Null(await sweep.RunBatchAsync(() => now, 100, null, CancellationToken.None));
+            Assert.Equal(before.UpdateTime, (await boundary.GetSnapshotAsync()).UpdateTime);
+            var after = await overdue.GetSnapshotAsync();
+            Assert.Equal("Ausente", after.GetValue<string>("Estado"));
+            Assert.Equal(name, after.GetValue<string>("Marker"));
+            Assert.Equal(now.AddMinutes(-grace).AddSeconds(-1), after.GetValue<DateTime>("InicioUtc"));
+            Assert.Equal(++version, (await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync()).GetValue<long>("Version"));
+            Assert.Empty((await db.Collection("turno_cupones").GetSnapshotAsync()).Documents);
+            Assert.Empty((await db.Collection("turno_cascadas").GetSnapshotAsync()).Documents);
+        }
     }
 }

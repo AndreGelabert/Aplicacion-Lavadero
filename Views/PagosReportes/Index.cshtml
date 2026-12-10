@@ -1,0 +1,160 @@
+@model Firebase.Models.HistorialPagos
+@using Firebase.Utils
+@{
+    ViewData["Title"] = "Historial de pagos";
+    var mediosCanonicos = new[] { "Efectivo", "Tarjeta de Débito", "Tarjeta de Crédito", "Transferencia Bancaria", "MercadoPago", "Otro" };
+    var medioActual = Model.Filtros.MedioPago?.Trim();
+    var medioPersonalizado = !string.IsNullOrWhiteSpace(medioActual) && !mediosCanonicos.Any(m => string.Equals(m, medioActual, StringComparison.OrdinalIgnoreCase));
+}
+<section class="p-4 bg-white dark:bg-gray-800 dark:text-white rounded-lg">
+    <div class="flex flex-col gap-5">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-gray-200 dark:border-gray-700 pb-4">
+            <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">Historial de pagos</h1>
+            <p class="text-base font-semibold px-3 py-1.5 rounded-lg bg-blue-50 text-blue-800 dark:bg-blue-900/30 dark:text-blue-200 border border-blue-200 dark:border-blue-800">Total: @Model.Total.ToString("C")</p>
+        </div>
+
+        <form id="pagos-filtros-form" method="get" class="flex flex-wrap items-end gap-4 my-4 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-700">
+            <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label for="Desde">Desde</label>
+                <input id="Desde" type="date" name="Desde" value="@Model.Filtros.Desde?.ToString("yyyy-MM-dd")" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+            </div>
+            <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label for="Hasta">Hasta</label>
+                <input id="Hasta" type="date" name="Hasta" min="@Model.Filtros.Desde?.ToString("yyyy-MM-dd")" value="@Model.Filtros.Hasta?.ToString("yyyy-MM-dd")" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+            </div>
+            <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label for="MedioPago">Medio de pago</label>
+                <select id="MedioPago" name="MedioPago" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                    <option value="" selected="@(string.IsNullOrWhiteSpace(medioActual))">Todos</option>
+                    @foreach (var medio in mediosCanonicos)
+                    {
+                        <option value="@medio" selected="@(string.Equals(medioActual, medio, StringComparison.OrdinalIgnoreCase))">@medio</option>
+                    }
+                    @if (medioPersonalizado)
+                    {
+                        <option value="@medioActual" selected>@medioActual</option>
+                    }
+                </select>
+            </div>
+            <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label for="MontoMinimo">Monto mínimo</label>
+                <input id="MontoMinimo" type="number" step="0.01" min="0" name="MontoMinimo" value="@Model.Filtros.MontoMinimo?.ToString(System.Globalization.CultureInfo.InvariantCulture)" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 w-32 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+            </div>
+            <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label for="MontoMaximo">Monto máximo</label>
+                <input id="MontoMaximo" type="number" step="0.01" min="0" name="MontoMaximo" value="@Model.Filtros.MontoMaximo?.ToString(System.Globalization.CultureInfo.InvariantCulture)" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 w-32 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+            </div>
+            <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                <label for="Orden">Orden</label>
+                <select id="Orden" name="Orden" class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                    <option value="fechaDesc" selected="@(Model.Filtros.Orden == "fechaDesc" || Model.Filtros.Orden == null)">Fecha descendente</option>
+                    <option value="fechaAsc" selected="@(Model.Filtros.Orden == "fechaAsc")">Fecha ascendente</option>
+                    <option value="montoAsc" selected="@(Model.Filtros.Orden == "montoAsc")">Monto ascendente</option>
+                    <option value="montoDesc" selected="@(Model.Filtros.Orden == "montoDesc")">Monto descendente</option>
+                </select>
+            </div>
+            <button type="submit" class="app-button app-button--primary">Filtrar</button>
+            <a asp-action="Index" class="app-button app-button--secondary">Limpiar filtros</a>
+            <p id="pagos-filtros-error" role="alert" class="hidden w-full text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2"></p>
+        </form>
+
+        @if (Model.Pagos.Length == 0)
+        {
+            <div class="p-8 text-center bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300">
+                <p>No hay pagos para los criterios seleccionados.</p>
+            </div>
+        }
+        else
+        {
+            <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tabla de pagos">
+                <table class="w-full text-sm text-left text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 [&_caption]:text-left [&_caption]:text-sm [&_caption]:font-semibold [&_caption]:text-gray-700 [&_caption]:dark:text-gray-200 [&_caption]:mb-2 [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3"><caption>Historial de pagos</caption><thead class="text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-300"><tr><th scope="col">Fecha</th><th scope="col">Cliente</th><th scope="col">Vehículo</th><th scope="col">Medio</th><th scope="col">Monto</th></tr></thead><tbody class="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800">@foreach (var item in Model.Pagos) {<tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><td>@TimeZoneInfo.ConvertTimeFromUtc(item.Pago.Fecha, TimeZoneHelper.ArgentinaZone).ToString("dd/MM/yyyy HH:mm")</td><td>@item.Cliente</td><td>@item.Patente</td><td>@item.Pago.MedioPago</td><td class="font-medium text-gray-900 dark:text-white">@item.Pago.Monto.ToString("C")</td></tr>}</tbody></table>
+            </div>
+            <nav aria-label="Paginación de pagos" class="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-gray-200 dark:border-gray-700 text-sm text-gray-700 dark:text-gray-300">
+                <span>Página @Model.Filtros.Pagina de @((Model.CantidadTotal + 24L) / 25)</span>
+                <div class="flex items-center gap-2">
+                    @if (Model.Filtros.Pagina > 1)
+                    {
+                        <a class="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 font-medium" asp-action="Index" asp-all-route-data="@(new Dictionary<string, string> { ["Desde"] = Model.Filtros.Desde?.ToString("yyyy-MM-dd") ?? "", ["Hasta"] = Model.Filtros.Hasta?.ToString("yyyy-MM-dd") ?? "", ["MedioPago"] = Model.Filtros.MedioPago ?? "", ["MontoMinimo"] = Model.Filtros.MontoMinimo?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", ["MontoMaximo"] = Model.Filtros.MontoMaximo?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", ["Orden"] = Model.Filtros.Orden ?? "", ["Pagina"] = (Model.Filtros.Pagina - 1).ToString() })">Anterior</a>
+                    }
+                    @if ((long)Model.Filtros.Pagina * 25 < Model.CantidadTotal)
+                    {
+                        <a class="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 font-medium" asp-action="Index" asp-all-route-data="@(new Dictionary<string, string> { ["Desde"] = Model.Filtros.Desde?.ToString("yyyy-MM-dd") ?? "", ["Hasta"] = Model.Filtros.Hasta?.ToString("yyyy-MM-dd") ?? "", ["MedioPago"] = Model.Filtros.MedioPago ?? "", ["MontoMinimo"] = Model.Filtros.MontoMinimo?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", ["MontoMaximo"] = Model.Filtros.MontoMaximo?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", ["Orden"] = Model.Filtros.Orden ?? "", ["Pagina"] = (Model.Filtros.Pagina + 1).ToString() })">Siguiente</a>
+                    }
+                </div>
+            </nav>
+        }
+    </div>
+</section>
+<script>
+(() => {
+    const form = document.getElementById('pagos-filtros-form');
+    const desde = document.getElementById('Desde');
+    const hasta = document.getElementById('Hasta');
+    const montoMin = document.getElementById('MontoMinimo');
+    const montoMax = document.getElementById('MontoMaximo');
+    const errorBox = document.getElementById('pagos-filtros-error');
+    if (!form || !desde || !hasta || !errorBox) return;
+
+    function syncMin() {
+        hasta.min = desde.value || '';
+    }
+
+    function clearError() {
+        errorBox.textContent = '';
+        errorBox.classList.add('hidden');
+        [hasta, montoMax].forEach(el => {
+            if (!el) return;
+            el.removeAttribute('aria-invalid');
+            el.classList.remove('border-red-500');
+        });
+    }
+
+    function validate(notifyOnError) {
+        syncMin();
+        clearError();
+
+        if (desde.value && hasta.value && hasta.value < desde.value) {
+            const msg = "La fecha 'Hasta' no puede ser anterior a la fecha 'Desde'.";
+            errorBox.textContent = msg;
+            errorBox.classList.remove('hidden');
+            hasta.setAttribute('aria-invalid', 'true');
+            hasta.classList.add('border-red-500');
+            if (notifyOnError) {
+                window.Notificaciones?.error?.(msg);
+                hasta.focus();
+            }
+            return false;
+        }
+
+        const minVal = montoMin?.value !== '' && montoMin?.value != null ? Number(montoMin.value) : null;
+        const maxVal = montoMax?.value !== '' && montoMax?.value != null ? Number(montoMax.value) : null;
+        if (minVal !== null && maxVal !== null && !Number.isNaN(minVal) && !Number.isNaN(maxVal) && minVal > maxVal) {
+            const msg = 'El monto máximo no puede ser menor al monto mínimo.';
+            errorBox.textContent = msg;
+            errorBox.classList.remove('hidden');
+            montoMax.setAttribute('aria-invalid', 'true');
+            montoMax.classList.add('border-red-500');
+            if (notifyOnError) {
+                window.Notificaciones?.error?.(msg);
+                montoMax.focus();
+            }
+            return false;
+        }
+
+        return true;
+    }
+
+    [desde, hasta, montoMin, montoMax].filter(Boolean).forEach(el => {
+        el.addEventListener('input', () => validate(false));
+        el.addEventListener('change', () => validate(false));
+    });
+
+    form.addEventListener('submit', e => {
+        if (!validate(true)) {
+            e.preventDefault();
+        }
+    });
+
+    syncMin();
+})();
+</script>
