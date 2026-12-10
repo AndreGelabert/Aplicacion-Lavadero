@@ -105,8 +105,8 @@ Esta aprobación define la política de diseño; **no autoriza eliminar datos ex
 | T1 | S1–S4 | writer | done | Inventario de brechas y línea de base; validar supuestos históricos y configuración del emulador. | pending |
 | T2 | S1, S4 | writer | done | Analizar PAG-01 únicamente; sin implementación ni migración. | pending |
 | T3 | S1–S3, S5 | writer | done | Diseño preliminar conjunto; políticas aprobadas. | pending |
-| T4 | S1–S3, S5 | writer | in_progress | Implementar WA-01 por unidades; activación tras T5. | pending |
-| T5 | S1–S3, S5 | writer | pending | Implementar WA-02 por familias antes de activación. | pending |
+| T4 | S1–S3, S5 | writer | pending | Implementar WA-01 por unidades; activación tras T5. | pending |
+| T5 | S1–S3, S5 | writer | in_progress | Implementar WA-02 por familias antes de activación. | pending |
 | T6 | S1–S4 | writer | pending | Verificación final y conciliación del backlog, manteniendo los pendientes pospuestos. | pending |
 
 **Secuencia de unidades:** cada una incluye comportamiento, pruebas deterministas y documentación pertinente; superficies y verificaciones requieren autorización específica del padre.
@@ -124,6 +124,12 @@ T4 y T5 se intercalan: T4.3 depende de implementación completa de T5, pero T5 n
 Estimación provisional: más de 400 líneas entre diseño, implementación y pruebas; siete unidades revisables, tamaño real por determinar. Commits locales por unidad sujetos al padre; sin publicación.
 
 ## Log
+
+L20. Spot check del padre, job 5: exit 0, 31/31 aprobadas, 0 fallidas, 0 omitidas; 31 s totales, 16 s de pruebas. El emulador registró advertencias de múltiples proyectos y connection reset; log `C:/Users/Andre/AppData/Local/Temp/gpsGTfOV/gentle-jobs-PYkZL8/job-5.log`. La evaluación nativa sobre archivos no rastreados devolvió no evaluable por el alcance intencionalmente no rastreado; no creó lineage de autoridad. El próximo selector será sobre el commit. La prueba independiente sigue faltante, sin PASS. T5 continúa `in_progress`; sesión real y despacho siguen pendientes. S3/S5 permanecen parciales.
+
+L19. Corrección T5.1 (S3/S5): `Stage` valida identidad del documento e intención y conserva la cerca de transacción; pruebas de documento inconsistente, transacción distinta y creaciones concurrentes idénticas o conflictivas con nueva instancia y marcas de actualización. RED: 1 fallida/30 aprobadas, 15 s, por ausencia de rechazo del documento inconsistente; GREEN: 31/31, 0 omitidas, 14 s, exit 0. El emulador registró advertencias de múltiples proyectos y connection reset. Verificación independiente anterior no ejecutable: NETSDK1060 por assets en scratch y wrapper sin resumen; no constituye PASS ni se reintentó automáticamente. S3/S5 siguen parciales; riesgos 1 y 4 persisten para integración real.
+
+L18. T5.1 parcial (S3/S5): intención inmutable de texto pendiente y creación transaccional componible con cerca inbox y sesión sintética, sin activar bot. La retención planificada es contenido 7 días y marcadores 90 días; no hay purga. Antes de activar, verificar respuestas existentes frente al límite local conservador de 4096 unidades UTF-16 o dividir explícitamente, sin truncar. Faltan sesión real, botones/listas, despacho, incertidumbre y resolución; S3/S5 no están completos. El intento anterior no implementó ni obtuvo RED por alcance/contexto truncado. Primitiva `7581ed1` aprobada y consumida, lineage `review-13fd9ad5b267fcba`, sin hallazgos; spot check del padre 29/29, 18 s de pruebas, job 34 s. RED compilación por API faltante; GREEN runner aislado exit 0, 29/29, 17 s, advertencias del emulador de proyectos múltiples y connection reset. Riesgos 1 y 4: persistencia, atomicidad e integración/concurrencia reales aún requieren pruebas por familia.
 
 L17. Evidencia independiente de la nueva unidad transmitida por el padre: build nativo de main con `dotnet build`, exit 0, 0 advertencias, 0 errores, 1.92 s; Firestore aislado nativo, 16/16, exit 0, 18 s de pruebas, verifica rollback, commit, cerca vencida y reintento por conflicto con documentos sintéticos. Compilación en scratch del candidato: `NETSDK1060` (ruta absoluta de assets, parámetro `path1` null); baseline: `NETSDK1004` (assets ausentes). Sin prueba de build aislado ni ejecución de baseline. Wrapper más amplio exit 0 perdió el resumen y no cuenta como evidencia de pruebas. Sin hallazgos severos reproducidos. Se generó el archivo ignorado `Firebase.Tests/TestResults/isolated-results.trx`; fuentes sin cambios por el verificador. Spot check del padre job 4, filtro de 29 pruebas, en ejecución; resultado aún desconocido. T4 continúa `in_progress`; faltan integración con bot real y outbox. Esta evidencia no acredita S2/S3/S5 completos.
 
