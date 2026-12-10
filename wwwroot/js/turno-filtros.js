@@ -36,7 +36,7 @@
         }
     }
 
-    function reloadTurnoTable(page) {
+    function reloadTurnoTable(page, filterOptions = { silent: true }) {
         const filterForm = document.getElementById('filterForm');
         const params = new URLSearchParams();
 
@@ -83,7 +83,7 @@
         };
 
         if (window.Peticiones?.filtrar) {
-            return window.Peticiones.filtrar('turno', executeFetch);
+            return window.Peticiones.filtrar('turno', executeFetch, filterOptions);
         } else {
             return executeFetch().catch(() => {
                 notify('Error al actualizar la tabla de turnos.', 'error');
@@ -160,7 +160,8 @@
 
     function setupSearchWithDebounce() {
         const searchInput = document.getElementById('simple-search');
-        if (!searchInput) return;
+        if (!searchInput || searchInput.dataset?.searchBound === 'true') return;
+        if (searchInput.dataset) searchInput.dataset.searchBound = 'true';
 
         searchInput.addEventListener('input', e => {
             const hasFilterForm = !!document.getElementById('filterForm');
@@ -171,8 +172,8 @@
             currentSearchTerm = (e?.target ? e.target.value : searchInput.value || '').trim();
             if (typeof setTimeout === 'function') {
                 searchTimeout = setTimeout(() => {
-                    reloadTurnoTable(1);
-                }, 300);
+                    reloadTurnoTable(1, { silent: true });
+                }, 400);
             }
         });
     }
@@ -277,7 +278,7 @@
             }
 
             hideFilterDropdown();
-            reloadTurnoTable(1);
+            reloadTurnoTable(1, { silent: false });
         });
 
         form.dataset.submitSetup = 'true';

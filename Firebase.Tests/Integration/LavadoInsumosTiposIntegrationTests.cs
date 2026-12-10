@@ -128,7 +128,7 @@ public class LavadoInsumosTiposIntegrationTests
     public async Task ControladorCreacionTransportaSeleccionDeReceta()
     {
         var db = Db(); using var cache = new MemoryCache(new MemoryCacheOptions());
-        cache.Set("system_configuration", new Configuracion { HorariosOperacion = new(), CapacidadMaximaConcurrente = 10 });
+        cache.Set("system_configuration", ConfiguracionAbierta());
         var servicios = new ServicioService(db); var paquetes = new PaqueteServicioService(db, servicios, cache);
         var personal = new PersonalService(db); var config = new ConfiguracionService(db, cache); var washes = Servicio(db, cache);
         var clientes = new ClienteService(db); var vehiculos = new VehiculoService(db); var tipos = new TipoVehiculoService(db); var documentos = new TipoDocumentoService(db);
@@ -245,7 +245,7 @@ public class LavadoInsumosTiposIntegrationTests
     public async Task AltaMultivehiculoAcumulaDemandaYRechazaSinEfectos()
     {
         var db = Db(); using var cache = new MemoryCache(new MemoryCacheOptions());
-        cache.Set("system_configuration", new Configuracion { HorariosOperacion = new(), CapacidadMaximaConcurrente = 10 });
+        cache.Set("system_configuration", ConfiguracionAbierta());
         var servicios = new ServicioService(db); var paquetes = new PaqueteServicioService(db, servicios, cache);
         var personal = new PersonalService(db); var config = new ConfiguracionService(db, cache); var washes = Servicio(db, cache);
         var clientes = new ClienteService(db); var vehiculos = new VehiculoService(db); var tipos = new TipoVehiculoService(db); var documentos = new TipoDocumentoService(db);
@@ -293,6 +293,8 @@ public class LavadoInsumosTiposIntegrationTests
         Assert.Empty(await stock.ObtenerMovimientos("vinculada"));
     }
 
+    // shortcut: el cierre diario deja los últimos 10 minutos sin cobertura; inyectar reloj cuando sea posible.
+    private static Configuracion ConfiguracionAbierta() => new() { CapacidadMaximaConcurrente = 10, HorariosOperacion = new() { ["Lunes"] = "00:00-23:59", ["Martes"] = "00:00-23:59", ["Miércoles"] = "00:00-23:59", ["Jueves"] = "00:00-23:59", ["Viernes"] = "00:00-23:59", ["Sábado"] = "00:00-23:59", ["Domingo"] = "00:00-23:59" } };
     private static FirestoreDb Db() => new FirestoreDbBuilder { ProjectId = "demo-lavado-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
     private static LavadoService Servicio(FirestoreDb db, MemoryCache cache) { var s = new ServicioService(db); return new LavadoService(db, s, new PaqueteServicioService(db, s, cache), new PersonalService(db), new ConfiguracionService(db, cache), new StockService(db)); }
     private static Task Producto(FirestoreDb db, string id, decimal stock) => db.Collection("insumos").Document(id).SetAsync(new Insumo { Id = id, Nombre = id, TipoId = "tipo", Tipo = "Jabon", UnidadMedida = "l", StockActual = stock });

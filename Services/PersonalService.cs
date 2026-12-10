@@ -1,5 +1,6 @@
 using Firebase.Models;
 using Google.Cloud.Firestore;
+using Microsoft.Extensions.Caching.Memory;
 
 /// <summary>
 /// Servicio para la gestión de personal (empleados) en Firestore.
@@ -15,16 +16,52 @@ public class PersonalService
     #endregion
 
     #region Dependencias
+    private static int _authCacheVersion;
     private readonly FirestoreDb _firestore;
+    private readonly IMemoryCache? _cache;
     internal Func<Task> BeforeMembershipTransaction { get; set; }
 
     /// <summary>
     /// Inicializa una nueva instancia del servicio de personal.
     /// </summary>
     /// <param name="firestore">Instancia de la base de datos Firestore.</param>
-    public PersonalService(FirestoreDb firestore)
+    /// <param name="cache">Caché opcional para evitar lecturas repetidas en revalidación de sesión.</param>
+    public PersonalService(FirestoreDb firestore, IMemoryCache? cache = null)
     {
         _firestore = firestore ?? throw new ArgumentNullException(nameof(firestore));
+        _cache = cache;
+    }
+
+    internal static void InvalidateAllAuthCaches() => Interlocked.Increment(ref _authCacheVersion);
+
+    private void InvalidateAuthCache(string uid)
+    {
+        if (_cache == null || string.IsNullOrWhiteSpace(uid)) return;
+        _cache.Remove($"empleado_auth:{Volatile.Read(ref _authCacheVersion)}:{uid}");
+    }
+
+    /// <summary>
+    /// Obtiene el rol y estado actual de un empleado por UID, cacheado brevemente para revalidación de sesión.
+    /// </summary>
+    public async Task<(string Rol, string Estado)?> ObtenerRolYEstadoEmpleadoAsync(string uid)
+    {
+        if (string.IsNullOrWhiteSpace(uid))
+            return null;
+
+        var cacheKey = $"empleado_auth:{Volatile.Read(ref _authCacheVersion)}:{uid}";
+        if (_cache != null && _cache.TryGetValue<(string Rol, string Estado)?>(cacheKey, out var cached))
+            return cached;
+
+        var snapshot = await _firestore.Collection(COLLECTION_NAME).Document(uid).GetSnapshotAsync();
+        (string Rol, string Estado)? result = snapshot.Exists
+            ? (
+                snapshot.TryGetValue<string>("Rol", out var rol) ? rol : string.Empty,
+                snapshot.TryGetValue<string>("Estado", out var estado) ? estado : string.Empty
+              )
+            : null;
+
+        _cache?.Set(cacheKey, result, TimeSpan.FromSeconds(15));
+        return result;
     }
     #endregion
 
@@ -199,6 +236,7 @@ public class PersonalService
 
         var employeeRef = _firestore.Collection(COLLECTION_NAME).Document(id);
         await employeeRef.UpdateAsync("Rol", nuevoRol);
+        InvalidateAuthCache(id);
     }
 
     /// <summary>
@@ -225,6 +263,7 @@ public class PersonalService
             if (employee.Exists && (!employee.ContainsField("Estado") || employee.GetValue<string>("Estado") != nuevoEstado))
                 Firebase.Services.EmployeeMembershipVersion.Advance(transaction, version);
         });
+        InvalidateAuthCache(id);
     }
     #endregion
 

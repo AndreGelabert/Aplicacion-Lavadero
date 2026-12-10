@@ -7,6 +7,44 @@
 (function () {
     'use strict';
 
+    function calcularConsumos(fields) {
+        const escala = 10n ** 28n, maximo = 79228162514264337593543950335n;
+        const parse = value => {
+            const match = /^(\d*\.?\d+)(?:e([+-]?\d+))?$/i.exec(value || '0');
+            if (!match) throw new Error();
+            const [entero, decimales = ''] = match[1].split('.');
+            const exponent = Number(match[2] || 0) - decimales.length + 28;
+            if (!Number.isSafeInteger(exponent) || exponent < -100 || exponent > 100) throw new Error();
+            let digits = BigInt((entero || '0') + decimales);
+            if (exponent < 0) {
+                const divisor = 10n ** BigInt(-exponent);
+                if (digits % divisor) throw new Error();
+                digits /= divisor;
+            } else digits *= 10n ** BigInt(exponent);
+            return digits;
+        };
+        const real = new Map(), teorico = new Map();
+        fields.forEach(field => {
+            let cantidad = parse(field.value);
+            if (field.dataset.esEntero === 'true' && cantidad % escala) {
+                cantidad = cantidad / escala * escala;
+                field.value = String(cantidad / escala);
+            }
+            const id = field.dataset.insumoId;
+            real.set(id, (real.get(id) || 0n) + cantidad);
+            teorico.set(id, (teorico.get(id) || 0n) + parse(field.dataset.teorica));
+        });
+        const format = value => {
+            let digits = value.toString().padStart(29, '0');
+            let fraction = digits.slice(-28).replace(/0+$/, '');
+            let integer = digits.slice(0, -28);
+            if (BigInt(integer + fraction) > maximo) throw new Error();
+            return integer + (fraction ? '.' + fraction : '');
+        };
+        const json = '{' + Array.from(real, ([id, value]) => JSON.stringify(id) + ':' + format(value)).join(',') + '}';
+        return { json, desvio: Array.from(real, ([id, value]) => value !== teorico.get(id)).some(Boolean) };
+    }
+
     const escapeHtml = text => window.SiteModule?.escapeHtmlText
         ? window.SiteModule.escapeHtmlText(text)
         : (() => {
@@ -75,21 +113,20 @@
 
             if (searchTimeout) clearTimeout(searchTimeout);
 
-            if (searchTerm === '') {
-                currentSearchTerm = '';
-                reloadLavadoTable(1);
-                return;
-            }
-
             searchTimeout = setTimeout(() => {
-                performServerSearch(searchTerm);
+                if (searchTerm === '') {
+                    currentSearchTerm = '';
+                    reloadLavadoTable(1, { silent: true });
+                    return;
+                }
+                performServerSearch(searchTerm, { silent: true });
             }, 500);
         });
     }
 
-    function performServerSearch(searchTerm = '') {
+    function performServerSearch(searchTerm = '', filterOptions = { silent: true }) {
         currentSearchTerm = searchTerm;
-        return reloadLavadoTable(1);
+        return reloadLavadoTable(1, filterOptions);
     }
 
     // =====================================
@@ -123,7 +160,7 @@
         reloadLavadoTable(1);
     };
 
-    window.reloadLavadoTable = function (page) {
+    window.reloadLavadoTable = function (page, filterOptions = { silent: true }) {
         const filterForm = document.getElementById('filterForm');
         const params = new URLSearchParams();
 
@@ -157,7 +194,7 @@
                 if (typeof initModals === 'function') { initModals(); }
                 if (typeof initDropdowns === 'function') { initDropdowns(); }
             })
-        );
+        , filterOptions);
     };
 
     // =====================================
@@ -1327,18 +1364,11 @@
 
         const inputs = document.getElementById('consumoRealInputs');
         const syncJson = () => {
-            const result = {};
-            const fields = document.querySelectorAll('.consumo-real-input');
-            fields.forEach(field => {
-                let val = Number(field.value || 0);
-                if (field.dataset.esEntero === 'true' && val % 1 !== 0) {
-                    val = Math.floor(val);
-                    field.value = val;
-                }
-                result[field.dataset.insumoId] = val;
-            });
-            if (consumoJson) consumoJson.value = JSON.stringify(result);
-            if (justificacion) justificacion.required = Array.from(fields).some(field => Number(field.value || 0) !== Number(field.dataset.teorica));
+            try {
+                const { json, desvio } = calcularConsumos(document.querySelectorAll('.consumo-real-input'));
+                if (consumoJson) consumoJson.value = json;
+                if (justificacion) justificacion.required = desvio;
+            } catch { if (consumoJson) consumoJson.value = ''; }
         };
 
         if (inputs) {
@@ -1346,7 +1376,7 @@
                 const esEntero = ['unidad', 'unidades', 'u'].includes((item.UnidadMedida || '').trim().toLowerCase());
                 return `<label class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-700 dark:text-white">
                     <span>${escapeHtml(item.NombreInsumo || item.InsumoId)} (${escapeHtml(item.UnidadMedida === 'l' ? 'Litro (L)' : item.UnidadMedida || '')})</span>
-                    <input type="number" min="0" step="${esEntero ? '1' : 'any'}" value="${item.DosisTeorica}" data-insumo-id="${escapeHtml(item.InsumoId)}" data-teorica="${item.DosisTeorica}" data-es-entero="${esEntero}" class="consumo-real-input w-28 rounded-lg border border-gray-300 p-2 dark:border-gray-600 dark:bg-gray-800 dark:text-white" />
+                    <input type="number" min="0" step="${esEntero ? '1' : 'any'}" value="${item.DosisTeorica}" data-insumo-id="${escapeHtml(item.InsumoId).replace(/"/g, '&quot;')}" data-teorica="${item.DosisTeorica}" data-es-entero="${esEntero}" class="consumo-real-input w-28 rounded-lg border border-gray-300 p-2 dark:border-gray-600 dark:bg-gray-800 dark:text-white" />
                 </label>`;
             }).join('');
             inputs.querySelectorAll('.consumo-real-input').forEach(input => input.addEventListener('input', syncJson));
@@ -1600,9 +1630,12 @@
 
                 if (tipo === 'etapa' || tipo === 'servicio') {
                     const fields = document.querySelectorAll('.consumo-real-input');
-                    if (Array.from(fields).some(field => field.value !== '' && (!Number.isFinite(Number(field.value)) || Number(field.value) < 0))) { showTableMessage('error', 'Cantidad inválida.'); return; }
+                    let consumo;
+                    try { consumo = calcularConsumos(fields); } catch { showTableMessage('error', 'Cantidad inválida.'); return; }
+                    const output = document.getElementById('consumoRealJson');
+                    if (output && (fields.length || output.value)) output.value = consumo.json;
                     const justification = document.getElementById('justificacionDesvio');
-                    if (Array.from(fields).some(field => Number(field.value || 0) !== Number(field.dataset.teorica)) && !justification?.value.trim()) { showTableMessage('error', 'Debe informar la justificación del desvío.'); return; }
+                    if (consumo.desvio && !justification?.value.trim()) { showTableMessage('error', 'Debe informar la justificación del desvío.'); return; }
                 }
                 let url;
                 const formData = new FormData();
@@ -1730,7 +1763,7 @@
             }
 
             // Si todo está bien, aplicar filtros
-            reloadLavadoTable(1);
+            reloadLavadoTable(1, { silent: false });
 
             const dd = document.getElementById('filterDropdown');
             if (dd) dd.classList.add('hidden');

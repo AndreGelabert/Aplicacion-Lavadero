@@ -23,6 +23,7 @@ public class TurnoOfertaHostIntegrationTests
         await db.Collection("configuracion").Document("system_config").SetAsync(new Configuracion());
         await db.Collection("turnos").Document("cancelled").SetAsync(Booking("cancelled", vacancy));
         await new TurnoService(db).Cancelar("cancelled");
+        await db.Collection("clientes").Document("candidate").SetAsync(new { Id = "candidate", Estado = "Activo", Email = "owner@example.invalid" });
         await db.Collection("turnos").Document("candidate").SetAsync(Booking("candidate", vacancy.AddDays(1)));
         var cascade = Assert.Single((await db.Collection("turno_cascadas").GetSnapshotAsync()).Documents);
         var batch = db.StartBatch();

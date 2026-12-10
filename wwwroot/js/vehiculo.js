@@ -393,16 +393,14 @@
 
             if (searchTimeout) clearTimeout(searchTimeout);
 
-            if (searchTerm === '') {
-                // limpiar estado y volver a la tabla base
-                currentSearchTerm = '';
-                reloadVehiculoTable(1);
-                return;
-            }
-
             // Debouncing
             searchTimeout = setTimeout(() => {
-                performServerSearch(searchTerm);
+                if (searchTerm === '') {
+                    currentSearchTerm = '';
+                    reloadVehiculoTable(1, { silent: true });
+                    return;
+                }
+                performServerSearch(searchTerm, { silent: true });
             }, 500);
         });
     }
@@ -433,7 +431,7 @@
         return params;
     }
 
-    function reloadVehiculoTable(page) {
+    function reloadVehiculoTable(page, filterOptions = { silent: true }) {
         if (!document.getElementById('vehiculo-table-container')) return;
         if (page) currentPage = page;
 
@@ -445,10 +443,10 @@
 
         const url = `/Vehiculo/TablePartial?${params.toString()}`;
 
-        return applyVehiculoTable(url, { headers: { 'Cache-Control': 'no-cache' }, cache: 'no-store' });
+        return applyVehiculoTable(url, { headers: { 'Cache-Control': 'no-cache' }, cache: 'no-store' }, filterOptions);
     }
 
-    function applyVehiculoTable(url, options) {
+    function applyVehiculoTable(url, options, filterOptions = { silent: true }) {
         const sequence = ++tableSequence;
         return Peticiones.filtrar('vehiculo', async () => {
             const html = await Peticiones.texto(url, options);
@@ -457,7 +455,7 @@
             container.innerHTML = html;
             const cp = document.getElementById('current-page-value')?.value;
             if (cp) container.dataset.currentPage = cp;
-        });
+        }, filterOptions);
     }
 
     window.reloadVehiculoTable = reloadVehiculoTable;
@@ -508,7 +506,7 @@
                 filterButton.click();
             }
 
-            reloadVehiculoTable(1);
+            reloadVehiculoTable(1, { silent: false });
 
             if (history.replaceState) history.replaceState(null, '', window.location.pathname);
 
@@ -578,6 +576,58 @@
             }
         });
 
+        // Delegated handlers for filter lists and selected chip containers
+        if (marcaDropdown && !marcaDropdown.dataset.bound) {
+            marcaDropdown.addEventListener('click', function(e) {
+                const item = e.target.closest('[data-add-marca]');
+                if (!item) return;
+                e.stopPropagation();
+                window.agregarMarcaSeleccionada(item.dataset.addMarca);
+            });
+            marcaDropdown.dataset.bound = 'true';
+        }
+        if (colorDropdown && !colorDropdown.dataset.bound) {
+            colorDropdown.addEventListener('click', function(e) {
+                const item = e.target.closest('[data-add-color]');
+                if (!item) return;
+                e.stopPropagation();
+                window.agregarColorSeleccionado(item.dataset.addColor);
+            });
+            colorDropdown.dataset.bound = 'true';
+        }
+        const marcasSelContainer = document.getElementById('marcas-seleccionadas-container');
+        if (marcasSelContainer && !marcasSelContainer.dataset.bound) {
+            marcasSelContainer.addEventListener('click', function(e) {
+                const removeBtn = e.target.closest('[data-remove-marca]');
+                if (removeBtn) {
+                    e.stopPropagation();
+                    window.removerMarcaSeleccionada(removeBtn.dataset.removeMarca);
+                    return;
+                }
+                if (e.target.closest('[data-remove-all-marcas]')) {
+                    e.stopPropagation();
+                    window.removerTodasLasMarcasSeleccionadas();
+                }
+            });
+            marcasSelContainer.dataset.bound = 'true';
+        }
+        const coloresSelContainer = document.getElementById('colores-seleccionados-container');
+        if (coloresSelContainer && !coloresSelContainer.dataset.bound) {
+            coloresSelContainer.addEventListener('click', function(e) {
+                const removeBtn = e.target.closest('[data-remove-color]');
+                if (removeBtn) {
+                    e.stopPropagation();
+                    window.removerColorSeleccionado(removeBtn.dataset.removeColor);
+                    return;
+                }
+                if (e.target.closest('[data-remove-all-colores]')) {
+                    e.stopPropagation();
+                    window.removerTodosLosColoresSeleccionados();
+                }
+            });
+            coloresSelContainer.dataset.bound = 'true';
+        }
+
         // Cargar listas iniciales
         loadMarcasYColores();
     }
@@ -595,11 +645,40 @@
             marcasDisponibles = data.marcas || [];
             coloresDisponibles = data.colores || [];
 
-            renderMarcasList();
-            renderColoresList();
+            if (marcasSeleccionadas.length > 0) {
+                const validMarcas = new Set(marcasDisponibles);
+                const filtered = marcasSeleccionadas.filter(m => validMarcas.has(m));
+                if (filtered.length !== marcasSeleccionadas.length) {
+                    marcasSeleccionadas = filtered;
+                    updateMarcasSeleccionadasUI();
+                    const filterForm = document.getElementById('filterForm');
+                    if (filterForm) {
+                        filterForm.querySelectorAll('input[name="marcas"]').forEach(inp => inp.remove());
+                        marcasSeleccionadas.forEach(m => {
+                            const inp = document.createElement('input');
+                            inp.type = 'hidden';
+                            inp.name = 'marcas';
+                            inp.value = m;
+                            filterForm.appendChild(inp);
+                        });
+                    }
+                }
+            }
+
+            renderMarcasList(document.getElementById('marca-filter-search')?.value || '');
+            renderColoresList(document.getElementById('color-filter-search')?.value || '');
         } catch (error) {
             console.error('Error cargando marcas y colores:', error);
         }
+    }
+
+    function escapeAttr(value) {
+        return String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
     }
 
     function renderMarcasList(filterText = '') {
@@ -616,8 +695,8 @@
         marcas = marcas.filter(m => !marcasSeleccionadas.includes(m));
 
         container.innerHTML = marcas.map(marca => `
-            <div class="px-3 py-2 cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-900 text-sm text-gray-900 dark:text-white"
-                 onclick="event.stopPropagation(); agregarMarcaSeleccionada('${escapeHtml(marca)}')">
+            <div class="px-3 py-2 cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-900 text-sm text-gray-900 dark:text-white truncate"
+                 data-add-marca="${escapeAttr(marca)}">
                 ${escapeHtml(marca)}
             </div>
         `).join('');
@@ -641,8 +720,8 @@
         colores = colores.filter(c => !coloresSeleccionados.includes(c));
 
         container.innerHTML = colores.map(color => `
-            <div class="px-3 py-2 cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-900 text-sm text-gray-900 dark:text-white"
-                 onclick="event.stopPropagation(); agregarColorSeleccionado('${escapeHtml(color)}')">
+            <div class="px-3 py-2 cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-900 text-sm text-gray-900 dark:text-white truncate"
+                 data-add-color="${escapeAttr(color)}">
                 ${escapeHtml(color)}
             </div>
         `).join('');
@@ -719,6 +798,21 @@
 [670 more lines in file. Use offset=701 to continue.]
      * Actualiza la UI de marcas seleccionadas
      */
+    window.removerTodasLasMarcasSeleccionadas = function() {
+        marcasSeleccionadas = [];
+        updateMarcasSeleccionadasUI();
+        renderMarcasList(document.getElementById('marca-filter-search')?.value || '');
+    };
+
+    window.removerTodosLosColoresSeleccionados = function() {
+        coloresSeleccionados = [];
+        updateColoresSeleccionadosUI();
+        renderColoresList(document.getElementById('color-filter-search')?.value || '');
+    };
+
+    /**
+     * Actualiza la UI de marcas seleccionadas
+     */
     function updateMarcasSeleccionadasUI() {
         const container = document.getElementById('marcas-seleccionadas-container');
         if (!container) return;
@@ -731,27 +825,26 @@
 
         container.classList.remove('hidden');
         container.innerHTML = `
-            <div class="flex flex-wrap gap-2 mb-2">
+            <div class="flex flex-wrap gap-1.5 mb-2 max-w-full">
                 ${marcasSeleccionadas.map(marca => `
-                    <span class="inline-flex items-center px-2 py-1 text-xs font-medium text-blue-800 bg-blue-100 rounded dark:bg-blue-900 dark:text-blue-300">
-                        ${escapeHtml(marca)}
-                        <button type="button" onclick="event.stopPropagation(); removerMarcaSeleccionada('${escapeHtml(marca)}')"
-                                class="ml-1 text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-200">
+                    <span class="inline-flex items-center max-w-full px-2 py-1 text-xs font-medium text-blue-800 bg-blue-100 rounded dark:bg-blue-900 dark:text-blue-300">
+                        <span class="truncate max-w-[140px]">${escapeHtml(marca)}</span>
+                        <button type="button" data-remove-marca="${escapeAttr(marca)}"
+                                class="ml-1 shrink-0 text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-200">
                             <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
                                 <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"/>
                             </svg>
-                         </button>
+                        </button>
                     </span>
                 `).join('')}
-
-                <div class="w-full text-right">
-                    <button onclick="event.stopPropagation(); window.removerTodasLasMarcasSeleccionadas()" type="button" class="inline-flex items-center px-3 py-1.5 text-sm font-medium text-blue-800 bg-blue-100 rounded-lg hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width={2} d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                        Remover todas
-                    </button>
-                </div>
+            </div>
+            <div class="text-right mt-1">
+                <button data-remove-all-marcas="true" type="button" class="inline-flex items-center px-2.5 py-1 text-xs font-medium text-blue-800 bg-blue-100 rounded-lg hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                    Remover todas
+                </button>
             </div>
         `;
     }
@@ -771,27 +864,26 @@
 
         container.classList.remove('hidden');
         container.innerHTML = `
-            <div class="flex flex-wrap gap-2 mb-2">
+            <div class="flex flex-wrap gap-1.5 mb-2 max-w-full">
                 ${coloresSeleccionados.map(color => `
-                    <span class="inline-flex items-center px-2 py-1 text-xs font-medium text-green-800 bg-green-100 rounded dark:bg-green-900 dark:text-green-300">
-                        ${escapeHtml(color)}
-                        <button type="button" onclick="event.stopPropagation(); removerColorSeleccionado('${escapeHtml(color)}')"
-                                class="ml-1 text-green-600 hover:text-green-800 dark:text-green-400 dark:hover:text-green-200">
+                    <span class="inline-flex items-center max-w-full px-2 py-1 text-xs font-medium text-green-800 bg-green-100 rounded dark:bg-green-900 dark:text-green-300">
+                        <span class="truncate max-w-[140px]">${escapeHtml(color)}</span>
+                        <button type="button" data-remove-color="${escapeAttr(color)}"
+                                class="ml-1 shrink-0 text-green-600 hover:text-green-800 dark:text-green-400 dark:hover:text-green-200">
                             <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
                                 <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"/>
                             </svg>
                         </button>
                     </span>
                 `).join('')}
-
-                <div class="w-full text-right">
-                    <button onclick="event.stopPropagation(); window.removerTodosLosColoresSeleccionados()" type="button" class="inline-flex items-center px-3 py-1.5 text-sm font-medium text-green-800 bg-green-100 rounded-lg hover:bg-green-200 dark:bg-green-900 dark:text-green-300 dark:hover:bg-green-800">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width={2} d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                        Remover todos
-                    </button>
-                </div>
+            </div>
+            <div class="text-right mt-1">
+                <button data-remove-all-colores="true" type="button" class="inline-flex items-center px-2.5 py-1 text-xs font-medium text-green-800 bg-green-100 rounded-lg hover:bg-green-200 dark:bg-green-900 dark:text-green-300 dark:hover:bg-green-800">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                    Remover todos
+                </button>
             </div>
         `;
     }
@@ -1240,8 +1332,9 @@
                 if (resp.ok && data.exito) {
                     mostrarMensaje('success', data.mensaje || 'Propuesta procesada correctamente.');
                     await cargarPropuestas();
+                    await loadMarcasYColores();
                     if (typeof window.reloadVehiculoTable === 'function') {
-                        window.reloadVehiculoTable();
+                        window.reloadVehiculoTable(undefined, { silent: false, successMessage: 'Filtros actualizados.' });
                     }
                 } else {
                     mostrarMensaje('error', data.mensaje || 'Ocurrió un error al procesar la propuesta.');
@@ -1576,7 +1669,7 @@
         }, 300);
     };
 
-    function performServerSearch(searchTerm = '') {
+    function performServerSearch(searchTerm = '', filterOptions = { silent: true }) {
         // Persistir búsqueda activa
         currentSearchTerm = searchTerm;
 
@@ -1596,7 +1689,7 @@
 
         const url = `/Vehiculo/SearchPartial?${params.toString()}`;
 
-        return applyVehiculoTable(url);
+        return applyVehiculoTable(url, undefined, filterOptions);
     }
 
 })();

@@ -1,0 +1,648 @@
+@model Firebase.Services.PanelEstadisticas
+@using System.Globalization
+@using Firebase.Utils
+@{
+    ViewData["Title"] = "Estadísticas y reportes";
+    var minDate = Model.FechaMinimaDisponible?.ToString("yyyy-MM-dd");
+    var maxDate = (Model.HoyArgentina != default ? Model.HoyArgentina : DateTime.Today).ToString("yyyy-MM-dd");
+    var colores = new[] { "#1d4ed8", "#0ea5e9", "#10b981", "#f59e0b", "#8b5cf6", "#64748b" };
+    const string tablaClases = "w-full text-sm text-left text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 [&_caption]:text-left [&_caption]:text-sm [&_caption]:font-semibold [&_caption]:text-gray-700 [&_caption]:dark:text-gray-200 [&_caption]:mb-2 [&_th]:px-3 [&_th]:py-2.5 [&_td]:px-3 [&_td]:py-2.5";
+    const string theadClases = "text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-300";
+    const string tbodyClases = "divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800";
+
+    (string Texto, string Clases) BadgeDelta(decimal? pct, decimal? dif, bool esMoneda)
+    {
+        if (pct.HasValue)
+        {
+            var flecha = pct.Value > 0 ? "▲" : pct.Value < 0 ? "▼" : "•";
+            var clase = pct.Value > 0
+                ? "bg-green-100 text-green-800 dark:bg-green-900/60 dark:text-green-200"
+                : pct.Value < 0
+                    ? "bg-red-100 text-red-800 dark:bg-red-900/60 dark:text-red-200"
+                    : "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300";
+            return ($"{flecha} {(pct.Value > 0 ? "+" : "")}{pct.Value.ToString("0.##", ReporteFormatoHelper.CulturaAr)}%", clase);
+        }
+        if (dif.HasValue && dif.Value > 0)
+            return ("▲ Nuevo período con actividad", "bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200");
+        return ("Sin base previa", "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300");
+    }
+
+    List<(string Etiqueta, int Valor, string Color, decimal Porcentaje, string? Extra)> PrepararDonut(IEnumerable<(string Etiqueta, int Valor, string? Extra)> items)
+    {
+        var lista = items.Where(x => x.Valor > 0).ToList();
+        var total = lista.Sum(x => x.Valor);
+        if (total == 0) return new();
+        if (lista.Count > 6)
+        {
+            var top = lista.Take(5).ToList();
+            var otrosValor = lista.Skip(5).Sum(x => x.Valor);
+            top.Add(("Otros", otrosValor, null));
+            lista = top;
+        }
+        return lista.Select((item, idx) => (
+            item.Etiqueta,
+            item.Valor,
+            colores[idx % colores.Length],
+            ReporteFormatoHelper.CalcularPorcentaje(item.Valor, total),
+            item.Extra
+        )).ToList();
+    }
+}
+<section class="p-4 bg-white dark:bg-gray-800 dark:text-white rounded-lg">
+    <div class="flex flex-col gap-6">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-gray-200 dark:border-gray-700 pb-4">
+            <div>
+                <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Estadísticas y reportes</h1>
+                <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Resumen operativo y análisis del período del <span class="font-medium tabular-nums">@Model.Desde.ToString("dd/MM/yyyy")</span> al <span class="font-medium tabular-nums">@Model.Hasta.ToString("dd/MM/yyyy")</span>.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                @if (User.TienePermiso("PagosReportes.Consultar"))
+                {
+                    <a asp-controller="PagosReportes" asp-action="Index" asp-route-Desde="@Model.Desde.ToString("yyyy-MM-dd")" asp-route-Hasta="@Model.Hasta.ToString("yyyy-MM-dd")" class="app-button app-button--secondary">Historial de pagos</a>
+                }
+                @if (User.IsInRole("Administrador"))
+                {
+                    <a asp-controller="Informes" asp-action="Index" asp-route-desde="@Model.Desde.ToString("yyyy-MM-dd")" asp-route-hasta="@Model.Hasta.ToString("yyyy-MM-dd")" class="app-button app-button--primary">Informes y exportación</a>
+                }
+            </div>
+        </div>
+
+        <form method="get" data-date-filter-form data-min-date="@minDate" data-max-date="@maxDate" class="flex flex-col gap-3 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-700">
+            <div class="flex flex-wrap items-end gap-4">
+                <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label for="desde">Desde</label>
+                    <input id="desde" name="desde" type="date" min="@minDate" max="@maxDate" value="@Model.Desde.ToString("yyyy-MM-dd")" required class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                </div>
+                <div class="flex flex-col gap-1 text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <label for="hasta">Hasta</label>
+                    <input id="hasta" name="hasta" type="date" min="@minDate" max="@maxDate" value="@Model.Hasta.ToString("yyyy-MM-dd")" required class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                </div>
+                <button type="submit" class="app-button app-button--primary">Actualizar</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="text-gray-500 dark:text-gray-400">Períodos rápidos:</span>
+                <button type="button" data-date-preset="este-mes" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Este mes</button>
+                <button type="button" data-date-preset="7d" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Últimos 7 días</button>
+                <button type="button" data-date-preset="30d" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Últimos 30 días</button>
+                <button type="button" data-date-preset="mes-anterior" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Mes anterior</button>
+                @if (Model.FechaMinimaDisponible.HasValue)
+                {
+                    <button type="button" data-date-preset="todo" class="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200">Todo el historial</button>
+                    <span class="text-gray-500 dark:text-gray-400 ml-auto">Primer registro del sistema: <strong class="tabular-nums">@Model.FechaMinimaDisponible.Value.ToString("dd/MM/yyyy")</strong></span>
+                }
+            </div>
+            <p data-date-filter-error role="alert" class="hidden text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2"></p>
+        </form>
+
+        @if (Model.ComparacionFinalizados is { } comparacion)
+        {
+            var deltaLavados = BadgeDelta(comparacion.Porcentaje, comparacion.Diferencia, false);
+            <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-4" aria-labelledby="comparacion-titulo">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <h2 id="comparacion-titulo" class="text-lg font-semibold text-gray-900 dark:text-white">Comparación con el período anterior</h2>
+                    @if (Model.ComparacionDesdeUtc is { } comparacionDesde)
+                    {
+                        <p class="text-xs text-gray-600 dark:text-gray-300 tabular-nums">Período anterior: @ReporteFormatoHelper.FormatearFechaArgentina(comparacionDesde) al @ReporteFormatoHelper.FormatearFechaArgentina(Model.ComparacionHastaUtc.AddTicks(-1)) (hora Argentina)</p>
+                    }
+                    else
+                    {
+                        <p class="text-xs text-gray-500 dark:text-gray-400">Período anterior: No disponible.</p>
+                    }
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div class="p-4 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-200">Lavados finalizados</h3>
+                            <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium @deltaLavados.Clases">@deltaLavados.Texto</span>
+                        </div>
+                        <p class="text-2xl font-bold text-gray-900 dark:text-white tabular-nums">@(comparacion.Actual?.ToString("0", ReporteFormatoHelper.CulturaAr) ?? "No disponible")</p>
+                        <p class="text-xs text-gray-600 dark:text-gray-300 tabular-nums">Anterior: @(comparacion.Anterior?.ToString("0", ReporteFormatoHelper.CulturaAr) ?? "No disponible") · Diferencia: @(comparacion.Diferencia.HasValue ? ((comparacion.Diferencia > 0 ? "+" : "") + comparacion.Diferencia.Value.ToString("0", ReporteFormatoHelper.CulturaAr)) : "No disponible")</p>
+                    </div>
+
+                    @if (User.IsInRole("Administrador") && Model.ComparacionCobros is { } comparacionCobros)
+                    {
+                        var deltaCobros = BadgeDelta(comparacionCobros.Porcentaje, comparacionCobros.Diferencia, true);
+                        <div class="p-4 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-200">Cobros registrados</h3>
+                                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium @deltaCobros.Clases">@deltaCobros.Texto</span>
+                            </div>
+                            <p class="text-2xl font-bold text-gray-900 dark:text-white tabular-nums">@(comparacionCobros.Actual.HasValue ? ReporteFormatoHelper.FormatearMoneda(comparacionCobros.Actual.Value) : "No disponible")</p>
+                            <p class="text-xs text-gray-600 dark:text-gray-300 tabular-nums">Anterior: @(comparacionCobros.Anterior.HasValue ? ReporteFormatoHelper.FormatearMoneda(comparacionCobros.Anterior.Value) : "No disponible") · Diferencia: @(comparacionCobros.Diferencia.HasValue ? ReporteFormatoHelper.FormatearMoneda(comparacionCobros.Diferencia.Value) : "No disponible")</p>
+                        </div>
+                    }
+
+                    <div class="p-4 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
+                        <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-200">Lavados ingresados</h3>
+                        <p class="text-2xl font-bold text-gray-900 dark:text-white tabular-nums">@Model.Lavados</p>
+                        @if (Model.Facturacion is decimal facturacion)
+                        {
+                            <p class="text-xs text-gray-600 dark:text-gray-300 tabular-nums">Total cobrado en período: @ReporteFormatoHelper.FormatearMoneda(facturacion)</p>
+                        }
+                        else
+                        {
+                            <p class="text-xs text-gray-500 dark:text-gray-400">Órdenes creadas en el rango</p>
+                        }
+                    </div>
+
+                    <div class="p-4 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
+                        <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-200">Insumos activos</h3>
+                        <p class="text-2xl font-bold text-gray-900 dark:text-white tabular-nums">@Model.InsumosActivos</p>
+                        <p class="text-xs @(Model.Alertas.Length > 0 ? "text-amber-700 dark:text-amber-300 font-medium" : "text-gray-600 dark:text-gray-300")">@Model.Alertas.Length alerta(s) de stock mínimo</p>
+                    </div>
+                </div>
+            </section>
+        }
+
+        @if (Model.Operativo is { } operativo)
+        {
+            <section class="p-5 bg-blue-50/70 dark:bg-gray-700/60 rounded-lg border border-blue-200 dark:border-gray-600 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Operación en vivo</h2>
+                    <div class="flex flex-wrap gap-2 text-xs font-medium">
+                        <span class="px-2.5 py-1 rounded-md bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 text-gray-800 dark:text-gray-200">Pendientes: <strong class="tabular-nums">@operativo.Pendientes</strong></span>
+                        <span class="px-2.5 py-1 rounded-md bg-blue-100 dark:bg-blue-900/60 text-blue-800 dark:text-blue-200">En proceso: <strong class="tabular-nums">@operativo.EnProceso</strong></span>
+                        <span class="px-2.5 py-1 rounded-md bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 text-gray-800 dark:text-gray-200">Próximos turnos: <strong class="tabular-nums">@operativo.ProximosTurnos</strong></span>
+                        <span class="px-2.5 py-1 rounded-md @(Model.Alertas.Length > 0 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200" : "bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 text-gray-800 dark:text-gray-200")">Alertas de stock: <strong class="tabular-nums">@Model.Alertas.Length</strong></span>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div class="p-4 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 space-y-3">
+                        <h3 class="text-sm font-semibold text-gray-900 dark:text-white">Lavados pendientes y en proceso</h3>
+                        @if (!Model.LavadosActuales.Any())
+                        {
+                            <p class="text-sm text-gray-600 dark:text-gray-300">No hay lavados pendientes o en proceso en este momento.</p>
+                        }
+                        else
+                        {
+                            <ul class="divide-y divide-gray-200 dark:divide-gray-700">
+                                @foreach (var lavado in Model.LavadosActuales)
+                                {
+                                    var vehiculoTexto = !string.IsNullOrWhiteSpace(lavado.VehiculoDescripcion) ? lavado.VehiculoDescripcion : (lavado.VehiculoPatente ?? "Vehículo sin identificar");
+                                    <li class="py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
+                                        <div class="min-w-0">
+                                            <p class="font-medium text-gray-900 dark:text-white truncate">@vehiculoTexto</p>
+                                            <p class="text-xs text-gray-600 dark:text-gray-300">@(lavado.ClienteNombre ?? "Cliente desconocido")</p>
+                                        </div>
+                                        <div class="flex items-center gap-2">
+                                            <span class="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium @ReporteFormatoHelper.ClaseBadgeEstadoLavado(lavado.Estado)">@ReporteFormatoHelper.FormatearEstadoLavado(lavado.Estado)</span>
+                                            <a href="@Url.Action("Detalle", "Lavados", new { id = lavado.Id })" class="px-2.5 py-1 text-xs font-medium rounded-md border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700">Ver detalle</a>
+                                        </div>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </div>
+
+                    <div class="p-4 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 space-y-3">
+                        <h3 class="text-sm font-semibold text-gray-900 dark:text-white">Próximos turnos de hoy</h3>
+                        @if (!Model.TurnosHoy.Any())
+                        {
+                            <p class="text-sm text-gray-600 dark:text-gray-300">No hay próximos turnos programados para hoy.</p>
+                        }
+                        else
+                        {
+                            <ul class="divide-y divide-gray-200 dark:divide-gray-700">
+                                @foreach (var turno in Model.TurnosHoy)
+                                {
+                                    var vehiculoTexto = !string.IsNullOrWhiteSpace(turno.VehiculoDescripcion) ? turno.VehiculoDescripcion : (turno.VehiculoPatente ?? "Vehículo sin identificar");
+                                    var horaArt = TimeZoneHelper.ConvertirUtcAZonaApp(turno.InicioUtc).ToString("HH:mm");
+                                    <li class="py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
+                                        <div class="flex items-center gap-3 min-w-0">
+                                            <span class="px-2 py-1 rounded bg-gray-100 dark:bg-gray-700 font-semibold text-xs text-gray-800 dark:text-gray-200 tabular-nums">@horaArt</span>
+                                            <div class="min-w-0">
+                                                <p class="font-medium text-gray-900 dark:text-white truncate">@vehiculoTexto</p>
+                                                <p class="text-xs text-gray-600 dark:text-gray-300">@(turno.ClienteNombre ?? "Cliente desconocido")</p>
+                                            </div>
+                                        </div>
+                                        <div class="flex items-center gap-2">
+                                            <span class="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium @ReporteFormatoHelper.ClaseBadgeEstadoTurno(turno.Estado ?? "Pendiente")">@ReporteFormatoHelper.FormatearEstadoTurno(turno.Estado ?? "Pendiente")</span>
+                                            <a href="@Url.Action("Detalle", "Turnos", new { id = turno.Id })" class="px-2.5 py-1 text-xs font-medium rounded-md border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700">Ver detalle</a>
+                                        </div>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                </div>
+            </section>
+
+            <section class="p-5 bg-gray-50 dark:bg-gray-700/40 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
+                <h2 class="text-base font-semibold text-gray-900 dark:text-white">Resumen de actividad del período</h2>
+                <p class="text-sm text-gray-700 dark:text-gray-200">Finalizados: <strong class="tabular-nums">@(operativo.Realizados + operativo.Parciales)</strong> (completos: <span class="tabular-nums">@operativo.Realizados</span>, parciales: <span class="tabular-nums">@operativo.Parciales</span>) · Turnos: <strong class="tabular-nums">@operativo.Turnos</strong> · Ausencias registradas: <strong class="tabular-nums">@operativo.TurnosAusentes</strong></p>
+                @if (operativo.FinalizadosSinFechaValida > 0 || operativo.TurnosSinFechaValida > 0 || operativo.LavadosEstadoDesconocido > 0)
+                {
+                    <p class="text-xs text-amber-700 dark:text-amber-300">Registros excluidos por datos incompletos (global): finalizados sin fecha válida @operativo.FinalizadosSinFechaValida · turnos sin fecha válida @operativo.TurnosSinFechaValida · lavados con estado desconocido @operativo.LavadosEstadoDesconocido.</p>
+                }
+            </section>
+        }
+
+        @if (User.IsInRole("Administrador") && Model.CobrosGraficos is { } cobros)
+        {
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Cobros por día</h2>
+                        <div class="text-right">
+                            <p class="text-xs text-gray-500 dark:text-gray-400">Promedio por lavado finalizado</p>
+                            <p class="text-sm font-bold text-blue-700 dark:text-blue-400 tabular-nums">@(cobros.PromedioFinalizados.HasValue ? ReporteFormatoHelper.FormatearMoneda(cobros.PromedioFinalizados.Value) : "No disponible")</p>
+                        </div>
+                    </div>
+                    @if (cobros.FechasInvalidas > 0 || cobros.Anomalias > 0)
+                    {
+                        <p class="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded px-2.5 py-1.5">Atención: @cobros.FechasInvalidas pago(s) sin fecha válida y @cobros.Anomalias pago(s) con importe anómalo o ID duplicado.</p>
+                    }
+                    @if (!cobros.PorDia.Any())
+                    {
+                        <p class="text-sm text-gray-600 dark:text-gray-300">No hay pagos registrados en el período.</p>
+                    }
+                    else
+                    {
+                        var maximo = cobros.PorDia.Where(d => d.Monto.HasValue).Select(d => d.Monto!.Value).DefaultIfEmpty(0).Max();
+                        var totalCobrosDia = cobros.PorDia.Where(d => d.Monto.HasValue).Sum(d => d.Monto!.Value);
+                        <div class="space-y-2.5">
+                            @foreach (var dia in cobros.PorDia)
+                            {
+                                var pctAncho = dia.Monto.HasValue && maximo > 0 ? Math.Round(400m * dia.Monto.Value / maximo, 1) : 0m;
+                                <div class="space-y-1">
+                                    <div class="flex items-center justify-between text-xs">
+                                        <span class="font-medium text-gray-800 dark:text-gray-200 tabular-nums">@dia.Fecha.ToString("dd/MM/yyyy") · @dia.Cantidad pago(s)</span>
+                                        <span class="font-semibold text-gray-900 dark:text-white tabular-nums">@(dia.Monto.HasValue ? ReporteFormatoHelper.FormatearMoneda(dia.Monto.Value) : "No disponible")</span>
+                                    </div>
+                                    <svg class="w-full h-3 rounded bg-gray-100 dark:bg-gray-700" viewBox="0 0 400 12" preserveAspectRatio="none" role="img" aria-label="Cobros @dia.Fecha.ToString("dd/MM/yyyy"): @(dia.Monto.HasValue ? ReporteFormatoHelper.FormatearMoneda(dia.Monto.Value) : "No disponible")">
+                                        <title>Cobros @dia.Fecha.ToString("dd/MM/yyyy")</title>
+                                        <rect x="0" y="0" height="12" rx="3" width="@pctAncho.ToString(CultureInfo.InvariantCulture)" fill="#1d4ed8" />
+                                    </svg>
+                                </div>
+                            }
+                        </div>
+                        <details class="pt-2 border-t border-gray-200 dark:border-gray-700">
+                            <summary class="cursor-pointer text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline">Ver tabla de cobros diarios</summary>
+                            <div class="overflow-x-auto mt-3" tabindex="0" role="region" aria-label="Cobros por día"><table class="@tablaClases"><caption>Cobros por día · hora Argentina</caption><thead class="@theadClases"><tr><th scope="col">Fecha</th><th scope="col" class="text-right">Pagos</th><th scope="col" class="text-right">Importe</th><th scope="col" class="text-right">Proporción</th></tr></thead><tbody class="@tbodyClases">@foreach (var dia in cobros.PorDia) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><th scope="row" class="font-medium tabular-nums">@dia.Fecha.ToString("dd/MM/yyyy")</th><td class="text-right tabular-nums">@dia.Cantidad</td><td class="text-right tabular-nums">@(dia.Monto.HasValue ? ReporteFormatoHelper.FormatearMoneda(dia.Monto.Value) : "No disponible")</td><td class="text-right tabular-nums">@(dia.Monto.HasValue ? ReporteFormatoHelper.FormatearPorcentaje(dia.Monto.Value, totalCobrosDia) : "—")</td></tr> }</tbody></table></div>
+                        </details>
+                    }
+                    <p class="text-xs text-gray-500 dark:text-gray-400">Corte de cobros vinculados: @ReporteFormatoHelper.FormatearFechaHoraArgentina(cobros.CorteUtc) ART.</p>
+                </section>
+
+                <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-4" data-chart-switcher>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Medios de pago</h2>
+                        @if (cobros.PorMedio.Any())
+                        {
+                            <div class="inline-flex rounded-lg shadow-sm" role="group" aria-label="Modo de visualización de medios de pago">
+                                <button type="button" data-chart-mode-btn="barras" aria-pressed="true" class="px-2.5 py-1 text-xs font-medium rounded-l-lg border border-blue-600 bg-blue-600 text-white">Barras</button>
+                                <button type="button" data-chart-mode-btn="torta" aria-pressed="false" class="px-2.5 py-1 text-xs font-medium rounded-r-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200">Torta</button>
+                            </div>
+                        }
+                    </div>
+                    @if (!cobros.PorMedio.Any())
+                    {
+                        <p class="text-sm text-gray-600 dark:text-gray-300">No hay pagos registrados en el período.</p>
+                    }
+                    else
+                    {
+                        var maximo = cobros.PorMedio.Max(m => m.Cantidad);
+                        var totalPagosMedio = cobros.PorMedio.Sum(m => m.Cantidad);
+                        var segmentos = PrepararDonut(cobros.PorMedio.Select(m => (m.Medio, m.Cantidad, (string?)(m.Monto.HasValue ? ReporteFormatoHelper.FormatearMoneda(m.Monto.Value) : "No disponible"))));
+                        <div data-chart-mode-panel="barras" class="space-y-2.5">
+                            @for (var idx = 0; idx < cobros.PorMedio.Length; idx++)
+                            {
+                                var medio = cobros.PorMedio[idx];
+                                var color = colores[idx % colores.Length];
+                                var pct = ReporteFormatoHelper.FormatearPorcentaje(medio.Cantidad, totalPagosMedio);
+                                <div class="space-y-1">
+                                    <div class="flex items-center justify-between text-xs">
+                                        <span class="font-medium text-gray-800 dark:text-gray-200">@medio.Medio · <span class="tabular-nums">@medio.Cantidad pago(s) (@pct)</span></span>
+                                        <span class="font-semibold text-gray-900 dark:text-white tabular-nums">@(medio.Monto.HasValue ? ReporteFormatoHelper.FormatearMoneda(medio.Monto.Value) : "No disponible")</span>
+                                    </div>
+                                    <svg class="w-full h-3 rounded bg-gray-100 dark:bg-gray-700" viewBox="0 0 400 12" preserveAspectRatio="none" role="img" aria-label="@medio.Medio: @medio.Cantidad pagos (@pct)">
+                                        <title>@medio.Medio</title>
+                                        <rect x="0" y="0" height="12" rx="3" width="@((400.0 * medio.Cantidad / maximo).ToString(CultureInfo.InvariantCulture))" fill="@color" />
+                                    </svg>
+                                </div>
+                            }
+                        </div>
+                        <div data-chart-mode-panel="torta" class="hidden flex flex-col sm:flex-row items-center gap-5">
+                            <svg class="w-40 h-40 shrink-0" viewBox="0 0 120 120" role="img" aria-label="Gráfico de torta de medios de pago">
+                                @{
+                                    var radio = 42.0;
+                                    var circ = 2.0 * Math.PI * radio;
+                                    var offset = 0.0;
+                                }
+                                <circle cx="60" cy="60" r="42" fill="none" stroke="#e5e7eb" stroke-width="18" />
+                                @foreach (var seg in segmentos)
+                                {
+                                    var frac = (double)seg.Valor / totalPagosMedio;
+                                    var len = frac * circ;
+                                    <circle cx="60" cy="60" r="42" fill="none" stroke="@seg.Color" stroke-width="18" stroke-dasharray="@len.ToString(CultureInfo.InvariantCulture) @circ.ToString(CultureInfo.InvariantCulture)" stroke-dashoffset="@((-offset).ToString(CultureInfo.InvariantCulture))" transform="rotate(-90 60 60)"><title>@seg.Etiqueta: @seg.Valor (@seg.Porcentaje%)</title></circle>
+                                    offset += len;
+                                }
+                                <text x="60" y="57" text-anchor="middle" class="fill-gray-900 dark:fill-white text-sm font-bold">@totalPagosMedio</text>
+                                <text x="60" y="70" text-anchor="middle" class="fill-gray-500 dark:fill-gray-300 text-[8px]">pagos</text>
+                            </svg>
+                            <ul class="w-full space-y-1.5 text-xs">
+                                @foreach (var seg in segmentos)
+                                {
+                                    <li class="flex items-center justify-between gap-2">
+                                        <span class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color:@seg.Color"></span><span class="font-medium text-gray-800 dark:text-gray-200">@seg.Etiqueta</span></span>
+                                        <span class="tabular-nums text-gray-700 dark:text-gray-300">@seg.Valor (@seg.Porcentaje.ToString("0.0", ReporteFormatoHelper.CulturaAr)%) · @seg.Extra</span>
+                                    </li>
+                                }
+                            </ul>
+                        </div>
+                        <details class="pt-2 border-t border-gray-200 dark:border-gray-700">
+                            <summary class="cursor-pointer text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline">Ver tabla de medios de pago</summary>
+                            <div class="overflow-x-auto mt-3" tabindex="0" role="region" aria-label="Medios de pago"><table class="@tablaClases"><caption>Medios de pago · pagos registrados</caption><thead class="@theadClases"><tr><th scope="col">Medio</th><th scope="col" class="text-right">Pagos</th><th scope="col" class="text-right">Proporción</th><th scope="col" class="text-right">Importe</th></tr></thead><tbody class="@tbodyClases">@foreach (var medio in cobros.PorMedio) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><th scope="row" class="font-medium">@medio.Medio</th><td class="text-right tabular-nums">@medio.Cantidad</td><td class="text-right tabular-nums">@ReporteFormatoHelper.FormatearPorcentaje(medio.Cantidad, totalPagosMedio)</td><td class="text-right tabular-nums">@(medio.Monto.HasValue ? ReporteFormatoHelper.FormatearMoneda(medio.Monto.Value) : "No disponible")</td></tr> }</tbody></table></div>
+                        </details>
+                    }
+                </section>
+            </div>
+        }
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Finalizados por día</h2>
+                    <div class="flex items-center gap-3 text-xs text-gray-600 dark:text-gray-300">
+                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-blue-700"></span>Completos</span>
+                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-blue-400"></span>Parciales</span>
+                    </div>
+                </div>
+                @if (!Model.FinalizadosPorDia.Any())
+                {
+                    <p class="text-sm text-gray-600 dark:text-gray-300">No hay lavados finalizados con fecha válida en el período.</p>
+                }
+                else
+                {
+                    var maximo = Model.FinalizadosPorDia.Max(d => d.Realizados + d.Parciales);
+                    var totalFinalizados = Model.FinalizadosPorDia.Sum(d => d.Realizados + d.Parciales);
+                    <div class="space-y-2.5">
+                        @foreach (var dia in Model.FinalizadosPorDia)
+                        {
+                            var wComp = (400.0 * dia.Realizados / maximo).ToString(CultureInfo.InvariantCulture);
+                            var wParc = (400.0 * dia.Parciales / maximo).ToString(CultureInfo.InvariantCulture);
+                            <div class="space-y-1">
+                                <div class="flex items-center justify-between text-xs">
+                                    <span class="font-medium text-gray-800 dark:text-gray-200 tabular-nums">@dia.Fecha.ToString("dd/MM/yyyy")</span>
+                                    <span class="text-gray-600 dark:text-gray-300 tabular-nums">Completos: @dia.Realizados · Parciales: @dia.Parciales</span>
+                                </div>
+                                <svg class="w-full h-3 rounded bg-gray-100 dark:bg-gray-700" viewBox="0 0 400 12" preserveAspectRatio="none" role="img" aria-label="Finalizados @dia.Fecha.ToString("dd/MM/yyyy"): completos @dia.Realizados, parciales @dia.Parciales">
+                                    <title>Finalizados @dia.Fecha.ToString("dd/MM/yyyy")</title>
+                                    <rect x="0" y="0" height="12" width="@wComp" fill="#1d4ed8" />
+                                    <rect x="@wComp" y="0" height="12" width="@wParc" fill="#60a5fa" />
+                                </svg>
+                            </div>
+                        }
+                    </div>
+                    <details class="pt-2 border-t border-gray-200 dark:border-gray-700">
+                        <summary class="cursor-pointer text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline">Ver tabla de finalizados</summary>
+                        <div class="overflow-x-auto mt-3" tabindex="0" role="region" aria-label="Finalizados por día"><table class="@tablaClases"><caption>Finalizados por día · hora Argentina</caption><thead class="@theadClases"><tr><th scope="col">Fecha</th><th scope="col" class="text-right">Completos</th><th scope="col" class="text-right">Parciales</th><th scope="col" class="text-right">Proporción</th></tr></thead><tbody class="@tbodyClases">@foreach (var dia in Model.FinalizadosPorDia) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><th scope="row" class="font-medium tabular-nums">@dia.Fecha.ToString("dd/MM/yyyy")</th><td class="text-right tabular-nums">@dia.Realizados</td><td class="text-right tabular-nums">@dia.Parciales</td><td class="text-right tabular-nums">@ReporteFormatoHelper.FormatearPorcentaje(dia.Realizados + dia.Parciales, totalFinalizados)</td></tr> }</tbody></table></div>
+                    </details>
+                }
+            </section>
+
+            @if (Model.Operativo is { } agenda)
+            {
+                var estados = new[] { ("Pendiente", agenda.TurnosPendientes, "#f59e0b"), ("En Proceso", agenda.TurnosEnProceso, "#1d4ed8"), ("Completado", agenda.TurnosCompletados, "#10b981"), ("Cancelado", agenda.TurnosCancelados, "#ef4444"), ("Ausente", agenda.TurnosAusentes, "#b91c1c"), ("Desconocido", agenda.TurnosEstadoDesconocido, "#64748b") };
+                <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-4" data-chart-switcher>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Turnos por estado actual</h2>
+                        @if (agenda.Turnos > 0)
+                        {
+                            <div class="inline-flex rounded-lg shadow-sm" role="group" aria-label="Modo de visualización de turnos por estado">
+                                <button type="button" data-chart-mode-btn="barras" aria-pressed="true" class="px-2.5 py-1 text-xs font-medium rounded-l-lg border border-blue-600 bg-blue-600 text-white">Barras</button>
+                                <button type="button" data-chart-mode-btn="torta" aria-pressed="false" class="px-2.5 py-1 text-xs font-medium rounded-r-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200">Torta</button>
+                            </div>
+                        }
+                    </div>
+                    @if (agenda.Turnos == 0)
+                    {
+                        <p class="text-sm text-gray-600 dark:text-gray-300">No hay turnos registrados en el período.</p>
+                    }
+                    else
+                    {
+                        var maximo = Math.Max(1, estados.Max(e => e.Item2));
+                        var totalTurnos = estados.Sum(e => e.Item2);
+                        var segTurnos = PrepararDonut(estados.Select(e => (e.Item1, e.Item2, (string?)null)));
+                        <div data-chart-mode-panel="barras" class="space-y-2.5">
+                            @foreach (var estado in estados)
+                            {
+                                var pct = ReporteFormatoHelper.FormatearPorcentaje(estado.Item2, totalTurnos);
+                                <div class="space-y-1">
+                                    <div class="flex items-center justify-between text-xs">
+                                        <span class="font-medium text-gray-800 dark:text-gray-200">@estado.Item1</span>
+                                        <span class="tabular-nums text-gray-700 dark:text-gray-300">@estado.Item2 (@pct)</span>
+                                    </div>
+                                    <svg class="w-full h-3 rounded bg-gray-100 dark:bg-gray-700" viewBox="0 0 400 12" preserveAspectRatio="none" role="img" aria-label="@estado.Item1: @estado.Item2 turnos">
+                                        <title>@estado.Item1: @estado.Item2</title>
+                                        <rect x="0" y="0" height="12" rx="3" width="@((400.0 * estado.Item2 / maximo).ToString(CultureInfo.InvariantCulture))" fill="@estado.Item3" />
+                                    </svg>
+                                </div>
+                            }
+                        </div>
+                        <div data-chart-mode-panel="torta" class="hidden flex flex-col sm:flex-row items-center gap-5">
+                            <svg class="w-40 h-40 shrink-0" viewBox="0 0 120 120" role="img" aria-label="Gráfico de torta de turnos por estado">
+                                @{
+                                    var radio = 42.0;
+                                    var circ = 2.0 * Math.PI * radio;
+                                    var offset = 0.0;
+                                }
+                                <circle cx="60" cy="60" r="42" fill="none" stroke="#e5e7eb" stroke-width="18" />
+                                @foreach (var seg in segTurnos)
+                                {
+                                    var frac = (double)seg.Valor / totalTurnos;
+                                    var len = frac * circ;
+                                    <circle cx="60" cy="60" r="42" fill="none" stroke="@seg.Color" stroke-width="18" stroke-dasharray="@len.ToString(CultureInfo.InvariantCulture) @circ.ToString(CultureInfo.InvariantCulture)" stroke-dashoffset="@((-offset).ToString(CultureInfo.InvariantCulture))" transform="rotate(-90 60 60)"><title>@seg.Etiqueta: @seg.Valor (@seg.Porcentaje%)</title></circle>
+                                    offset += len;
+                                }
+                                <text x="60" y="57" text-anchor="middle" class="fill-gray-900 dark:fill-white text-sm font-bold">@totalTurnos</text>
+                                <text x="60" y="70" text-anchor="middle" class="fill-gray-500 dark:fill-gray-300 text-[8px]">turnos</text>
+                            </svg>
+                            <ul class="w-full space-y-1.5 text-xs">
+                                @foreach (var seg in segTurnos)
+                                {
+                                    <li class="flex items-center justify-between gap-2">
+                                        <span class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color:@seg.Color"></span><span class="font-medium text-gray-800 dark:text-gray-200">@seg.Etiqueta</span></span>
+                                        <span class="tabular-nums text-gray-700 dark:text-gray-300">@seg.Valor (@seg.Porcentaje.ToString("0.0", ReporteFormatoHelper.CulturaAr)%)</span>
+                                    </li>
+                                }
+                            </ul>
+                        </div>
+                        <details class="pt-2 border-t border-gray-200 dark:border-gray-700">
+                            <summary class="cursor-pointer text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline">Ver tabla de turnos</summary>
+                            <div class="overflow-x-auto mt-3" tabindex="0" role="region" aria-label="Distribución de turnos"><table class="@tablaClases"><caption>Distribución de turnos</caption><thead class="@theadClases"><tr><th scope="col">Estado</th><th scope="col" class="text-right">Turnos</th><th scope="col" class="text-right">Proporción</th></tr></thead><tbody class="@tbodyClases">@foreach (var estado in estados) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><th scope="row" class="font-medium">@estado.Item1</th><td class="text-right tabular-nums">@estado.Item2</td><td class="text-right tabular-nums">@ReporteFormatoHelper.FormatearPorcentaje(estado.Item2, totalTurnos)</td></tr> }</tbody></table></div>
+                        </details>
+                    }
+                </section>
+            }
+        </div>
+
+        <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Demanda registrada</h2>
+                    <p class="text-xs text-gray-500 dark:text-gray-400">Rankings separados de paquetes y servicios realizados (no sumar entre sí).</p>
+                </div>
+                @if (User.IsInRole("Administrador"))
+                {
+                    <a asp-controller="Informes" asp-action="Index" asp-route-tipo="demanda" asp-route-desde="@Model.Desde.ToString("yyyy-MM-dd")" asp-route-hasta="@Model.Hasta.ToString("yyyy-MM-dd")" class="app-button app-button--secondary">Ver informe de demanda</a>
+                }
+            </div>
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                @foreach (var ranking in new[] { (Titulo: "Paquetes registrados", Items: Model.Demanda.Paquetes), (Titulo: "Servicios realizados", Items: Model.Demanda.Servicios) })
+                {
+                    <div class="p-4 bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 space-y-3" data-chart-switcher>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <h3 class="text-base font-semibold text-gray-900 dark:text-white">@ranking.Titulo</h3>
+                            @if (ranking.Items.Any())
+                            {
+                                <div class="inline-flex rounded-lg shadow-sm" role="group" aria-label="Modo de visualización de @ranking.Titulo">
+                                    <button type="button" data-chart-mode-btn="barras" aria-pressed="true" class="px-2.5 py-1 text-xs font-medium rounded-l-lg border border-blue-600 bg-blue-600 text-white">Barras</button>
+                                    <button type="button" data-chart-mode-btn="torta" aria-pressed="false" class="px-2.5 py-1 text-xs font-medium rounded-r-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200">Torta</button>
+                                </div>
+                            }
+                        </div>
+                        @if (!ranking.Items.Any())
+                        {
+                            <p class="text-sm text-gray-600 dark:text-gray-300">Sin registros en el período.</p>
+                        }
+                        else
+                        {
+                            var maximo = ranking.Items.Max(x => x.Cantidad);
+                            var totalRanking = ranking.Items.Sum(x => x.Cantidad);
+                            var segDemanda = PrepararDonut(ranking.Items.Select(x => (x.Nombre, x.Cantidad, (string?)null)));
+                            <div data-chart-mode-panel="barras" class="space-y-2.5">
+                                @for (var idx = 0; idx < ranking.Items.Length; idx++)
+                                {
+                                    var item = ranking.Items[idx];
+                                    var pct = ReporteFormatoHelper.FormatearPorcentaje(item.Cantidad, totalRanking);
+                                    <div class="space-y-1">
+                                        <div class="flex items-center justify-between text-xs gap-2">
+                                            <span class="font-medium text-gray-800 dark:text-gray-200 truncate">@item.Nombre</span>
+                                            <span class="tabular-nums text-gray-700 dark:text-gray-300 shrink-0">@item.Cantidad (@pct)</span>
+                                        </div>
+                                        <svg class="w-full h-3 rounded bg-gray-200 dark:bg-gray-700" viewBox="0 0 400 12" preserveAspectRatio="none" role="img" aria-label="@item.Nombre: @item.Cantidad">
+                                            <title>@item.Nombre: @item.Cantidad</title>
+                                            <rect x="0" y="0" height="12" rx="3" width="@((400.0 * item.Cantidad / maximo).ToString(CultureInfo.InvariantCulture))" fill="@colores[idx % colores.Length]" />
+                                        </svg>
+                                    </div>
+                                }
+                            </div>
+                            <div data-chart-mode-panel="torta" class="hidden flex flex-col sm:flex-row items-center gap-4">
+                                <svg class="w-36 h-36 shrink-0" viewBox="0 0 120 120" role="img" aria-label="Gráfico de torta de @ranking.Titulo">
+                                    @{
+                                        var radio = 42.0;
+                                        var circ = 2.0 * Math.PI * radio;
+                                        var offset = 0.0;
+                                    }
+                                    <circle cx="60" cy="60" r="42" fill="none" stroke="#e5e7eb" stroke-width="18" />
+                                    @foreach (var seg in segDemanda)
+                                    {
+                                        var frac = (double)seg.Valor / totalRanking;
+                                        var len = frac * circ;
+                                        <circle cx="60" cy="60" r="42" fill="none" stroke="@seg.Color" stroke-width="18" stroke-dasharray="@len.ToString(CultureInfo.InvariantCulture) @circ.ToString(CultureInfo.InvariantCulture)" stroke-dashoffset="@((-offset).ToString(CultureInfo.InvariantCulture))" transform="rotate(-90 60 60)"><title>@seg.Etiqueta: @seg.Valor (@seg.Porcentaje%)</title></circle>
+                                        offset += len;
+                                    }
+                                    <text x="60" y="57" text-anchor="middle" class="fill-gray-900 dark:fill-white text-sm font-bold">@totalRanking</text>
+                                    <text x="60" y="70" text-anchor="middle" class="fill-gray-500 dark:fill-gray-300 text-[8px]">total</text>
+                                </svg>
+                                <ul class="w-full space-y-1 text-xs">
+                                    @foreach (var seg in segDemanda)
+                                    {
+                                        <li class="flex items-center justify-between gap-2">
+                                            <span class="flex items-center gap-2 min-w-0"><span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color:@seg.Color"></span><span class="font-medium text-gray-800 dark:text-gray-200 truncate">@seg.Etiqueta</span></span>
+                                            <span class="tabular-nums text-gray-700 dark:text-gray-300 shrink-0">@seg.Valor (@seg.Porcentaje.ToString("0.0", ReporteFormatoHelper.CulturaAr)%)</span>
+                                        </li>
+                                    }
+                                </ul>
+                            </div>
+                            <details class="pt-2 border-t border-gray-200 dark:border-gray-600">
+                                <summary class="cursor-pointer text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline">Ver tabla de @ranking.Titulo.ToLowerInvariant()</summary>
+                                <div class="overflow-x-auto mt-3" tabindex="0" role="region" aria-label="@ranking.Titulo"><table class="@tablaClases"><caption>@ranking.Titulo</caption><thead class="@theadClases"><tr><th scope="col">Nombre</th><th scope="col" class="text-right">Cantidad</th><th scope="col" class="text-right">Proporción</th></tr></thead><tbody class="@tbodyClases">@foreach (var item in ranking.Items) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><th scope="row" class="font-medium">@item.Nombre</th><td class="text-right tabular-nums">@item.Cantidad</td><td class="text-right tabular-nums">@ReporteFormatoHelper.FormatearPorcentaje(item.Cantidad, totalRanking)</td></tr> }</tbody></table></div>
+                            </details>
+                        }
+                    </div>
+                }
+            </div>
+        </section>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
+                <h2 class="text-base font-semibold text-gray-900 dark:text-white">Stock en o bajo el mínimo</h2>
+                @if (!Model.Alertas.Any())
+                {
+                    <p class="text-sm text-gray-600 dark:text-gray-300">No hay alertas de stock activas.</p>
+                }
+                else
+                {
+                    <ul class="divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+                        @foreach (var insumo in Model.Alertas)
+                        {
+                            var critico = insumo.StockActual <= 0;
+                            <li class="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                                <span class="font-medium text-gray-900 dark:text-white">@insumo.Nombre</span>
+                                <div class="flex items-center gap-2">
+                                    <span class="tabular-nums text-xs text-gray-700 dark:text-gray-300">@insumo.StockActual @insumo.UnidadMedida (mín: @insumo.StockMinimo)</span>
+                                    <span class="px-2 py-0.5 rounded text-xs font-medium @(critico ? "bg-red-100 text-red-800 dark:bg-red-900/60 dark:text-red-200" : "bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200")">@(critico ? "Sin stock" : "Bajo mínimo")</span>
+                                </div>
+                            </li>
+                        }
+                    </ul>
+                }
+            </section>
+
+            <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
+                <h2 class="text-base font-semibold text-gray-900 dark:text-white">Consumo por insumo</h2>
+                @if (!Model.Consumos.Any())
+                {
+                    <p class="text-sm text-gray-600 dark:text-gray-300">No hay consumos registrados en el período.</p>
+                }
+                else
+                {
+                    <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Consumo por insumo"><table class="@tablaClases"><caption>Consumo por insumo · unidad actual</caption><thead class="@theadClases"><tr><th scope="col">Insumo</th><th scope="col" class="text-right">Consumo neto</th></tr></thead><tbody class="@tbodyClases">@foreach (var consumo in Model.Consumos) { <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50"><th scope="row" class="font-medium">@consumo.Nombre</th><td class="text-right tabular-nums">@(Firebase.Models.TipoInsumo.ObtenerCategoriaDeUnidad(consumo.Unidad) == null ? "Unidad desconocida · No disponible" : consumo.Cantidad.HasValue ? $"{consumo.Cantidad} {consumo.Unidad}" : "No disponible")</td></tr> }</tbody></table></div>
+                    @if (Model.Consumos.Any(c => !c.Cantidad.HasValue))
+                    {
+                        <div class="p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-800 dark:text-amber-200">
+                            <p class="font-medium">Algunos insumos figuran como "No disponible" por unidad desconocida, duplicado o ausencia en catálogo.</p>
+                        </div>
+                    }
+                }
+            </section>
+        </div>
+
+        <section class="p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
+            <h2 class="text-base font-semibold text-gray-900 dark:text-white">Rotación estimada de stock en el período</h2>
+            @if (!Model.Rotaciones.Any())
+            {
+                <p class="text-sm text-gray-600 dark:text-gray-300">No hay insumos activos registrados.</p>
+            }
+            else
+            {
+                <ul class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-sm">
+                    @foreach (var rotacion in Model.Rotaciones)
+                    {
+                        <li class="p-2.5 bg-gray-50 dark:bg-gray-700/40 rounded border border-gray-200 dark:border-gray-700 flex items-center justify-between gap-2 text-gray-800 dark:text-gray-200">
+                            <span class="truncate">@rotacion.Nombre @if (!string.IsNullOrWhiteSpace(rotacion.UnidadMedida)) { <span class="text-xs text-gray-500 dark:text-gray-400">(@rotacion.UnidadMedida)</span> }</span>
+                            <strong class="tabular-nums shrink-0">@(rotacion.Valor.HasValue ? $"{rotacion.Valor.Value.ToString("0.##", ReporteFormatoHelper.CulturaAr)} veces" : "No disponible")</strong>
+                        </li>
+                    }
+                </ul>
+            }
+        </section>
+
+        <details class="p-4 bg-gray-50 dark:bg-gray-700/30 rounded-lg border border-gray-200 dark:border-gray-700 text-xs text-gray-600 dark:text-gray-300">
+            <summary class="cursor-pointer font-medium text-gray-700 dark:text-gray-200">Notas metodológicas y criterios de cálculo</summary>
+            <ul class="mt-2 list-disc list-inside space-y-1">
+                <li>Todos los períodos y gráficos diarios se calculan por días inclusivos en hora oficial de Argentina (ART).</li>
+                <li>Lavados finalizados incluyen completos y parciales por fecha real de finalización; excluye cancelados.</li>
+                <li>Los cobros reflejan pagos registrados por su fecha efectiva (no son ventas ni rentabilidad).</li>
+                <li>La rotación de stock divide el consumo registrado por el stock promedio ponderado por tiempo del período.</li>
+            </ul>
+        </details>
+    </div>
+</section>
+@section Scripts {
+    <script src="~/js/reportes-dashboard.js" asp-append-version="true"></script>
+}

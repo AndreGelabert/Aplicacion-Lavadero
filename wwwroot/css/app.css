@@ -8,6 +8,7 @@
   .app-button.app-button--secondary { @apply border border-gray-300 bg-white text-gray-900 hover:bg-gray-100 focus-visible:outline-gray-600 dark:border-gray-600 dark:bg-gray-800 dark:text-white dark:hover:bg-gray-700; }
   .app-button.app-button--danger { @apply bg-red-600 text-white hover:bg-red-700 focus-visible:outline-red-600 dark:bg-red-500 dark:hover:bg-red-600; }
   .app-button.app-button--success { @apply bg-green-600 text-white hover:bg-green-700 focus-visible:outline-green-600 dark:bg-green-500 dark:hover:bg-green-600; }
+  .app-button.app-button--warning { @apply bg-amber-600 text-white hover:bg-amber-700 focus-visible:outline-amber-600 dark:bg-amber-500 dark:hover:bg-amber-600; }
 }
 
 :root { color-scheme: light; }

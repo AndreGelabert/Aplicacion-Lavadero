@@ -833,18 +833,15 @@ namespace Firebase.Services
                         throw new InvalidOperationException("El consumo real contiene insumos o cantidades inválidas.");
                     var clave = $"{lavadoId}_{servicioId}_servicio";
                     receta = await _stockService.LeerRecetaServicio(transaction, clave, seleccionado.Receta, true);
-                    var consumiblesIds = receta.Consumos.Select(c => c.InsumoId).ToHashSet(StringComparer.Ordinal);
-                    var hayDesvio = consumoReal != null && seleccionado.Receta.Where(r => consumiblesIds.Contains(r.InsumoId)).Any(r =>
-                        consumoReal.TryGetValue(r.InsumoId, out var real) && real != r.DosisTeorica);
-                    if (hayDesvio && string.IsNullOrWhiteSpace(justificacionDesvio))
-                        throw new InvalidOperationException("Debe informar la justificación del desvío.");
                     var realesConvertidos = consumoReal == null ? new List<StockService.ConsumoReceta>() : await _stockService.ConvertirConsumosReales(transaction, seleccionado.Receta, consumoReal);
+                    if (StockService.HayDesvio(receta.Consumos, realesConvertidos) && string.IsNullOrWhiteSpace(justificacionDesvio))
+                        throw new InvalidOperationException("Debe informar la justificación del desvío.");
                     consumos = receta.Consumos.Select(c => realesConvertidos.FirstOrDefault(r => r.InsumoId == c.InsumoId) ?? c).Where(c => c.Cantidad > 0).ToList();
                 }
                 var siguiente = await LeerSiguienteServicio(transaction, actual, receta, consumos);
                 if (receta != null)
                 {
-                    await _stockService.ConsumirEnTransaccion(transaction, $"{lavadoId}_{servicioId}_servicio", consumos, justificacionDesvio ?? "Consumo de servicio sin etapas", receta);
+                    await _stockService.ConsumirEnTransaccion(transaction, $"{lavadoId}_{servicioId}_servicio", consumos, justificacionDesvio ?? "Consumo de servicio sin etapas", receta, receta.Consumos);
                     StockService.EscribirReservasServicio(transaction, receta, true);
                 }
                 var tieneRealizadas = seleccionado.Etapas.Any(e => e.Estado == "Realizado");
@@ -907,12 +904,9 @@ namespace Firebase.Services
                     throw new InvalidOperationException("El consumo real contiene insumos o cantidades inválidas.");
                 var clave = $"{lavadoId}_{servicioId}_{etapaId}";
                 var receta = await _stockService.LeerRecetaServicio(transaction, clave, etapa.Receta, true);
-                var consumiblesIds = receta.Consumos.Select(c => c.InsumoId).ToHashSet(StringComparer.Ordinal);
-                var hayDesvio = consumoReal != null && etapa.Receta.Where(r => consumiblesIds.Contains(r.InsumoId)).Any(r =>
-                    consumoReal.TryGetValue(r.InsumoId, out var real) && real != r.DosisTeorica);
-                if (hayDesvio && string.IsNullOrWhiteSpace(justificacionDesvio))
-                    throw new InvalidOperationException("Debe informar la justificación del desvío.");
                 var realesConvertidos = consumoReal == null ? new List<StockService.ConsumoReceta>() : await _stockService.ConvertirConsumosReales(transaction, etapa.Receta, consumoReal);
+                if (StockService.HayDesvio(receta.Consumos, realesConvertidos) && string.IsNullOrWhiteSpace(justificacionDesvio))
+                    throw new InvalidOperationException("Debe informar la justificación del desvío.");
                 var cantidades = receta.Consumos.Select(c => realesConvertidos.FirstOrDefault(r => r.InsumoId == c.InsumoId) ?? c).Where(c => c.Cantidad > 0).ToList();
                 var siguiente = servicio.Etapas.FirstOrDefault(e => e.Estado == "Pendiente");
                 StockService.RecetaServicio? recetaSiguiente = null;
@@ -929,7 +923,7 @@ namespace Firebase.Services
                 var siguienteServicio = terminaServicio
                     ? await LeerSiguienteServicio(transaction, lavado, receta, cantidades)
                     : null;
-                await _stockService.ConsumirEnTransaccion(transaction, clave, cantidades, justificacionDesvio ?? string.Empty, receta);
+                await _stockService.ConsumirEnTransaccion(transaction, clave, cantidades, justificacionDesvio ?? string.Empty, receta, receta.Consumos);
                 StockService.EscribirReservasServicio(transaction, receta, true);
                 if (recetaSiguiente != null) StockService.EscribirReservasServicio(transaction, recetaSiguiente, false);
                 etapa.Estado = "Realizado";

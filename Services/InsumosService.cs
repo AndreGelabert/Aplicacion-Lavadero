@@ -1107,12 +1107,34 @@ public sealed class StockService(
         IReadOnlyDictionary<string, decimal>? cantidadesReales = null,
         string justificacion = "")
     {
-        var consumos = PrepararConsumos(receta, cantidadesReales);
-        await InsumosTransacciones.EjecutarAsync(firestore, transaction => ConsumirEnTransaccion(transaction, referenciaId, consumos, justificacion));
+        var items = receta.ToList();
+        var consumos = await InsumosTransacciones.EjecutarAsync(firestore, async transaction =>
+        {
+            if ((await transaction.GetSnapshotAsync(firestore.Collection("consumosEtapa").Document(referenciaId))).Exists)
+            {
+                var movimientos = await transaction.GetSnapshotAsync(firestore.Collection("movimientosStock").WhereEqualTo("ReferenciaId", referenciaId));
+                return movimientos.Documents.Select(x => x.ConvertTo<MovimientoStock>())
+                    .Where(x => x.Tipo == nameof(TipoMovimientoStock.ConsumoEtapa))
+                    .Select(x => new ConsumoReceta(x.InsumoId, -x.Cantidad)).ToList();
+            }
+            if (cantidadesReales != null && cantidadesReales.Any(x => items.All(r => r.InsumoId != x.Key) || x.Value < 0))
+                throw new InvalidOperationException("El consumo real contiene insumos o cantidades inválidas.");
+            if (items.Any(r => r.DosisTeorica <= 0))
+                throw new InvalidOperationException("La dosis debe ser mayor a cero.");
+            var preparados = PrepararConsumos(items, cantidadesReales);
+            var esperados = PrepararConsumos(items);
+            if (cantidadesReales != null && HayDesvio(esperados, cantidadesReales.Select(x => new ConsumoReceta(x.Key, x.Value))) && string.IsNullOrWhiteSpace(justificacion))
+                throw new InvalidOperationException("Debe informar la justificación del desvío.");
+            await ConsumirEnTransaccion(transaction, referenciaId, preparados, justificacion, esperados: esperados);
+            return preparados;
+        });
         await EvaluarConsumos(consumos.Select(x => x.InsumoId));
     }
 
     internal record ConsumoReceta(string InsumoId, decimal Cantidad);
+
+    internal static bool HayDesvio(IEnumerable<ConsumoReceta> esperados, IEnumerable<ConsumoReceta> reales) =>
+        reales.Any(real => esperados.Any(esperado => esperado.InsumoId == real.InsumoId && esperado.Cantidad != real.Cantidad));
 
     internal static List<ConsumoReceta> PrepararConsumos(IEnumerable<RecetaInsumo> receta, IReadOnlyDictionary<string, decimal>? cantidadesReales = null) =>
         receta.GroupBy(item => item.InsumoId, StringComparer.Ordinal).Select(group => new ConsumoReceta(
@@ -1206,7 +1228,7 @@ public sealed class StockService(
         foreach (var id in ids) await EvaluarReabastecimiento(id);
     }
 
-    internal async Task ConsumirEnTransaccion(Transaction transaction, string referenciaId, List<ConsumoReceta> consumos, string justificacion, RecetaServicio? reservaPropia = null)
+    internal async Task ConsumirEnTransaccion(Transaction transaction, string referenciaId, List<ConsumoReceta> consumos, string justificacion, RecetaServicio? reservaPropia = null, List<ConsumoReceta>? esperados = null)
     {
         var markerRef = firestore.Collection("consumosEtapa").Document(referenciaId);
         if ((await transaction.GetSnapshotAsync(markerRef)).Exists) return;
@@ -1237,6 +1259,16 @@ public sealed class StockService(
                 Id = movimiento.Id, InsumoId = saldo.Id, Tipo = nameof(TipoMovimientoStock.ConsumoEtapa),
                 Cantidad = -saldo.Cantidad, SaldoResultante = saldo.Saldo, ReferenciaId = referenciaId, Justificacion = justificacion
             });
+        }
+        if (esperados != null)
+        {
+            foreach (var esperado in esperados)
+            {
+                var real = consumos.FirstOrDefault(c => c.InsumoId == esperado.InsumoId)?.Cantidad ?? 0m;
+                if (real == esperado.Cantidad) continue;
+                var desvio = firestore.Collection("desviosConsumo").Document();
+                transaction.Create(desvio, new DesvioConsumo { ReferenciaId = referenciaId, InsumoId = esperado.InsumoId, Esperado = esperado.Cantidad, Real = real, Justificacion = justificacion });
+            }
         }
         transaction.Create(markerRef, new Dictionary<string, object> { ["Fecha"] = Timestamp.GetCurrentTimestamp() });
     }
@@ -1373,12 +1405,6 @@ public sealed class StockService(
                 consumosTeoricos[r.InsumoId] = StockPrecision.Sumar(consumosTeoricos.GetValueOrDefault(r.InsumoId), dosis);
         }
 
-        var hayDesvio = consumoReal != null && items
-            .Where(r => consumosTeoricos.ContainsKey(r.InsumoId))
-            .Any(r => consumoReal.TryGetValue(r.InsumoId, out var real) && real != r.DosisTeorica);
-        if (hayDesvio && string.IsNullOrWhiteSpace(justificacionDesvio))
-            return ResultadoOperacion.CrearError("Debe informar la justificación del desvío.");
-
         var realesConvertidos = new Dictionary<string, decimal>(StringComparer.Ordinal);
         if (consumoReal != null)
         {
@@ -1408,6 +1434,9 @@ public sealed class StockService(
                 realesConvertidos[grupo.Key] = convertida;
             }
         }
+
+        if (HayDesvio(consumosTeoricos.Select(x => new ConsumoReceta(x.Key, x.Value)), realesConvertidos.Select(x => new ConsumoReceta(x.Key, x.Value))) && string.IsNullOrWhiteSpace(justificacionDesvio))
+            return ResultadoOperacion.CrearError("Debe informar la justificación del desvío.");
 
         foreach (var (insumoId, teorico) in consumosTeoricos)
         {
@@ -2825,6 +2854,7 @@ public sealed class ComprasService(FirestoreDb firestore, IInterceptorAuditoriaC
             if (!solicitud.Exists) return ResultadoOperacion.CrearError("La solicitud de cotización no existe.");
             var datos = solicitud.ConvertTo<SolicitudCotizacion>();
             if (datos.Estado != "Pendiente") return ResultadoOperacion.CrearError("La solicitud ya no está pendiente.");
+            if (!datos.EmailEnviado) return ResultadoOperacion.CrearError("Debe enviar el correo al proveedor antes de registrar su respuesta.");
             var validacion = ValidarYNormalizarRespuesta(datos, respuesta);
             if (!validacion.EsExitoso) return validacion;
             var anteriores = await transaction.GetSnapshotAsync(firestore.Collection("cotizacionesRespuestas").WhereEqualTo("SolicitudId", respuesta.SolicitudId));

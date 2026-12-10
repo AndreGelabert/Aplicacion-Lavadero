@@ -17,7 +17,7 @@ public class TurnoLavadoCierreServicioIntegrationTests
         var stock = new StockService(db);
         var service = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml" };
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         Assert.True((await stock.Ajustar(item.Id, 5, true, "Ingreso", "actor")).EsExitoso);
         List<RecetaInsumo> Recipe() => new() { new RecetaInsumo { InsumoId = item.Id, DosisTeorica = 1 } };
@@ -69,7 +69,7 @@ public class TurnoLavadoCierreServicioIntegrationTests
     }
 
     [LocalFirestoreFact]
-    public async Task VinculoInvalidoYCancelacionesRechazanSinCambiosNiConsumo()
+    public async Task FinalizacionesConVinculoInvalidoYCancelacionesConConsumoFueraDeRecetaRechazanSinCambiosNiConsumo()
     {
         foreach (var operation in new[] { "service", "stage", "cancelWash", "cancelService", "cancelStage" })
         {
@@ -79,17 +79,22 @@ public class TurnoLavadoCierreServicioIntegrationTests
                 var turno = db.Collection("turnos").Document("turno");
                 if (operation is "service" or "stage") await turno.UpdateAsync("LavadoId", "other");
                 var before = await wash.GetSnapshotAsync(); var beforeTurno = await turno.GetSnapshotAsync();
+                var beforeMovements = await db.Collection("movimientosStock").GetSnapshotAsync();
+                var invalidConsumption = new Dictionary<string, decimal> { ["fuera-de-receta"] = 1 };
                 Func<Task> call = operation switch {
                     "service" => () => service.FinalizarServicio("wash", "s"),
                     "stage" => async () => { await service.FinalizarEtapa("wash", "s", "e"); },
-                    "cancelWash" => () => service.CancelarLavado("wash", "motivo", new Dictionary<string, decimal> { [item] = 1 }),
-                    "cancelService" => () => service.CancelarServicio("wash", "s", "motivo", new Dictionary<string, decimal> { [item] = 1 }),
-                    _ => () => service.CancelarEtapa("wash", "s", "e", "motivo")
+                    "cancelWash" => () => service.CancelarLavado("wash", "motivo", invalidConsumption),
+                    "cancelService" => () => service.CancelarServicio("wash", "s", "motivo", invalidConsumption),
+                    _ => () => service.CancelarEtapa("wash", "s", "e", "motivo", invalidConsumption)
                 };
-                await Assert.ThrowsAsync<InvalidOperationException>(call);
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(call);
+                Assert.Equal(operation is "service" or "stage" ? "El vínculo con el turno es inválido." : "El consumo adicional contiene productos que no pertenecen a la operación activa.", error.Message);
                 Assert.Equal(before.UpdateTime, (await wash.GetSnapshotAsync()).UpdateTime);
                 Assert.Equal(beforeTurno.UpdateTime, (await turno.GetSnapshotAsync()).UpdateTime);
                 Assert.Equal(5, (await insumos.Obtener(item))!.StockActual);
+                var afterMovements = await db.Collection("movimientosStock").GetSnapshotAsync();
+                Assert.Equal(beforeMovements.Documents.Select(x => (x.Id, x.UpdateTime)), afterMovements.Documents.Select(x => (x.Id, x.UpdateTime)));
                 Assert.Empty((await stock.ObtenerMovimientos(item)).Where(x => x.Tipo == nameof(TipoMovimientoStock.ConsumoEtapa)));
             }
         }
@@ -102,7 +107,7 @@ public class TurnoLavadoCierreServicioIntegrationTests
         using (cache)
         {
             await new TipoInsumoService(db).AsegurarTipoHerramienta("actor", "actor@example.invalid");
-            var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+            var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
             Assert.True((await insumos.Guardar(herramienta, true)).EsExitoso);
             Assert.True((await stock.Ajustar(herramienta.Id, 1, true, "Ingreso", "actor")).EsExitoso);
             var lavado = (await service.ObtenerLavado("wash"))!;

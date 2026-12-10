@@ -8,12 +8,13 @@ public sealed class RecetaUnidadTests
     [Fact]
     public void OpcionDeInsumoNoExponeStockNiMinimos()
     {
-        var opcion = new ServicioController.InsumoRecetaOpcion("i1", "Jabon", "ml");
+        var opcion = new ServicioController.InsumoRecetaOpcion("i1", "Jabon", "ml", "Químico");
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(opcion));
         Assert.Equal("i1", json.RootElement.GetProperty("Id").GetString());
         Assert.Equal("Jabon", json.RootElement.GetProperty("Nombre").GetString());
         Assert.Equal("ml", json.RootElement.GetProperty("UnidadMedida").GetString());
-        Assert.Equal(3, json.RootElement.EnumerateObject().Count());
+        Assert.Equal("Químico", json.RootElement.GetProperty("Tipo").GetString());
+        Assert.Equal(4, json.RootElement.EnumerateObject().Count());
     }
 
     [Fact]

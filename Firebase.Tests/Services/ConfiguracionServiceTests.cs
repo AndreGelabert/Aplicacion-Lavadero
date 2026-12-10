@@ -94,10 +94,12 @@ namespace Firebase.Tests.Services
             };
             var inicio = new DateTime(2026, 11, 24, 16, 0, 0, DateTimeKind.Utc);
 
-            // 15:44 (antes de ventana)
+            // 15:44 (antes de ventana) -> 12:44 Argentina (24/11/2026)
             Assert.False(config.EstaEnVentanaInicioTurno(inicio, inicio.AddMinutes(-16), out var motivoAntes));
             Assert.NotNull(motivoAntes);
             Assert.Contains("habilitado", motivoAntes);
+            Assert.Contains("24/11/2026", motivoAntes);
+            Assert.Contains("12:45", motivoAntes);
 
             // 15:45 (justo en el inicio de la ventana)
             Assert.True(config.EstaEnVentanaInicioTurno(inicio, inicio.AddMinutes(-15), out var motivoInicio));

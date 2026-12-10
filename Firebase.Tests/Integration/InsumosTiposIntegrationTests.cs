@@ -19,7 +19,7 @@ public class InsumosTiposIntegrationTests
     {
         var db = CrearDb();
         var servicio = new InsumoService(db);
-        var resultado = await servicio.GuardarConAuditoria(new Insumo { Nombre = "Llave", Tipo = "Herramienta", UnidadMedida = "unidad" }, true, "admin", "admin@example.com");
+        var resultado = await servicio.GuardarConAuditoria(new Insumo { Nombre = "Llave", Tipo = "Herramienta", UnidadMedida = "unidad", StockMinimo = 1m, CantidadReabastecimiento = 1m }, true, "admin", "admin@example.com");
         Assert.False(resultado.Resultado.EsExitoso);
         Assert.Empty((await db.Collection("tiposInsumo").GetSnapshotAsync()).Documents);
         Assert.Empty((await db.Collection("insumos").GetSnapshotAsync()).Documents);
@@ -90,7 +90,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Cera Líquida",
             TipoId = resTipo.TipoInsumoId,
-            UnidadMedida = "l"
+            UnidadMedida = "l", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
 
         var resInsumo = await insumosService.GuardarConAuditoria(insumo, true, "admin", "admin@example.com");
@@ -123,7 +123,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Desengrasante A",
             TipoId = resVol.TipoInsumoId,
-            UnidadMedida = "kg"
+            UnidadMedida = "kg", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var resIncomp1 = await insumosService.GuardarConAuditoria(insumoVolIncompatible, true, "admin", "admin@example.com");
         Assert.False(resIncomp1.Resultado.EsExitoso);
@@ -143,7 +143,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Pasta Fina",
             TipoId = resMasa.TipoInsumoId,
-            UnidadMedida = "ml"
+            UnidadMedida = "ml", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var resIncomp2 = await insumosService.GuardarConAuditoria(insumoMasaIncompatible, true, "admin", "admin@example.com");
         Assert.False(resIncomp2.Resultado.EsExitoso);
@@ -163,7 +163,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Cepillo Cerdas Suaves",
             TipoId = resConteo.TipoInsumoId,
-            UnidadMedida = "l"
+            UnidadMedida = "l", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var resIncomp3 = await insumosService.GuardarConAuditoria(insumoConteoIncompatible, true, "admin", "admin@example.com");
         Assert.False(resIncomp3.Resultado.EsExitoso);
@@ -195,7 +195,7 @@ public class InsumosTiposIntegrationTests
             Nombre = "Silicona Brillante 500cc",
             Tipo = "Silicona de Tableros",
             TipoId = "",
-            UnidadMedida = "cc"
+            UnidadMedida = "cc", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
 
         var resInsumo = await insumosService.GuardarConAuditoria(insumo, true, "admin", "admin@example.com");
@@ -220,7 +220,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Insumo Fantasma 1",
             TipoId = "id-que-no-existe-12345",
-            UnidadMedida = "l"
+            UnidadMedida = "l", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var res1 = await insumosService.GuardarConAuditoria(insumoConIdInexistente, true, "admin", "admin@example.com");
         Assert.False(res1.Resultado.EsExitoso);
@@ -231,7 +231,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Insumo Fantasma 2",
             Tipo = "TipoCompletamenteInexistente",
-            UnidadMedida = "l"
+            UnidadMedida = "l", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var res2 = await insumosService.GuardarConAuditoria(insumoConNombreInexistente, true, "admin", "admin@example.com");
         Assert.False(res2.Resultado.EsExitoso);
@@ -253,7 +253,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Hidrolavadora Karcher K5",
             Tipo = "Herramienta",
-            UnidadMedida = "unidad"
+            UnidadMedida = "unidad", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var resValido = await insumosService.GuardarConAuditoria(hidro, true, "admin", "admin@example.com");
         Assert.True(resValido.Resultado.EsExitoso);
@@ -277,7 +277,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Aspiradora Industrial",
             Tipo = "Herramienta",
-            UnidadMedida = "ml"
+            UnidadMedida = "ml", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var resInvalido = await insumosService.GuardarConAuditoria(aspiradoraInvalida, true, "admin", "admin@example.com");
         Assert.False(resInvalido.Resultado.EsExitoso);
@@ -316,7 +316,7 @@ public class InsumosTiposIntegrationTests
             {
                 Nombre = "Pino Silvestre 1L",
                 TipoId = resTipo.TipoInsumoId,
-                UnidadMedida = "l"
+                UnidadMedida = "l", StockMinimo = 1m, CantidadReabastecimiento = 1m
             };
             return await insumosService.GuardarConAuditoria(insumo, true, "admin", "admin@example.com");
         });
@@ -368,7 +368,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Cera Carnauba 500g",
             TipoId = resTipo.TipoInsumoId,
-            UnidadMedida = "g"
+            UnidadMedida = "g", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var resInsumo = await insumosService.GuardarConAuditoria(insumo, true, "admin", "admin@example.com");
         Assert.True(resInsumo.Resultado.EsExitoso);
@@ -405,7 +405,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Shampoo Tradicional",
             Tipo = "Quimico",
-            UnidadMedida = "ml"
+            UnidadMedida = "ml", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var resQuim = await insumosService.GuardarConAuditoria(insumoQuimico, true, "admin", "admin@example.com");
         Assert.True(resQuim.Resultado.EsExitoso);
@@ -419,7 +419,7 @@ public class InsumosTiposIntegrationTests
         {
             Nombre = "Microfibra Amarilla",
             Tipo = "Fisico",
-            UnidadMedida = "unidad"
+            UnidadMedida = "unidad", StockMinimo = 1m, CantidadReabastecimiento = 1m
         };
         var resFis = await insumosService.GuardarConAuditoria(insumoFisico, true, "admin", "admin@example.com");
         Assert.True(resFis.Resultado.EsExitoso);
@@ -450,7 +450,7 @@ public class InsumosTiposIntegrationTests
             Nombre = "Llantas Pro 1L",
             TipoId = resTipo.TipoInsumoId,
             UnidadMedida = "l",
-            StockMinimo = 5m
+            StockMinimo = 5m, CantidadReabastecimiento = 1m
         };
         var resInsumo = await insumosService.GuardarConAuditoria(insumo, true, "admin", "admin@example.com");
         Assert.True(resInsumo.Resultado.EsExitoso);
@@ -463,7 +463,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resTipo.TipoInsumoId,
             Tipo = "Limpia Llantas",
             UnidadMedida = "l",
-            StockMinimo = 10m
+            StockMinimo = 10m, CantidadReabastecimiento = 1m
         };
         var resEdit = await insumosService.GuardarConAuditoria(edicionValida, false, "admin", "admin@example.com");
         Assert.True(resEdit.Resultado.EsExitoso);
@@ -476,7 +476,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resTipo.TipoInsumoId,
             Tipo = "Limpia Llantas Modificado",
             UnidadMedida = "ml",
-            StockMinimo = 10m
+            StockMinimo = 10m, CantidadReabastecimiento = 1m
         };
         var resEditInvalido = await insumosService.GuardarConAuditoria(edicionInvalida, false, "admin", "admin@example.com");
         Assert.False(resEditInvalido.Resultado.EsExitoso);
@@ -513,7 +513,7 @@ public class InsumosTiposIntegrationTests
             Nombre = "Cristal Clear 500ml",
             TipoId = resTipo1.TipoInsumoId,
             UnidadMedida = "ml",
-            StockMinimo = 10m
+            StockMinimo = 10m, CantidadReabastecimiento = 1m
         };
         var resInsumo = await insumosService.GuardarConAuditoria(insumo, true, "admin", "admin@example.com");
         Assert.True(resInsumo.Resultado.EsExitoso);
@@ -526,7 +526,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resTipo2.TipoInsumoId,
             Tipo = "Lava Cristales",
             UnidadMedida = "ml",
-            StockMinimo = 20m
+            StockMinimo = 20m, CantidadReabastecimiento = 1m
         };
         var resEdit = await insumosService.GuardarConAuditoria(edicionConTipoIdDistinto, false, "admin", "admin@example.com");
 
@@ -572,7 +572,7 @@ public class InsumosTiposIntegrationTests
             Nombre = "Silicona Antigua",
             Tipo = "Quimico",
             UnidadMedida = "ml",
-            StockMinimo = 5m
+            StockMinimo = 5m, CantidadReabastecimiento = 1m
         };
         var resCrear = await insumosService.GuardarConAuditoria(insumoHistorico, true, "admin", "admin@example.com");
         Assert.True(resCrear.Resultado.EsExitoso);
@@ -585,7 +585,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resTipo.TipoInsumoId,
             Tipo = "Quimico",
             UnidadMedida = "ml",
-            StockMinimo = 10m
+            StockMinimo = 10m, CantidadReabastecimiento = 1m
         };
         var resEdit = await insumosService.GuardarConAuditoria(intentoMutarTipoId, false, "admin", "admin@example.com");
 
@@ -620,7 +620,7 @@ public class InsumosTiposIntegrationTests
             Nombre = "Cera Rápida 200g",
             TipoId = resTipo.TipoInsumoId,
             UnidadMedida = "g",
-            StockMinimo = 2m
+            StockMinimo = 2m, CantidadReabastecimiento = 1m
         };
         var resInsumo = await insumosService.GuardarConAuditoria(insumo, true, "admin", "admin@example.com");
         Assert.True(resInsumo.Resultado.EsExitoso);
@@ -673,7 +673,7 @@ public class InsumosTiposIntegrationTests
             Nombre = "Desengrasante Fuerte 1L",
             TipoId = resTipo.TipoInsumoId,
             UnidadMedida = "l",
-            StockMinimo = 5m
+            StockMinimo = 5m, CantidadReabastecimiento = 1m
         };
         var resInsumo = await insumosService.GuardarConAuditoria(insumo, true, "admin", "admin@example.com");
         Assert.True(resInsumo.Resultado.EsExitoso);
@@ -697,7 +697,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resTipo.TipoInsumoId,
             Tipo = "Desengrasante Biodegradable",
             UnidadMedida = "l",
-            StockMinimo = 8m
+            StockMinimo = 8m, CantidadReabastecimiento = 1m
         };
         var resEdit = await insumosService.GuardarConAuditoria(edicionValida, false, "admin", "admin@example.com");
         Assert.True(resEdit.Resultado.EsExitoso);
@@ -733,7 +733,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resTipo.TipoInsumoId,
             Tipo = "Shampoo Neutro Base",
             UnidadMedida = "l",
-            StockMinimo = 4m
+            StockMinimo = 4m, CantidadReabastecimiento = 1m
         };
         var resInsumo = await insumosService.GuardarConAuditoria(insumoConTipoId, true, "admin", "admin@example.com");
         Assert.True(resInsumo.Resultado.EsExitoso);
@@ -770,7 +770,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resOtroTipo.TipoInsumoId,
             Tipo = "Otro Tipo",
             UnidadMedida = "l",
-            StockMinimo = 2m
+            StockMinimo = 2m, CantidadReabastecimiento = 1m
         };
         var resOtro = await insumosService.GuardarConAuditoria(insumoOtroTipo, true, "admin", "admin@example.com");
         Assert.True(resOtro.Resultado.EsExitoso);
@@ -865,7 +865,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resTipoA.TipoInsumoId,
             Tipo = "Cera Líquida Premium",
             UnidadMedida = "l",
-            StockMinimo = 5m
+            StockMinimo = 5m, CantidadReabastecimiento = 1m
         };
 
         var res = await insumosService.GuardarConAuditoria(insumoIncompatible, true, "admin", "admin@example.com");
@@ -910,7 +910,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resTipo.TipoInsumoId,
             Tipo = TipoInsumo.TipoHerramienta,
             UnidadMedida = "l",
-            StockMinimo = 2m
+            StockMinimo = 2m, CantidadReabastecimiento = 1m
         };
 
         var res = await insumosService.GuardarConAuditoria(insumoCoercionInvalida, true, "admin", "admin@example.com");
@@ -954,7 +954,7 @@ public class InsumosTiposIntegrationTests
             TipoId = resTipo.TipoInsumoId,
             Tipo = "",
             UnidadMedida = "ml",
-            StockMinimo = 3m
+            StockMinimo = 3m, CantidadReabastecimiento = 1m
         };
 
         var res = await insumosService.GuardarConAuditoria(insumoSinNombreTipo, true, "admin", "admin@example.com");

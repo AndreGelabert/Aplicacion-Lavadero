@@ -21,4 +21,28 @@ public static class PermissionClaims
             identity.AddClaim(new Claim(PermisoClaim.Tipo, permission));
         return true;
     }
+
+    public static bool RefreshRoleAndPermissions(ClaimsIdentity identity, string? role, IEnumerable<string> permissions)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        ArgumentNullException.ThrowIfNull(permissions);
+
+        var changed = false;
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            var currentRole = identity.FindFirst(ClaimTypes.Role)?.Value;
+            if (!string.Equals(currentRole, role, StringComparison.Ordinal))
+            {
+                foreach (var claim in identity.FindAll(ClaimTypes.Role).ToArray())
+                    identity.RemoveClaim(claim);
+                identity.AddClaim(new Claim(ClaimTypes.Role, role));
+                changed = true;
+            }
+        }
+
+        if (Refresh(identity, permissions))
+            changed = true;
+
+        return changed;
+    }
 }

@@ -7,6 +7,44 @@
 (function () {
     'use strict';
 
+    function calcularConsumos(fields) {
+        const escala = 10n ** 28n, maximo = 79228162514264337593543950335n;
+        const parse = value => {
+            const match = /^(\d*\.?\d+)(?:e([+-]?\d+))?$/i.exec(value || '0');
+            if (!match) throw new Error();
+            const [entero, decimales = ''] = match[1].split('.');
+            const exponent = Number(match[2] || 0) - decimales.length + 28;
+            if (!Number.isSafeInteger(exponent) || exponent < -100 || exponent > 100) throw new Error();
+            let digits = BigInt((entero || '0') + decimales);
+            if (exponent < 0) {
+                const divisor = 10n ** BigInt(-exponent);
+                if (digits % divisor) throw new Error();
+                digits /= divisor;
+            } else digits *= 10n ** BigInt(exponent);
+            return digits;
+        };
+        const real = new Map(), teorico = new Map();
+        fields.forEach(field => {
+            let cantidad = parse(field.value);
+            if (field.dataset.esEntero === 'true' && cantidad % escala) {
+                cantidad = cantidad / escala * escala;
+                field.value = String(cantidad / escala);
+            }
+            const id = field.dataset.insumoId;
+            real.set(id, (real.get(id) || 0n) + cantidad);
+            teorico.set(id, (teorico.get(id) || 0n) + parse(field.dataset.teorica));
+        });
+        const format = value => {
+            let digits = value.toString().padStart(29, '0');
+            let fraction = digits.slice(-28).replace(/0+$/, '');
+            let integer = digits.slice(0, -28);
+            if (BigInt(integer + fraction) > maximo) throw new Error();
+            return integer + (fraction ? '.' + fraction : '');
+        };
+        const json = '{' + Array.from(real, ([id, value]) => JSON.stringify(id) + ':' + format(value)).join(',') + '}';
+        return { json, desvio: Array.from(real, ([id, value]) => value !== teorico.get(id)).some(Boolean) };
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         setupModalHandlers();
         setupFormHandlers();
@@ -167,19 +205,12 @@
     function actualizarConsumoRealJson() {
         const output = document.getElementById('consumoRealJson');
         if (!output) return;
-        const result = {};
-        const inputs = document.querySelectorAll('.consumo-real-input');
-        inputs.forEach(input => {
-            let val = Number(input.value || 0);
-            if (input.dataset.esEntero === 'true' && val % 1 !== 0) {
-                val = Math.floor(val);
-                input.value = val;
-            }
-            result[input.dataset.insumoId] = val;
-        });
-        output.value = JSON.stringify(result);
-        const justificacion = document.getElementById('justificacionDesvio');
-        if (justificacion) justificacion.required = Array.from(inputs).some(input => Number(input.value || 0) !== Number(input.dataset.teorica));
+        try {
+            const { json, desvio } = calcularConsumos(document.querySelectorAll('.consumo-real-input'));
+            output.value = json;
+            const justificacion = document.getElementById('justificacionDesvio');
+            if (justificacion) justificacion.required = desvio;
+        } catch { output.value = ''; }
     }
 
     async function elegirProductos(params) {
@@ -406,9 +437,12 @@
 
                 if (tipo === 'etapa' || tipo === 'servicio') {
                     const fields = document.querySelectorAll('.consumo-real-input');
-                    if (Array.from(fields).some(field => field.value !== '' && (!Number.isFinite(Number(field.value)) || Number(field.value) < 0))) { showMessage('error', 'Cantidad inválida.'); return; }
+                    let consumo;
+                    try { consumo = calcularConsumos(fields); } catch { showMessage('error', 'Cantidad inválida.'); return; }
+                    const output = document.getElementById('consumoRealJson');
+                    if (output && (fields.length || output.value)) output.value = consumo.json;
                     const justification = document.getElementById('justificacionDesvio');
-                    if (Array.from(fields).some(field => Number(field.value || 0) !== Number(field.dataset.teorica)) && !justification?.value.trim()) { showMessage('error', 'Debe informar la justificación del desvío.'); return; }
+                    if (consumo.desvio && !justification?.value.trim()) { showMessage('error', 'Debe informar la justificación del desvío.'); return; }
                 }
                 const formData = new FormData(this);
 

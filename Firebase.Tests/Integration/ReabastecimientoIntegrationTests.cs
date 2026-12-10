@@ -14,6 +14,7 @@ public sealed class ReabastecimientoIntegrationTests
         var anteriores = (await compras.ObtenerSolicitudes()).Select(s => s.Id).ToHashSet();
         Assert.True((await compras.CrearSolicitudes(new() { solicitud.ProveedorId }, solicitud.Items, null)).EsExitoso);
         solicitud = Assert.Single((await compras.ObtenerSolicitudes()).Where(s => !anteriores.Contains(s.Id)));
+        Assert.True((await compras.MarcarEmailSolicitudEnviado(solicitud.Id)).EsExitoso);
         var respuesta = new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "2", Items = orden.Items.Select(x => new OrdenCompraItem { InsumoId = x.InsumoId, PrecioUnitario = x.PrecioUnitario }).ToList() };
         Assert.True((await compras.RegistrarRespuesta(respuesta)).EsExitoso);
         Assert.True((await compras.Adjudicar(solicitud.Id, respuesta.Id, new Sender())).EsExitoso);
@@ -56,7 +57,7 @@ public sealed class ReabastecimientoIntegrationTests
             Assert.True((await proveedores.Guardar(a, true)).EsExitoso);
             Assert.True((await proveedores.Guardar(b, true)).EsExitoso);
             var insumos = new InsumoService(db);
-            var insumo = new Insumo { Nombre = "Jabon", StockMinimo = 1, CantidadReabastecimiento = 5, ReabastecimientoAutomatico = true, ProveedoresIds = new() { a.Id, b.Id } };
+            var insumo = new Insumo { Nombre = "Jabon", StockMinimo = 1, StockMaximo = 5, CantidadReabastecimiento = 5, ReabastecimientoAutomatico = true, ProveedoresIds = new() { a.Id, b.Id } };
             Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
             var fecha = DateTime.UtcNow.AddDays(-1);
             foreach (var (id, proveedor, precio, cuando) in new[] { ("a", a.Id, 11m, fecha), ("b", b.Id, 22m, empate ? fecha : fecha.AddHours(1)) })
@@ -173,7 +174,7 @@ public sealed class ReabastecimientoIntegrationTests
             var insumo = new Insumo { Nombre = "Jabon", StockMinimo = 1, CantidadReabastecimiento = 5, ReabastecimientoAutomatico = true, ProveedoresIds = new() { proveedor.Id } };
             Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
             var compras = new ComprasService(db);
-            var orden = new OrdenCompra { ProveedorId = proveedor.Id, Items = new() { new OrdenCompraItem { InsumoId = insumo.Id, Cantidad = 5 } } };
+            var orden = new OrdenCompra { ProveedorId = proveedor.Id, Items = new() { new OrdenCompraItem { InsumoId = insumo.Id, Cantidad = 5, PrecioUnitario = 1 } } };
             await CrearOrdenCotizada(compras, orden);
             if (estado != "Enviada") await db.Collection("ordenesCompra").Document(orden.Id).UpdateAsync("Estado", estado);
             var previas = (await compras.ObtenerSolicitudes()).Select(s => s.Id).ToHashSet();
@@ -257,6 +258,7 @@ public sealed class ReabastecimientoIntegrationTests
             var solicitud = new SolicitudCotizacion { ProveedorId = proveedor.Id, Items = new() { new OrdenCompraItem { InsumoId = insumo.Id, Cantidad = 5 } } };
             Assert.True((await compras.CrearSolicitudes(new() { proveedor.Id }, solicitud.Items, null)).EsExitoso);
             solicitud = Assert.Single((await compras.ObtenerSolicitudes()).Where(s => s.Items.Any(x => x.InsumoId == insumo.Id)));
+            Assert.True((await compras.MarcarEmailSolicitudEnviado(solicitud.Id)).EsExitoso);
             var respuesta = new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "2", Items = new() { new OrdenCompraItem { InsumoId = insumo.Id, PrecioUnitario = 5 } } };
             Assert.True((await compras.RegistrarRespuesta(respuesta)).EsExitoso);
             var previas = (await compras.ObtenerSolicitudes()).Where(s => s.Items.Any(x => x.InsumoId == insumo.Id)).Select(s => s.Id).ToHashSet();
@@ -287,17 +289,25 @@ public sealed class ReabastecimientoIntegrationTests
         {
             var proveedor = new Proveedor { RazonSocial = "Proveedor" + i, IdentificacionTributaria = Cuit(i + 1), Contacto = "12345678" + i.ToString("D2"), EmailOrdenes = $"proveedor{i}@example.invalid" };
             Assert.True((await proveedores.Guardar(proveedor, true)).EsExitoso);
-            var insumo = new Insumo { Nombre = "Jabon" + i, StockMinimo = 1, CantidadReabastecimiento = 5, ReabastecimientoAutomatico = true, ProveedoresIds = new() { proveedor.Id } };
-            Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
+            var insumo = new Insumo { Nombre = "Jabon" + i, StockMinimo = 1, StockMaximo = 5, CantidadReabastecimiento = 5, ReabastecimientoAutomatico = true, ProveedoresIds = new() { proveedor.Id } };
+            var guardadoInsumo = await insumos.Guardar(insumo, true);
+            Assert.True(guardadoInsumo.EsExitoso, guardadoInsumo.MensajeError);
             var stock = new StockService(db);
             var desactivar = proveedores.CambiarEstado(proveedor.Id, "Inactivo");
             await Task.WhenAll(desactivar, stock.EvaluarReabastecimiento(insumo.Id));
-            Assert.True((await desactivar).EsExitoso);
-            Assert.Equal("Inactivo", (await proveedores.Obtener(proveedor.Id))!.Estado);
-            var solicitudes = (await compras.ObtenerSolicitudes()).Where(s => s.Items.Any(x => x.InsumoId == insumo.Id)).ToList();
-            Assert.InRange(solicitudes.Count, 0, 1);
+            var resultadoDesactivar = await desactivar;
+            Assert.False(resultadoDesactivar.EsExitoso);
+            Assert.Equal("No se puede desactivar un proveedor asociado a insumos activos.", resultadoDesactivar.MensajeError);
+            Assert.Equal("Activo", (await proveedores.Obtener(proveedor.Id))!.Estado);
+            var persistido = (await insumos.Obtener(insumo.Id))!;
+            Assert.Equal("Activo", persistido.Estado);
+            Assert.Equal(new[] { proveedor.Id }, persistido.ProveedoresIds);
+            var solicitud = Assert.Single((await compras.ObtenerSolicitudes()).Where(s => s.Items.Any(x => x.InsumoId == insumo.Id)));
+            Assert.Equal(proveedor.Id, solicitud.ProveedorId);
+            Assert.Equal(5, Assert.Single(solicitud.Items).Cantidad);
             await stock.EvaluarReabastecimiento(insumo.Id);
-            Assert.Equal(solicitudes.Count, (await compras.ObtenerSolicitudes()).Count(s => s.Items.Any(x => x.InsumoId == insumo.Id)));
+            Assert.Equal(solicitud.Id, Assert.Single((await compras.ObtenerSolicitudes()).Where(s => s.Items.Any(x => x.InsumoId == insumo.Id))).Id);
+            Assert.Empty((await compras.ObtenerOrdenes()).Where(o => o.Items.Any(x => x.InsumoId == insumo.Id)));
             Assert.Equal(0, (await insumos.Obtener(insumo.Id))!.StockActual);
             Assert.Empty(await stock.ObtenerMovimientos(insumo.Id));
         }
@@ -336,7 +346,7 @@ public sealed class ReabastecimientoIntegrationTests
         Assert.True((await proveedores.Guardar(proveedor, true)).EsExitoso);
 
         var insumos = new InsumoService(db);
-        var insumo = new Insumo { Nombre = "Detergente Auto", StockMinimo = 15, CantidadReabastecimiento = 20, ReabastecimientoAutomatico = true, ProveedoresIds = new() { proveedor.Id } };
+        var insumo = new Insumo { Nombre = "Detergente Auto", StockMinimo = 15, StockMaximo = 30, CantidadReabastecimiento = 20, ReabastecimientoAutomatico = true, ProveedoresIds = new() { proveedor.Id } };
         Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
 
         var compras = new ComprasService(db);
@@ -529,7 +539,7 @@ public sealed class ReabastecimientoIntegrationTests
             Assert.True((await proveedores.Guardar(proveedor, true)).EsExitoso);
 
             var insumos = new InsumoService(db);
-            var insumo = new Insumo { Nombre = "Cera 14d", StockMinimo = 5, CantidadReabastecimiento = 10, ReabastecimientoAutomatico = true, ProveedoresIds = new() { proveedor.Id } };
+            var insumo = new Insumo { Nombre = "Cera 14d", StockMinimo = 5, StockMaximo = 10, CantidadReabastecimiento = 10, ReabastecimientoAutomatico = true, ProveedoresIds = new() { proveedor.Id } };
             Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
 
             var fechaRecepcion = DateTime.UtcNow - delta;
@@ -669,7 +679,7 @@ public sealed class ReabastecimientoIntegrationTests
         Assert.True((await proveedores.CambiarEstado(p2Inactivo.Id, "Inactivo")).EsExitoso);
 
         var insumos = new InsumoService(db);
-        var insumo = new Insumo { Nombre = "Microfibra", StockMinimo = 2, CantidadReabastecimiento = 15, ReabastecimientoAutomatico = true, ProveedoresIds = new() { p1Activo.Id, p2Inactivo.Id, p3Activo.Id } };
+        var insumo = new Insumo { Nombre = "Microfibra", StockMinimo = 2, StockMaximo = 15, CantidadReabastecimiento = 15, ReabastecimientoAutomatico = true, ProveedoresIds = new() { p1Activo.Id, p2Inactivo.Id, p3Activo.Id } };
         Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
 
         var ahora = DateTime.UtcNow;
@@ -817,6 +827,7 @@ public sealed class ReabastecimientoIntegrationTests
         {
             Nombre = "Shampoo Concentrado",
             StockMinimo = 5m,
+            StockMaximo = 24m,
             CantidadReabastecimiento = 20m,
             ReabastecimientoAutomatico = true,
             ProveedoresIds = new() { prov.Id }
@@ -891,6 +902,7 @@ public sealed class ReabastecimientoIntegrationTests
         {
             Nombre = "Cera Liquida Premium",
             StockMinimo = 3m,
+            StockMaximo = 17m,
             CantidadReabastecimiento = 15m,
             ReabastecimientoAutomatico = true,
             ProveedoresIds = new() { provA.Id, provB.Id }

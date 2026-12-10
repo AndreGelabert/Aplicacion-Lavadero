@@ -90,6 +90,17 @@ public sealed class MovimientoStock
 }
 
 [FirestoreData]
+public sealed class DesvioConsumo
+{
+    [FirestoreProperty] public DateTime Fecha { get; set; } = DateTime.UtcNow;
+    [FirestoreProperty] public string ReferenciaId { get; set; } = string.Empty;
+    [FirestoreProperty] public string InsumoId { get; set; } = string.Empty;
+    [FirestoreProperty(ConverterType = typeof(DecimalConverter))] public decimal Esperado { get; set; }
+    [FirestoreProperty(ConverterType = typeof(DecimalConverter))] public decimal Real { get; set; }
+    [FirestoreProperty] public string Justificacion { get; set; } = string.Empty;
+}
+
+[FirestoreData]
 public sealed class OrdenCompraItem
 {
     [FirestoreProperty] public string InsumoId { get; set; } = string.Empty;

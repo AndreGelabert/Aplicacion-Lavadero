@@ -20,6 +20,20 @@
         email.disabled = locked; original.disabled = !locked; original.name = locked ? 'EmailOrdenes' : ''; original.value = locked ? value : '';
         document.getElementById('provider-email-lock-note').classList.toggle('hidden', !locked);
     }
+    function lockProviderTaxId(form, locked, value) {
+        const tax = document.getElementById('provider-tax-id');
+        const original = document.getElementById('provider-original-tax-id');
+        if (!tax) return;
+        tax.disabled = locked;
+        tax.readOnly = locked;
+        tax.name = locked ? '' : 'IdentificacionTributaria';
+        if (original) {
+            original.disabled = !locked;
+            original.name = locked ? 'IdentificacionTributaria' : '';
+            original.value = locked ? value : '';
+        }
+        document.getElementById('provider-tax-id-lock-note')?.classList.toggle('hidden', !locked);
+    }
     const providerForm = document.getElementById('provider-form');
     if (providerForm && typeof window !== 'undefined') {
         document.addEventListener('DOMContentLoaded', () => {
@@ -56,8 +70,8 @@
 
             window.FormValidation?.registerCustomValidator('provider-tax-id', () => {
                 const isCreating = providerForm.elements.namedItem('crear')?.value !== 'false';
-                const input = providerForm.elements.namedItem('IdentificacionTributaria');
-                if (!isCreating || input?.readOnly) return { isValid: true, message: '' };
+                const input = document.getElementById('provider-tax-id') || providerForm.elements.namedItem('IdentificacionTributaria');
+                if (!isCreating || input?.readOnly || input?.disabled) return { isValid: true, message: '' };
                 const rawValue = (input?.value || '').trim();
                 return validarCuitArgentino(rawValue);
             });
@@ -65,6 +79,7 @@
             const taxInput = document.getElementById('provider-tax-id');
             if (taxInput) {
                 taxInput.addEventListener('blur', () => {
+                    if (taxInput.readOnly || taxInput.disabled) return;
                     const clean = (taxInput.value || '').replace(/[-\s.]/g, '').trim();
                     if (clean.length === 11 && /^\d{11}$/.test(clean)) {
                         taxInput.value = `${clean.substring(0, 2)}-${clean.substring(2, 10)}-${clean.substring(10)}`;
@@ -115,9 +130,11 @@
         const edit = event.target.closest('[data-provider-edit]');
         if (edit) {
             const form = document.getElementById('provider-form');
-            for (const [name, value] of Object.entries({ Id: edit.dataset.id, IdentificacionTributaria: edit.dataset.tax, RazonSocial: edit.dataset.name, Contacto: edit.dataset.contact, crear: 'false' })) form.elements.namedItem(name).value = value || '';
+            for (const [name, value] of Object.entries({ Id: edit.dataset.id, RazonSocial: edit.dataset.name, Contacto: edit.dataset.contact, crear: 'false' })) form.elements.namedItem(name).value = value || '';
+            const taxEl = document.getElementById('provider-tax-id');
+            if (taxEl) taxEl.value = edit.dataset.tax || '';
             document.getElementById('provider-email').value = edit.dataset.email || '';
-            form.elements.namedItem('IdentificacionTributaria').readOnly = true;
+            lockProviderTaxId(form, true, edit.dataset.tax || '');
             lockProviderEmail(form, edit.dataset.emailOrdenesBloqueado === 'true', edit.dataset.email || '');
             if (typeof window !== 'undefined') window.FormValidation?.clearErrors(form);
             document.getElementById('provider-title').textContent = 'Editando un Proveedor';
@@ -131,7 +148,7 @@
         if (reset) {
             const form = document.getElementById('provider-form');
             form.reset(); form.elements.namedItem('Id').value = ''; form.elements.namedItem('crear').value = 'true';
-            form.elements.namedItem('IdentificacionTributaria').readOnly = false;
+            lockProviderTaxId(form, false, '');
             lockProviderEmail(form, false, '');
             if (typeof window !== 'undefined') window.FormValidation?.clearErrors(form);
             document.getElementById('provider-title').textContent = form.dataset.canCreate === 'true' ? 'Registrando un Proveedor' : 'Editar Proveedor';
@@ -151,10 +168,31 @@
         }
     });
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') { const modal = document.querySelector('[role="dialog"][aria-hidden="false"]'); if (modal) closeModal(modal); }
+        if (event.key === 'Escape') {
+            const openDialogs = Array.from(document.querySelectorAll('[role="dialog"][aria-hidden="false"]'));
+            const modal = openDialogs[openDialogs.length - 1];
+            if (!modal) return;
+            if (modal.id === 'comparison-modal') {
+                const closeLink = modal.querySelector('[data-comparison-close]');
+                if (closeLink && closeLink.getAttribute('href')) {
+                    window.location.href = closeLink.getAttribute('href');
+                    return;
+                }
+            }
+            closeModal(modal);
+        }
     });
     const search = document.getElementById('kardex-search');
-    search?.addEventListener('input', () => document.querySelectorAll('[data-kardex-row]').forEach(row => { row.hidden = !row.textContent.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()); }));
+    search?.addEventListener('input', () => {
+        const query = search.value.trim().toLocaleLowerCase();
+        document.querySelectorAll('[data-kardex-row]').forEach(row => {
+            row.hidden = !row.textContent.toLocaleLowerCase().includes(query);
+        });
+        document.querySelectorAll('[data-kardex-group]').forEach(group => {
+            const rows = Array.from(group.querySelectorAll('[data-kardex-row]'));
+            group.hidden = rows.length > 0 && rows.every(r => r.hidden);
+        });
+    });
     document.querySelectorAll('[data-finite-table]').forEach(table => {
         const rows = Array.from(table.tBodies[0]?.rows || []);
         const pageSize = 10;

@@ -19,6 +19,215 @@ public sealed class InsumosStockIntegrationTests
         new TipoInsumoService(db).AsegurarTipoHerramienta("actor", "actor@example.invalid");
 
     [LocalFirestoreFact]
+    public async Task InformeDistingueDesviosRealesIncluidoCeroYRechazoEsAtomico()
+    {
+        var db = Db();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var servicios = new ServicioService(db);
+        var stock = new StockService(db);
+        var insumos = new InsumoService(db);
+        var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
+        Assert.True((await insumos.Guardar(item, true)).EsExitoso);
+        Assert.True((await stock.Ajustar(item.Id, 10, true, "Ingreso", "actor")).EsExitoso);
+        foreach (var id in new[] { "cero", "mayor" })
+        {
+            await lavados.ActualizarLavado(new Lavado { Id = id, Estado = "EnProceso", ClienteId = "c", VehiculoId = "v", FechaCreacion = DateTime.UtcNow, Servicios = new() { new ServicioEnLavado { ServicioId = "s", Estado = "EnProceso", Etapas = new() { new EtapaEnLavado { EtapaId = "e", Estado = "EnProceso", Receta = new() { new RecetaInsumo { InsumoId = item.Id, DosisTeorica = 2 } } } } } } });
+        }
+        var cero = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, decimal> { [item.Id] = 0 });
+        var mayor = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, decimal> { [item.Id] = 3 });
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => lavados.FinalizarEtapa("cero", "s", "e", cero));
+        Assert.Equal("Debe informar la justificación del desvío.", error.Message);
+        Assert.Equal(10, (await insumos.Obtener(item.Id))!.StockActual);
+        Assert.Single(await stock.ObtenerMovimientos(item.Id));
+        Assert.False((await db.Collection("consumosEtapa").Document("cero_s_e").GetSnapshotAsync()).Exists);
+        Assert.Empty((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.Equal("EnProceso", (await lavados.ObtenerLavado("cero"))!.Servicios[0].Etapas[0].Estado);
+        Assert.True(await lavados.FinalizarEtapa("cero", "s", "e", cero, "Sin uso"));
+        var persistido = Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        var desvio = persistido.ConvertTo<DesvioConsumo>();
+        Assert.Equal("cero_s_e", desvio.ReferenciaId);
+        Assert.Equal(item.Id, desvio.InsumoId);
+        Assert.Equal(2, desvio.Esperado);
+        Assert.Equal(0, desvio.Real);
+        Assert.Equal("Sin uso", desvio.Justificacion);
+        Assert.True((await db.Collection("consumosEtapa").Document("cero_s_e").GetSnapshotAsync()).Exists);
+        Assert.False(await lavados.FinalizarEtapa("cero", "s", "e", cero, "Sin uso"));
+        Assert.Equal(persistido.Id, Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents).Id);
+        Assert.Equal(10, (await insumos.Obtener(item.Id))!.StockActual);
+        Assert.Single(await stock.ObtenerMovimientos(item.Id));
+        await lavados.FinalizarEtapa("mayor", "s", "e", mayor, "Uso extra");
+        await lavados.FinalizarEtapa("mayor", "s", "e", mayor, "Uso extra");
+        Assert.Equal(7, (await insumos.Obtener(item.Id))!.StockActual);
+        Assert.Single((await stock.ObtenerMovimientos(item.Id)).Where(m => m.Tipo == "ConsumoEtapa"));
+        var desvios = (await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents.Select(d => d.ConvertTo<DesvioConsumo>()).ToArray();
+        Assert.Equal(2, desvios.Length);
+        Assert.Contains(desvios, d => d.ReferenciaId == "mayor_s_e" && d.Esperado == 2 && d.Real == 3 && d.Justificacion == "Uso extra");
+    }
+
+    [LocalFirestoreFact]
+    public async Task ConsumoParcialConservaTeoricoOmitidoSinCrearDesvio()
+    {
+        var db = Db();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var servicios = new ServicioService(db);
+        var stock = new StockService(db);
+        var insumos = new InsumoService(db);
+        var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
+        var primero = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
+        var segundo = new Insumo { Nombre = "Cera", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
+        foreach (var item in new[] { primero, segundo })
+        {
+            Assert.True((await insumos.Guardar(item, true)).EsExitoso);
+            Assert.True((await stock.Ajustar(item.Id, 20, true, "Ingreso", "actor")).EsExitoso);
+        }
+        foreach (var conEtapa in new[] { true, false })
+        {
+            var id = conEtapa ? "etapa" : "servicio";
+            var receta = new List<RecetaInsumo> { new() { InsumoId = primero.Id, DosisTeorica = 2 }, new() { InsumoId = segundo.Id, DosisTeorica = 3 } };
+            var servicio = new ServicioEnLavado { ServicioId = "s", Estado = "EnProceso", Receta = conEtapa ? new() : receta, Etapas = conEtapa ? new() { new EtapaEnLavado { EtapaId = "e", Estado = "EnProceso", Receta = receta } } : new() };
+            await lavados.ActualizarLavado(new Lavado { Id = id, Estado = "EnProceso", ClienteId = "c", VehiculoId = "v", FechaCreacion = DateTime.UtcNow, Servicios = new() { servicio } });
+            var json = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, decimal> { [primero.Id] = 2 });
+            var validacion = conEtapa ? await lavados.ValidarFinalizacionEtapa(id, "s", "e", json) : await lavados.ValidarFinalizacionServicio(id, "s", json);
+            Assert.True(validacion.EsExitoso, validacion.MensajeError);
+            if (conEtapa) Assert.True(await lavados.FinalizarEtapa(id, "s", "e", json));
+            else await lavados.FinalizarServicio(id, "s", json);
+            var finalizado = (await lavados.ObtenerLavado(id))!.Servicios[0];
+            Assert.Equal("Realizado", conEtapa ? finalizado.Etapas[0].Estado : finalizado.Estado);
+        }
+        Assert.Equal(16, (await insumos.Obtener(primero.Id))!.StockActual);
+        Assert.Equal(14, (await insumos.Obtener(segundo.Id))!.StockActual);
+        Assert.Equal(2, (await stock.ObtenerMovimientos(segundo.Id)).Count(m => m.Tipo == "ConsumoEtapa"));
+        Assert.Empty((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+    }
+
+    [LocalFirestoreFact]
+    public async Task ConsumoParcialDirectoUsaTeoricoParaOmitidoYRegistraSoloDesvioReal()
+    {
+        var db = Db();
+        foreach (var id in new[] { "a", "b" })
+            await db.Collection("insumos").Document(id).SetAsync(new Insumo { Id = id, Nombre = id, Tipo = "Quimico", UnidadMedida = "ml", StockActual = 10 });
+        var stock = new StockService(db);
+        var receta = new[] { new RecetaInsumo { InsumoId = "a", DosisTeorica = 2 }, new RecetaInsumo { InsumoId = "b", DosisTeorica = 3 } };
+        var reales = new Dictionary<string, decimal> { ["a"] = 1 };
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => stock.ConsumirReceta("parcial", receta, reales));
+        Assert.Equal("Debe informar la justificación del desvío.", error.Message);
+        Assert.Equal(10, (await db.Collection("insumos").Document("a").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(10, (await db.Collection("insumos").Document("b").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Empty(await stock.ObtenerMovimientos());
+        Assert.Empty((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.False((await db.Collection("consumosEtapa").Document("parcial").GetSnapshotAsync()).Exists);
+        await stock.ConsumirReceta("parcial", receta, reales, "Menor uso");
+        await stock.ConsumirReceta("parcial", receta, reales, "Menor uso");
+        Assert.Equal(9, (await db.Collection("insumos").Document("a").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(7, (await db.Collection("insumos").Document("b").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(2, (await stock.ObtenerMovimientos()).Count);
+        var desvio = Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents).ConvertTo<DesvioConsumo>();
+        Assert.Equal("a", desvio.InsumoId);
+        Assert.Equal(2, desvio.Esperado);
+        Assert.Equal(1, desvio.Real);
+        Assert.Equal("Menor uso", desvio.Justificacion);
+    }
+
+    [LocalFirestoreFact]
+    public async Task ReintentoConDesvioCeroRecuperaReabastecimientoDeConsumoPositivo()
+    {
+        var db = Db();
+        await db.Collection("insumos").Document("a").SetAsync(new Insumo { Id = "a", Nombre = "a", Tipo = "Quimico", UnidadMedida = "ml", StockActual = 2, StockMinimo = 2, ReabastecimientoAutomatico = true });
+        await db.Collection("insumos").Document("b").SetAsync(new Insumo { Id = "b", Nombre = "b", Tipo = "Quimico", UnidadMedida = "ml", StockActual = 1, StockMinimo = 2, ReabastecimientoAutomatico = true });
+        await db.Collection("directivasReabastecimiento").Document("principal").SetAsync(new Dictionary<string, object> { ["ModoEmision"] = 123 });
+        var stock = new StockService(db);
+        var receta = new[] { new RecetaInsumo { InsumoId = "a", DosisTeorica = 1 }, new RecetaInsumo { InsumoId = "b", DosisTeorica = 1 } };
+        var reales = new Dictionary<string, decimal> { ["b"] = 0 };
+        await Assert.ThrowsAnyAsync<Exception>(() => stock.ConsumirReceta("reintento", receta, reales, "Sin uso"));
+        Assert.Equal(1, (await db.Collection("insumos").Document("a").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(1, (await db.Collection("insumos").Document("b").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Single(await stock.ObtenerMovimientos());
+        Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.True((await db.Collection("consumosEtapa").Document("reintento").GetSnapshotAsync()).Exists);
+        Assert.Empty((await db.Collection("alertasStock").GetSnapshotAsync()).Documents);
+        await db.Collection("directivasReabastecimiento").Document("principal").SetAsync(new DirectivaReabastecimiento());
+        await stock.ConsumirReceta("reintento", receta, reales, "Sin uso");
+        await stock.ConsumirReceta("reintento", receta, reales, "Sin uso");
+        Assert.Equal(1, (await db.Collection("insumos").Document("a").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(1, (await db.Collection("insumos").Document("b").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Single(await stock.ObtenerMovimientos());
+        Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.True((await db.Collection("alertasStock").Document("a").GetSnapshotAsync()).Exists);
+        Assert.False((await db.Collection("alertasStock").Document("b").GetSnapshotAsync()).Exists);
+    }
+
+    [LocalFirestoreFact]
+    public async Task FinalizacionesConcurrentesRegistranCadaDesvioUnaSolaVez()
+    {
+        var db = Db();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var servicios = new ServicioService(db);
+        var stock = new StockService(db);
+        var insumos = new InsumoService(db);
+        var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
+        Assert.True((await insumos.Guardar(item, true)).EsExitoso);
+        Assert.True((await stock.Ajustar(item.Id, 10, true, "Ingreso", "actor")).EsExitoso);
+        foreach (var (id, real) in new[] { ("cero", 0m), ("mayor", 3m) })
+        {
+            await lavados.ActualizarLavado(new Lavado { Id = id, Estado = "EnProceso", ClienteId = "c", VehiculoId = "v", FechaCreacion = DateTime.UtcNow, Servicios = new() { new ServicioEnLavado { ServicioId = "s", Estado = "EnProceso", Etapas = new() { new EtapaEnLavado { EtapaId = "e", Estado = "EnProceso", Receta = new() { new RecetaInsumo { InsumoId = item.Id, DosisTeorica = 2 } } } } } } });
+            var json = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, decimal> { [item.Id] = real });
+            var resultados = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => lavados.FinalizarEtapa(id, "s", "e", json, "Justificado")));
+            Assert.Single(resultados, x => x);
+            Assert.False(await lavados.FinalizarEtapa(id, "s", "e", json, "Justificado"));
+            Assert.Equal("Realizado", (await lavados.ObtenerLavado(id))!.Servicios[0].Etapas[0].Estado);
+        }
+        Assert.Equal(7, (await insumos.Obtener(item.Id))!.StockActual);
+        var movimientos = await stock.ObtenerMovimientos(item.Id);
+        Assert.Equal(2, movimientos.Count);
+        var consumo = Assert.Single(movimientos, m => m.Tipo == "ConsumoEtapa");
+        Assert.Equal(-3, consumo.Cantidad); Assert.Equal("mayor_s_e", consumo.ReferenciaId);
+        var desvios = (await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents.Select(d => d.ConvertTo<DesvioConsumo>()).ToArray();
+        Assert.Equal(2, desvios.Length);
+        Assert.Contains(desvios, d => d.ReferenciaId == "cero_s_e" && d.Esperado == 2 && d.Real == 0 && d.Justificacion == "Justificado");
+        Assert.Contains(desvios, d => d.ReferenciaId == "mayor_s_e" && d.Esperado == 2 && d.Real == 3 && d.Justificacion == "Justificado");
+    }
+
+    [LocalFirestoreFact]
+    public async Task DesviosAgrupanRecetaYConviertenUnidadesAntesDeValidar()
+    {
+        var db = Db();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var servicios = new ServicioService(db);
+        var stock = new StockService(db);
+        var insumos = new InsumoService(db);
+        var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
+        Assert.True((await insumos.Guardar(item, true)).EsExitoso);
+        Assert.True((await stock.Ajustar(item.Id, 10000, true, "Ingreso", "actor")).EsExitoso);
+        foreach (var (id, unidades, conEtapa, real) in new[] { ("duplicado", false, true, 3m), ("convertido", true, false, 3m), ("cero", true, true, 0m) })
+        {
+            var receta = new List<RecetaInsumo> { new() { InsumoId = item.Id, DosisTeorica = 1, UnidadMedida = unidades ? "l" : "ml" }, new() { InsumoId = item.Id, DosisTeorica = 2, UnidadMedida = unidades ? "l" : "ml" } };
+            var servicio = new ServicioEnLavado { ServicioId = "s", Estado = "EnProceso", Receta = conEtapa ? new() : receta, Etapas = conEtapa ? new() { new EtapaEnLavado { EtapaId = "e", Estado = "EnProceso", Receta = receta } } : new() };
+            await lavados.ActualizarLavado(new Lavado { Id = id, Estado = "EnProceso", ClienteId = "c", VehiculoId = "v", FechaCreacion = DateTime.UtcNow, Servicios = new() { servicio } });
+            var json = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, decimal> { [item.Id] = real });
+            var validacion = conEtapa ? await lavados.ValidarFinalizacionEtapa(id, "s", "e", json, real == 0 ? "Sin uso" : null) : await lavados.ValidarFinalizacionServicio(id, "s", json);
+            Assert.True(validacion.EsExitoso, validacion.MensajeError);
+            if (conEtapa) { await lavados.FinalizarEtapa(id, "s", "e", json, real == 0 ? "Sin uso" : null); await lavados.FinalizarEtapa(id, "s", "e", json, real == 0 ? "Sin uso" : null); }
+            else { await lavados.FinalizarServicio(id, "s", json); await lavados.FinalizarServicio(id, "s", json); }
+        }
+        var mezcla = new List<RecetaInsumo> { new() { InsumoId = item.Id, DosisTeorica = 1, UnidadMedida = "l" }, new() { InsumoId = item.Id, DosisTeorica = 2, UnidadMedida = "ml" } };
+        await lavados.ActualizarLavado(new Lavado { Id = "mezcla", Estado = "EnProceso", ClienteId = "c", VehiculoId = "v", FechaCreacion = DateTime.UtcNow, Servicios = new() { new ServicioEnLavado { ServicioId = "s", Estado = "EnProceso", Receta = mezcla } } });
+        var ambiguo = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, decimal> { [item.Id] = 0 });
+        var validacionMezcla = await lavados.ValidarFinalizacionServicio("mezcla", "s", ambiguo, "Sin uso");
+        Assert.False(validacionMezcla.EsExitoso);
+        Assert.Equal("El consumo real requiere una única unidad de receta por producto.", validacionMezcla.MensajeError);
+        var errorMezcla = await Assert.ThrowsAsync<InvalidOperationException>(() => lavados.FinalizarServicio("mezcla", "s", ambiguo, "Sin uso"));
+        Assert.Equal(validacionMezcla.MensajeError, errorMezcla.Message);
+        Assert.Equal("EnProceso", (await lavados.ObtenerLavado("mezcla"))!.Servicios[0].Estado);
+        Assert.Equal(6997, (await insumos.Obtener(item.Id))!.StockActual);
+        var desvio = Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents).ConvertTo<DesvioConsumo>();
+        Assert.Equal("cero_s_e", desvio.ReferenciaId); Assert.Equal(3000, desvio.Esperado); Assert.Equal(0, desvio.Real);
+        Assert.Equal(2, (await stock.ObtenerMovimientos(item.Id)).Count(m => m.Tipo == "ConsumoEtapa"));
+    }
+
+    [LocalFirestoreFact]
     public Task ReintentoCancelacionServicioRecuperaMermasTrasInterrupcion() => VerificarRecuperacionMerma(false);
 
     [LocalFirestoreFact]
@@ -38,7 +247,7 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var insumos = new InsumoService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
-        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         Assert.True((await stock.Ajustar(item.Id, 3, true, "Ingreso", "actor")).EsExitoso);
         await lavados.ActualizarLavado(new Lavado { Id = "l", Estado = "EnProceso", ClienteId = "c", VehiculoId = "v", FechaCreacion = DateTime.UtcNow, Servicios = new() { new ServicioEnLavado { ServicioId = "s", Estado = "EnProceso", Etapas = new() {
@@ -96,8 +305,8 @@ public sealed class InsumosStockIntegrationTests
             var stock = new StockService(db);
             var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
             var insumos = new InsumoService(db);
-            var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
-            var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+            var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
+            var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
             foreach (var item in new[] { quimico, herramienta })
             {
                 Assert.True((await insumos.Guardar(item, true)).EsExitoso);
@@ -152,8 +361,8 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
-        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
+        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
+        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
         foreach (var item in new[] { herramienta, quimico }) Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         Assert.True((await stock.Ajustar(herramienta.Id, 1, true, "Ingreso", "actor")).EsExitoso);
         await lavados.ActualizarLavado(new Lavado { Id = "l", Estado = "EnProceso", ClienteId = "c", VehiculoId = "v", FechaCreacion = DateTime.UtcNow, Servicios = new() {
@@ -179,8 +388,8 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
-        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
+        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
+        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
         foreach (var item in new[] { herramienta, quimico })
         {
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
@@ -273,6 +482,43 @@ public sealed class InsumosStockIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task ReintentoRecuperaReabastecimientoSinConfiarEnRecetaReintentada()
+    {
+        var db = Db();
+        await db.Collection("insumos").Document("i1").SetAsync(new Insumo
+        {
+            Id = "i1", Nombre = "Químico", Tipo = "Quimico", UnidadMedida = "ml", StockActual = 10m,
+            StockMinimo = 8m, ReabastecimientoAutomatico = false
+        });
+        await db.Collection("insumos").Document("otro").SetAsync(new Insumo
+        {
+            Id = "otro", Nombre = "Otro", Tipo = "Quimico", UnidadMedida = "ml", StockActual = 1m,
+            StockMinimo = 2m, ReabastecimientoAutomatico = true
+        });
+        var stock = new StockService(db);
+        var enumeraciones = 0;
+        IEnumerable<RecetaInsumo> UnaVez()
+        {
+            if (++enumeraciones != 1) throw new InvalidOperationException("Receta enumerada más de una vez.");
+            yield return new RecetaInsumo { InsumoId = "i1", DosisTeorica = 3m };
+        }
+        await stock.ConsumirReceta("recuperar", UnaVez());
+        Assert.Equal(1, enumeraciones);
+        await db.Collection("insumos").Document("i1").UpdateAsync("ReabastecimientoAutomatico", true);
+
+        await stock.ConsumirReceta("recuperar", new[] { new RecetaInsumo { InsumoId = "otro", DosisTeorica = 0m } },
+            new Dictionary<string, decimal> { ["otro"] = -1m });
+
+        Assert.Equal(7m, (await db.Collection("insumos").Document("i1").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Equal(1m, (await db.Collection("insumos").Document("otro").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Single((await db.Collection("movimientosStock").GetSnapshotAsync()).Documents);
+        Assert.Empty((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.Single((await db.Collection("consumosEtapa").GetSnapshotAsync()).Documents);
+        Assert.True((await db.Collection("alertasStock").Document("i1").GetSnapshotAsync()).Exists);
+        Assert.False((await db.Collection("alertasStock").Document("otro").GetSnapshotAsync()).Exists);
+    }
+
+    [LocalFirestoreFact]
     public async Task ConsumoDeRecetaConDesvioRegistraCantidadRealYJustificacion()
     {
         var db = Db();
@@ -294,6 +540,68 @@ public sealed class InsumosStockIntegrationTests
         Assert.Equal(-2.5m, mov.Cantidad);
         Assert.Equal(7.5m, mov.SaldoResultante);
         Assert.Equal("Derrame parcial", mov.Justificacion);
+        var desvio = Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents).ConvertTo<DesvioConsumo>();
+        Assert.Equal("lavado-servicio-etapa-desvio", desvio.ReferenciaId);
+        Assert.Equal(3m, desvio.Esperado);
+        Assert.Equal(2.5m, desvio.Real);
+        Assert.Equal("Derrame parcial", desvio.Justificacion);
+        await stock.ConsumirReceta("lavado-servicio-etapa-desvio", receta, new Dictionary<string, decimal> { ["i1"] = 2.5m }, "Derrame parcial");
+        Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.Single((await db.Collection("movimientosStock").GetSnapshotAsync()).Documents);
+        Assert.Equal(7.5m, (await db.Collection("insumos").Document("i1").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+    }
+
+    [LocalFirestoreFact]
+    public async Task ConsumoDirectoRechazaDatosInvalidosSinEfectosYValidaRecetaAgrupada()
+    {
+        var db = Db();
+        await db.Collection("insumos").Document("i1").SetAsync(new Insumo { Id = "i1", Nombre = "Químico", Tipo = "Quimico", UnidadMedida = "ml", StockActual = 10m });
+        var stock = new StockService(db);
+        var receta = new[] { new RecetaInsumo { InsumoId = "i1", DosisTeorica = 1m }, new RecetaInsumo { InsumoId = "i1", DosisTeorica = 2m } };
+        var casos = new[] {
+            (receta, new Dictionary<string, decimal> { ["i1"] = -1m }, "Justificado", "El consumo real contiene insumos o cantidades inválidas."),
+            (receta, new Dictionary<string, decimal> { ["otro"] = 1m }, "Justificado", "El consumo real contiene insumos o cantidades inválidas."),
+            (receta, new Dictionary<string, decimal> { ["i1"] = 2m }, " ", "Debe informar la justificación del desvío."),
+            (new[] { new RecetaInsumo { InsumoId = "i1", DosisTeorica = 0m } }, new Dictionary<string, decimal> { ["i1"] = 2m }, "Justificado", "La dosis debe ser mayor a cero.")
+        };
+        foreach (var (items, reales, justificacion, mensaje) in casos)
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => stock.ConsumirReceta("rechazado", items, reales, justificacion));
+            Assert.Equal(mensaje, error.Message);
+            Assert.Equal(10m, (await db.Collection("insumos").Document("i1").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+            Assert.Empty((await db.Collection("movimientosStock").GetSnapshotAsync()).Documents);
+            Assert.Empty((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+            Assert.False((await db.Collection("consumosEtapa").Document("rechazado").GetSnapshotAsync()).Exists);
+        }
+        await stock.ConsumirReceta("agrupado", receta, new Dictionary<string, decimal> { ["i1"] = 3m });
+        await stock.ConsumirReceta("agrupado", receta, new Dictionary<string, decimal> { ["i1"] = 3m });
+        Assert.Equal(7m, (await db.Collection("insumos").Document("i1").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Single((await db.Collection("movimientosStock").GetSnapshotAsync()).Documents);
+        Assert.Empty((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.True((await db.Collection("consumosEtapa").Document("agrupado").GetSnapshotAsync()).Exists);
+        await stock.ConsumirReceta("agrupado", new[] { new RecetaInsumo { InsumoId = "i1", DosisTeorica = 0m } }, new Dictionary<string, decimal> { ["otro"] = -1m });
+        Assert.Equal(7m, (await db.Collection("insumos").Document("i1").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
+        Assert.Single((await db.Collection("movimientosStock").GetSnapshotAsync()).Documents);
+        Assert.Empty((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents);
+        Assert.Single((await db.Collection("consumosEtapa").GetSnapshotAsync()).Documents);
+    }
+
+    [LocalFirestoreFact]
+    public async Task ConsumoDeRecetaCeroRegistraDesvioSinMovimiento()
+    {
+        var db = Db();
+        await db.Collection("insumos").Document("i1").SetAsync(new Insumo { Id = "i1", Nombre = "Químico", Tipo = "Quimico", UnidadMedida = "ml", StockActual = 10m });
+        var stock = new StockService(db);
+        var receta = new[] { new RecetaInsumo { InsumoId = "i1", DosisTeorica = 3m } };
+        await stock.ConsumirReceta("cero", receta, new Dictionary<string, decimal> { ["i1"] = 0m }, "Sin uso");
+        await stock.ConsumirReceta("cero", receta, new Dictionary<string, decimal> { ["i1"] = 0m }, "Sin uso");
+        var desvio = Assert.Single((await db.Collection("desviosConsumo").GetSnapshotAsync()).Documents).ConvertTo<DesvioConsumo>();
+        Assert.Equal("cero", desvio.ReferenciaId);
+        Assert.Equal(3m, desvio.Esperado);
+        Assert.Equal(0m, desvio.Real);
+        Assert.Equal("Sin uso", desvio.Justificacion);
+        Assert.Empty((await db.Collection("movimientosStock").GetSnapshotAsync()).Documents);
+        Assert.Equal(10m, (await db.Collection("insumos").Document("i1").GetSnapshotAsync()).ConvertTo<Insumo>().StockActual);
     }
 
     [LocalFirestoreFact]
@@ -317,7 +625,7 @@ public sealed class InsumosStockIntegrationTests
     {
         var db = Db();
         var insumos = new InsumoService(db);
-        var fisico = new Insumo { Nombre = "Paño", Tipo = "Fisico", UnidadMedida = "unidad" };
+        var fisico = new Insumo { Nombre = "Paño", Tipo = "Fisico", UnidadMedida = "unidad", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(fisico, true)).EsExitoso);
         var stock = new StockService(db);
         Assert.True((await stock.Ajustar(fisico.Id, 5, true, "Ingreso", "actor")).EsExitoso);
@@ -357,8 +665,8 @@ public sealed class InsumosStockIntegrationTests
         var insumos = new InsumoService(db);
         var stock = new StockService(db);
         var compras = new ComprasService(db);
-        var a = new Insumo { Nombre = "A", Tipo = "Quimico" };
-        var b = new Insumo { Nombre = "B", Tipo = "Quimico" };
+        var a = new Insumo { Nombre = "A", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
+        var b = new Insumo { Nombre = "B", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(a, true)).EsExitoso);
         Assert.True((await insumos.Guardar(b, true)).EsExitoso);
         var proveedor = new Proveedor { RazonSocial = "Proveedor", IdentificacionTributaria = "30-00000001-5", Contacto = "1234567890", EmailOrdenes = "proveedor@example.invalid" };
@@ -368,6 +676,7 @@ public sealed class InsumosStockIntegrationTests
             new() { InsumoId = b.Id, NombreInsumo = b.Nombre, Cantidad = 3 } };
         Assert.True((await compras.CrearSolicitudes(new() { proveedor.Id }, items, null)).EsExitoso);
         var solicitud = Assert.Single(await compras.ObtenerSolicitudes());
+        Assert.True((await compras.MarcarEmailSolicitudEnviado(solicitud.Id)).EsExitoso);
         var respuesta = new CotizacionRespuesta { SolicitudId = solicitud.Id, PlazoEntrega = "1", Items = items.Select(i => new OrdenCompraItem { InsumoId = i.InsumoId, NombreInsumo = i.NombreInsumo, Cantidad = i.Cantidad, PrecioUnitario = 1 }).ToList() };
         Assert.True((await compras.RegistrarRespuesta(respuesta)).EsExitoso);
         var sender = new FakeEmailSender();
@@ -486,7 +795,7 @@ public sealed class InsumosStockIntegrationTests
         var db = Db();
         await PrepararHerramienta(db);
         var insumos = new InsumoService(db);
-        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(herramienta, true)).EsExitoso);
         var stock = new StockService(db);
         Assert.True((await stock.Ajustar(herramienta.Id, 1, true, "Ingreso", "actor")).EsExitoso);
@@ -517,7 +826,7 @@ public sealed class InsumosStockIntegrationTests
         var db = Db();
         await PrepararHerramienta(db);
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var item = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         var stock = new StockService(db);
         Assert.True((await stock.Ajustar(item.Id, 2, true, "Ingreso", "actor")).EsExitoso);
@@ -541,7 +850,7 @@ public sealed class InsumosStockIntegrationTests
         var db = Db();
         await PrepararHerramienta(db);
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var item = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         var stock = new StockService(db);
         Assert.True((await stock.Ajustar(item.Id, 1, true, "Ingreso", "actor")).EsExitoso);
@@ -562,7 +871,7 @@ public sealed class InsumosStockIntegrationTests
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache),
             new PersonalService(db), new ConfiguracionService(db, cache), new StockService(db));
         var insumos = new InsumoService(db);
-        var insumo = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml" };
+        var insumo = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(insumo, true)).EsExitoso);
         var stock = new StockService(db);
         Assert.True((await stock.Ajustar(insumo.Id, 3, true, "Ingreso", "actor")).EsExitoso);
@@ -589,7 +898,7 @@ public sealed class InsumosStockIntegrationTests
         var servicios = new ServicioService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), new StockService(db));
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml" };
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         var stock = new StockService(db);
         Assert.True((await stock.Ajustar(item.Id, 1, true, "Ingreso", "actor")).EsExitoso);
@@ -613,7 +922,7 @@ public sealed class InsumosStockIntegrationTests
         var servicios = new ServicioService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), new StockService(db));
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml" };
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", UnidadMedida = "ml", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         var stock = new StockService(db);
         Assert.True((await stock.Ajustar(item.Id, 2, true, "Ingreso", "actor")).EsExitoso);
@@ -661,7 +970,7 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(herramienta, true)).EsExitoso);
         Assert.True((await stock.Ajustar(herramienta.Id, 1, true, "Ingreso", "actor")).EsExitoso);
         await lavados.ActualizarLavado(new Lavado { Id = "l", Estado = "EnProceso", ClienteId = "c", VehiculoId = "v", FechaCreacion = DateTime.UtcNow, Servicios = new() { new ServicioEnLavado { ServicioId = "s", Estado = "Pendiente", Receta = new() { new RecetaInsumo { InsumoId = herramienta.Id, DosisTeorica = 1 } } } } });
@@ -686,7 +995,7 @@ public sealed class InsumosStockIntegrationTests
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), new StockService(db));
         var insumos = new InsumoService(db);
         var stock = new StockService(db);
-        var herramientas = new[] { new Insumo { Nombre = "Hidro", Tipo = "Herramienta" }, new Insumo { Nombre = "Aspiradora", Tipo = "Herramienta" } };
+        var herramientas = new[] { new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 }, new Insumo { Nombre = "Aspiradora", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 } };
         foreach (var herramienta in herramientas)
         {
             Assert.True((await insumos.Guardar(herramienta, true)).EsExitoso);
@@ -721,7 +1030,7 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var items = new[] { new Insumo { Nombre = "Hidro", Tipo = "Herramienta" }, new Insumo { Nombre = "Aspiradora", Tipo = "Herramienta" }, new Insumo { Nombre = "Jabon", Tipo = "Quimico" } };
+        var items = new[] { new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 }, new Insumo { Nombre = "Aspiradora", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 }, new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 } };
         foreach (var item in items)
         {
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
@@ -756,7 +1065,7 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(herramienta, true)).EsExitoso);
         Assert.True((await stock.Ajustar(herramienta.Id, 1, true, "Ingreso", "actor")).EsExitoso);
         foreach (var id in new[] { "l1", "l2" })
@@ -788,8 +1097,8 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
-        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
+        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         foreach (var item in new[] { quimico, herramienta })
         {
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
@@ -823,8 +1132,8 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
-        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
+        var herramienta = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         foreach (var item in new[] { quimico, herramienta })
         {
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
@@ -858,8 +1167,8 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
-        var otra = new Insumo { Nombre = "Otra", Tipo = "Herramienta" };
+        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
+        var otra = new Insumo { Nombre = "Otra", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         foreach (var item in new[] { hidro, otra })
         {
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
@@ -896,7 +1205,7 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(hidro, true)).EsExitoso);
         Assert.True((await stock.Ajustar(hidro.Id, 1, true, "Ingreso", "actor")).EsExitoso);
         foreach (var id in new[] { "l1", "l2" })
@@ -941,8 +1250,8 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
-        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var quimico = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
+        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         foreach (var item in new[] { quimico, hidro })
         {
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
@@ -980,7 +1289,7 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         Assert.True((await stock.Ajustar(item.Id, 1, true, "Ingreso", "actor")).EsExitoso);
         Lavado Nuevo(string vehiculo) => new() { Id = "", Estado = "Pendiente", ClienteId = "c", VehiculoId = vehiculo, Servicios = new() { new ServicioEnLavado { ServicioId = "s", Receta = new() { new RecetaInsumo { InsumoId = item.Id, DosisTeorica = 1 } } } } };
@@ -1018,7 +1327,7 @@ public sealed class InsumosStockIntegrationTests
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache),
             new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         Assert.True((await stock.Ajustar(item.Id, 1, true, "Ingreso", "actor")).EsExitoso);
         var lavado = await lavados.CrearLavadoConInicio(new Lavado { Id = "", Estado = "Pendiente", ClienteId = "c", VehiculoId = "v",
@@ -1045,7 +1354,7 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         Assert.True((await stock.Ajustar(item.Id, 2, true, "Ingreso", "actor")).EsExitoso);
         var receta = new[] { new RecetaInsumo { InsumoId = item.Id, DosisTeorica = 1 } };
@@ -1074,7 +1383,7 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         Assert.True((await stock.Ajustar(item.Id, 2, true, "Ingreso", "actor")).EsExitoso);
         var receta = new[] { new RecetaInsumo { InsumoId = item.Id, DosisTeorica = 1 } };
@@ -1102,7 +1411,7 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
         var insumos = new InsumoService(db);
-        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
+        var item = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
         Assert.True((await insumos.Guardar(item, true)).EsExitoso);
         Assert.True((await stock.Ajustar(item.Id, 2, true, "Ingreso", "actor")).EsExitoso);
         Lavado Nuevo(string v) => new() { Id = "", Estado = "Pendiente", ClienteId = "c", VehiculoId = v, Servicios = new() { new ServicioEnLavado { ServicioId = "s", Etapas = new() { new EtapaEnLavado { EtapaId = "e", Receta = new() { new RecetaInsumo { InsumoId = item.Id, DosisTeorica = 1 } } } } } } };
@@ -1131,8 +1440,8 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var insumos = new InsumoService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
-        var jabon = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
-        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var jabon = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
+        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         foreach (var item in new[] { jabon, hidro })
         {
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);
@@ -1172,8 +1481,8 @@ public sealed class InsumosStockIntegrationTests
         var stock = new StockService(db);
         var insumos = new InsumoService(db);
         var lavados = new LavadoService(db, servicios, new PaqueteServicioService(db, servicios, cache), new PersonalService(db), new ConfiguracionService(db, cache), stock);
-        var jabon = new Insumo { Nombre = "Jabon", Tipo = "Quimico" };
-        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta" };
+        var jabon = new Insumo { Nombre = "Jabon", Tipo = "Quimico", StockMinimo = 1, StockMaximo = 2 };
+        var hidro = new Insumo { Nombre = "Hidro", Tipo = "Herramienta", StockMinimo = 1, StockMaximo = 2 };
         foreach (var item in new[] { jabon, hidro })
         {
             Assert.True((await insumos.Guardar(item, true)).EsExitoso);

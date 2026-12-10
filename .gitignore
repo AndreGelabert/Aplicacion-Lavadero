@@ -384,3 +384,6 @@ FodyWeavers.xsd
 # Local AI runtime state
 .atl/
 /NUL
+
+# Local launcher scripts
+/scripts/start-antigravity-psmux.ps1
