@@ -17,7 +17,7 @@ public class ReportesController : Controller
     {
         if (!ModelState.IsValid) return BadRequest("Fechas no válidas.");
         var hoy = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneHelper.ArgentinaZone).Date;
-        var inicio = (desde ?? hoy.AddDays(-29)).Date;
+        var inicio = (desde ?? new DateTime(hoy.Year, hoy.Month, 1)).Date;
         var fin = (hasta ?? hoy).Date;
         if (inicio > fin || fin == DateTime.MaxValue.Date)
             return BadRequest("La fecha Desde no puede ser posterior a la fecha Hasta.");
@@ -25,8 +25,13 @@ public class ReportesController : Controller
             TimeZoneInfo.ConvertTimeToUtc(inicio, TimeZoneHelper.ArgentinaZone),
             TimeZoneInfo.ConvertTimeToUtc(fin.AddDays(1), TimeZoneHelper.ArgentinaZone),
             User.IsInRole("Administrador"));
+        if (desde.HasValue && resultado.FechaMinimaDisponible.HasValue && inicio < resultado.FechaMinimaDisponible.Value)
+            return BadRequest($"No existen registros anteriores al {resultado.FechaMinimaDisponible.Value:dd/MM/yyyy}.");
+        if (!desde.HasValue && resultado.FechaMinimaDisponible.HasValue && inicio < resultado.FechaMinimaDisponible.Value && resultado.FechaMinimaDisponible.Value <= fin)
+            inicio = resultado.FechaMinimaDisponible.Value;
         resultado.Desde = inicio;
         resultado.Hasta = fin;
+        resultado.HoyArgentina = hoy;
         return View(resultado);
     }
 }

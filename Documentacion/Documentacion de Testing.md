@@ -80,12 +80,33 @@ Si necesitas correr las pruebas en otra computadora Windows que solo tiene **Vis
    ```
 
 4. **Preparar el emulador local de Firebase (si la carpeta `.local/firebase-emulator` no existe todavía):**
-   El script `Firebase.Tests/run-isolated.ps1` usa una instalación local aislada en `.local\firebase-emulator\` (puerto Firestore `8190` y puerto Auth `9199`, Java 21 y `cloud-firestore-emulator-v1.22.0.jar`).
-   - Verifica primero si necesitas instalar `firebase-tools` en `.local\firebase-emulator\npm`:
+   El script `Firebase.Tests/run-isolated.ps1` usa una instalación local aislada en `.local\firebase-emulator\` (puerto Firestore `8190` y puerto Auth `9199`, Java 21 y `cloud-firestore-emulator-v1.22.0.jar`). Como `.local` está ignorado por Git, en una PC nueva debes crear esa estructura desde cero:
+   - **Crear las carpetas e instalar `firebase-tools`:**
      ```powershell
-     npm --prefix .local\firebase-emulator\npm install
+     New-Item -ItemType Directory -Force .local\firebase-emulator\npm, .local\firebase-emulator\home, .local\firebase-emulator\jdk | Out-Null
+     npm --prefix .local\firebase-emulator\npm install firebase-tools
      ```
-   - Si no tienes el JDK portable dentro de `.local\firebase-emulator\jdk\...`, asegúrate de tener Java 21 instalado en el sistema (`java -version`) o descarga la versión correspondiente del emulador siguiendo la estructura esperada por `Firebase.Tests/run-isolated.ps1`.
+   - **Descargar el emulador de Firestore dentro de `.local\firebase-emulator\home` y verificar el `.jar` descargado:**
+     ```powershell
+     $oldUserProfile = $env:USERPROFILE
+     $oldHome = $env:HOME
+     $env:USERPROFILE = (Resolve-Path .local\firebase-emulator\home).Path
+     $env:HOME = $env:USERPROFILE
+     .\.local\firebase-emulator\npm\node_modules\.bin\firebase.cmd setup:emulators:firestore
+     $env:USERPROFILE = $oldUserProfile
+     $env:HOME = $oldHome
+     Get-ChildItem .local\firebase-emulator\home\.cache\firebase\emulators
+     ```
+   - **Vincular tu Java 21 del sistema para que `run-isolated.ps1` lo encuentre automáticamente** (no requiere permisos de administrador):
+     ```powershell
+     $javaExe = (Get-Command java.exe).Source
+     $jdkRoot = Split-Path (Split-Path $javaExe -Parent) -Parent
+     cmd /c mklink /J ".local\firebase-emulator\jdk\jdk-21.0.13.0.2+1" "$jdkRoot"
+     ```
+   - **Nota sobre la versión del `.jar`:** Si `firebase setup:emulators:firestore` descargó un archivo distinto a `cloud-firestore-emulator-v1.22.0.jar`, pasa su ruta al ejecutar las pruebas con `-EmulatorJar`:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File Firebase.Tests\run-isolated.ps1 -EmulatorJar ".local/firebase-emulator/home/.cache/firebase/emulators/<NOMBRE_DEL_JAR>" -TestFilter "FullyQualifiedName~TurnoNoShowInicioIntegrationTests"
+     ```
 
 ---
 

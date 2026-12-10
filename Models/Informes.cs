@@ -26,6 +26,11 @@ public sealed class InformeVista
     public string Tipo { get; set; } = "consumo";
     public DateTime Desde { get; set; }
     public DateTime Hasta { get; set; }
+    public string NombreLavadero { get; set; } = "LavaFácil";
+    public string GeneradoPor { get; set; } = "";
+    public DateTime GeneradoEnUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? FechaMinimaDisponible { get; set; }
+    public DateTime HoyArgentina { get; set; }
     public string? ExportacionToken { get; set; }
     public ConsumoInforme[] Consumos { get; set; } = Array.Empty<ConsumoInforme>();
     public bool HayMovimientosInventario { get; set; }
@@ -34,12 +39,12 @@ public sealed class InformeVista
     public JustificacionInforme[] Justificaciones { get; set; } = Array.Empty<JustificacionInforme>();
 }
 
-public sealed record TurnoInforme(string Id, DateTime Inicio, string Estado);
-public sealed record PagoInforme(string Orden, string Id, DateTime Fecha, string Medio, decimal Monto);
-public sealed record LavadoFinalizadoInforme(string Orden, string Estado, string ClienteId, DateTime Fecha);
-public sealed record VisitaInforme(string ClienteId, int Cantidad);
+public sealed record TurnoInforme(string Id, DateTime Inicio, string Estado, string? ClienteNombre = null, string? VehiculoDescripcion = null);
+public sealed record PagoInforme(string Orden, string Id, DateTime Fecha, string Medio, decimal Monto, string? ClienteNombre = null, string? VehiculoDescripcion = null);
+public sealed record LavadoFinalizadoInforme(string Orden, string Estado, string ClienteId, DateTime Fecha, string? ClienteNombre = null, string? VehiculoDescripcion = null, decimal? Precio = null);
+public sealed record VisitaInforme(string ClienteId, int Cantidad, string? ClienteNombre = null);
 
-public sealed record ConsumoInforme(string Orden, string Servicio, string Insumo, string Unidad, decimal Cantidad);
+public sealed record ConsumoInforme(string Orden, string Servicio, string Insumo, string Unidad, decimal Cantidad, string? ClienteNombre = null, string? VehiculoDescripcion = null);
 public sealed record BalanceInforme(string Insumo, string Unidad, decimal? Inicial, decimal Entradas, decimal Salidas, decimal? Final);
-public sealed record DesvioInforme(DateTime Fecha, string Referencia, string Insumo, string Unidad, decimal Esperado, decimal Real, string Justificacion);
-public sealed record JustificacionInforme(DateTime Fecha, string Referencia, string Insumo, string Unidad, decimal Cantidad, string Justificacion);
+public sealed record DesvioInforme(DateTime Fecha, string Referencia, string Insumo, string Unidad, decimal Esperado, decimal Real, string Justificacion, string? OrdenDescripcion = null);
+public sealed record JustificacionInforme(DateTime Fecha, string Referencia, string Insumo, string Unidad, decimal Cantidad, string Justificacion, string? OrdenDescripcion = null);

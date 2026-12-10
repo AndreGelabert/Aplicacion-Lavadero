@@ -207,4 +207,47 @@ public class InformesServiceTests
         Assert.Equal(10, fila.Inicial); Assert.Equal(5, fila.Entradas); Assert.Equal(3, fila.Salidas); Assert.Equal(12, fila.Final);
         Assert.Empty(InformesService.Inventario(movimientos, Array.Empty<Insumo>(), inicio.AddDays(2), inicio.AddDays(3)));
     }
+
+    [Fact]
+    public void PagosYFinalizadosNormalizanMediosYEnriquecenVehiculoYCliente()
+    {
+        var inicio = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var vehiculos = new Dictionary<string, Vehiculo>
+        {
+            ["v1"] = new() { Id = "v1", TipoVehiculo = "Auto", Marca = "Renault", Modelo = "Kwid", Color = "Rojo", Patente = "AD582IF" }
+        };
+        var lavados = new[]
+        {
+            new Lavado
+            {
+                Id = "orden-1",
+                Estado = "Realizado",
+                ClienteId = "c1",
+                ClienteNombre = "Ruben Viera",
+                VehiculoId = "v1",
+                VehiculoPatente = "AD582IF",
+                Precio = 25000m,
+                TiempoFinalizacion = inicio,
+                Pago = new PagoLavado
+                {
+                    Pagos =
+                    [
+                        new DetallePago { Id = "p1", Fecha = inicio, Monto = 15000m, MedioPago = "TarjetaDebito" },
+                        new DetallePago { Id = "p2", Fecha = inicio.AddMinutes(5), Monto = 10000m, MedioPago = "Transferencia Bancaria" }
+                    ]
+                }
+            }
+        };
+
+        var pagos = InformesService.Pagos(lavados, inicio, inicio.AddDays(1), vehiculos).Pagos;
+        Assert.Collection(pagos,
+            p => { Assert.Equal("Tarjeta de Débito", p.Medio); Assert.Equal("Ruben Viera", p.ClienteNombre); Assert.Equal("Renault Kwid Rojo - AD582IF", p.VehiculoDescripcion); },
+            p => { Assert.Equal("Transferencia Bancaria", p.Medio); Assert.Equal("Ruben Viera", p.ClienteNombre); Assert.Equal("Renault Kwid Rojo - AD582IF", p.VehiculoDescripcion); });
+
+        var finalizados = InformesService.Finalizados(lavados, inicio, inicio.AddDays(1), vehiculos).Lavados;
+        var fin = Assert.Single(finalizados);
+        Assert.Equal("Ruben Viera", fin.ClienteNombre);
+        Assert.Equal("Renault Kwid Rojo - AD582IF", fin.VehiculoDescripcion);
+        Assert.Equal(25000m, fin.Precio);
+    }
 }

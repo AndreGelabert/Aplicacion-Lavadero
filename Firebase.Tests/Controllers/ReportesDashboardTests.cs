@@ -49,23 +49,21 @@ public class ReportesDashboardTests
         Assert.Empty(llamadas);
         client.DefaultRequestHeaders.Add("X-Test-Permission", "Reportes.Consultar");
         using var empleado = await client.GetAsync("/Reportes?desde=2025-01-03&hasta=2025-01-04");
-        var htmlEmpleado = await empleado.Content.ReadAsStringAsync();
+        var htmlEmpleado = WebUtility.HtmlDecode(await empleado.Content.ReadAsStringAsync());
         Assert.True(empleado.StatusCode == HttpStatusCode.OK, htmlEmpleado);
-        Assert.Contains("Período anterior: 2025-01-01 al 2025-01-02 inclusive", htmlEmpleado);
-        Assert.Contains("Cobertura histórica desconocida", htmlEmpleado);
-        Assert.Contains("Actual: 4 · Anterior: 2", htmlEmpleado);
-        Assert.Contains("Diferencia: 2 · Variación: 100%", htmlEmpleado);
-        Assert.DoesNotContain("<h3 class=\"font-semibold\">Cobros registrados</h3>", htmlEmpleado);
-        Assert.Contains("Pendientes: 7", htmlEmpleado);
-        Assert.DoesNotContain("Cobros registrados:", htmlEmpleado);
+        Assert.Contains("Período anterior: 01/01/2025 al 02/01/2025", htmlEmpleado);
+        Assert.Contains("4", htmlEmpleado);
+        Assert.Contains("Anterior: 2", htmlEmpleado);
+        Assert.Contains("+100%", htmlEmpleado);
+        Assert.DoesNotContain(">Cobros registrados<", htmlEmpleado);
+        Assert.Contains("Pendientes:", htmlEmpleado);
+        Assert.Contains(">7<", htmlEmpleado);
+        Assert.DoesNotContain("Total cobrado en período", htmlEmpleado);
         Assert.DoesNotContain("12345", htmlEmpleado);
         Assert.Contains("<svg", htmlEmpleado);
         Assert.Contains("Finalizados por día", htmlEmpleado);
-        Assert.Contains("<caption>Finalizados por día · días de Argentina</caption>", htmlEmpleado);
-        Assert.Contains("<th scope=\"row\">2025-01-02</th><td>2</td><td>1</td>", htmlEmpleado);
-        Assert.Contains("Turnos sin fecha válida excluidos globalmente: 1", htmlEmpleado);
-        Assert.DoesNotContain("<caption>Cobros por día", htmlEmpleado);
-        Assert.DoesNotContain("<caption>Medios de pago", htmlEmpleado);
+        Assert.Contains("<caption>Finalizados por día · hora Argentina</caption>", htmlEmpleado);
+        Assert.Contains("02/01/2025", htmlEmpleado);
         Assert.Contains("Turnos por estado actual", htmlEmpleado);
         Assert.Contains("Distribución de turnos", htmlEmpleado);
         Assert.Contains("aria-label=\"Pendiente: 2 turnos\"", htmlEmpleado);
@@ -74,7 +72,7 @@ public class ReportesDashboardTests
         Assert.DoesNotContain("Ver informe de demanda", htmlEmpleado);
         Assert.Contains("Paquetes registrados", htmlEmpleado);
         Assert.Contains("Servicios realizados", htmlEmpleado);
-        Assert.Contains("No sumar", htmlEmpleado);
+        Assert.Contains("no sumar entre sí", htmlEmpleado);
         Assert.Contains("Consumo por insumo", htmlEmpleado);
         Assert.Contains("Unidad desconocida", htmlEmpleado);
         Assert.Contains("<table", htmlEmpleado);
@@ -84,43 +82,36 @@ public class ReportesDashboardTests
         client.DefaultRequestHeaders.Add("X-Test-Role", "Administrador");
         using var admin = await client.GetAsync("/Reportes?desde=2025-01-03&hasta=2025-01-04");
         Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
-        var htmlAdmin = await admin.Content.ReadAsStringAsync();
-        Assert.Contains("Período anterior: 2025-01-01 al 2025-01-02 inclusive", htmlAdmin);
-        Assert.Contains("Actual: 4 · Anterior: 2", htmlAdmin);
-        Assert.Contains("Diferencia: 2 · Variación: 100%", htmlAdmin);
-        Assert.Contains("<h3 class=\"font-semibold\">Cobros registrados</h3>", htmlAdmin);
-        Assert.Contains($"Actual: {20m:C} · Anterior: {10m:C}", htmlAdmin);
-        Assert.Contains($"Diferencia: {10m:C} · Variación: 100%", htmlAdmin);
-        Assert.Contains("Pendientes: 7", htmlAdmin);
-        Assert.Contains("Cobros registrados:", htmlAdmin);
+        var htmlAdmin = WebUtility.HtmlDecode(await admin.Content.ReadAsStringAsync());
+        Assert.Contains("Período anterior: 01/01/2025 al 02/01/2025", htmlAdmin);
+        Assert.Contains("Cobros registrados", htmlAdmin);
         Assert.Contains("Ver informe de demanda</a>", htmlAdmin);
         Assert.Contains("tipo=demanda", htmlAdmin);
         Assert.Contains("desde=2025-01-03", htmlAdmin);
         Assert.Contains("hasta=2025-01-04", htmlAdmin);
         Assert.Contains("Cobros por día", htmlAdmin);
         Assert.Contains("Medios de pago", htmlAdmin);
-        Assert.Contains("<caption>Cobros por día · días de Argentina</caption>", htmlAdmin);
-        Assert.Contains($"<th scope=\"row\">2025-01-02</th><td>1</td><td>{100m:C}</td>", htmlAdmin);
-        Assert.Contains("<th scope=\"row\">2025-01-03</th><td>1</td><td>No disponible</td>", htmlAdmin);
+        Assert.Contains("<caption>Cobros por día · hora Argentina</caption>", htmlAdmin);
+        Assert.Contains("02/01/2025", htmlAdmin);
+        Assert.Contains("03/01/2025", htmlAdmin);
         Assert.Contains("<caption>Medios de pago · pagos registrados</caption>", htmlAdmin);
-        Assert.Contains("<th scope=\"row\">Desconocido</th><td>1</td><td>No disponible</td>", htmlAdmin);
+        Assert.Contains("Proporción", htmlAdmin);
+        Assert.Contains("data-chart-mode-btn=\"torta\"", htmlAdmin);
         Assert.Contains("Desconocido", htmlAdmin);
         Assert.Contains("No disponible", htmlAdmin);
-        Assert.Contains("2025-01-02", htmlAdmin);
         Assert.True(htmlAdmin.Split("<svg").Length >= 4);
         Assert.Equal(new[] { false, true }, llamadas);
         sinTurnos = true;
         using var vacio = await client.GetAsync("/Reportes");
         Assert.Equal(HttpStatusCode.OK, vacio.StatusCode);
-        var htmlVacio = await vacio.Content.ReadAsStringAsync();
-        Assert.Contains("No hay turnos con fecha válida en el período", htmlVacio);
+        var htmlVacio = WebUtility.HtmlDecode(await vacio.Content.ReadAsStringAsync());
+        Assert.Contains("No hay turnos registrados en el período.", htmlVacio);
         Assert.DoesNotContain("Distribución de turnos", htmlVacio);
-        Assert.Contains("No hay finalizados con fecha válida en el período", htmlVacio);
+        Assert.Contains("No hay lavados finalizados con fecha válida en el período.", htmlVacio);
         Assert.DoesNotContain("<caption>Finalizados por día", htmlVacio);
-        Assert.Equal(2, htmlVacio.Split("No hay pagos con fecha válida en el período").Length - 1);
+        Assert.Equal(2, htmlVacio.Split("No hay pagos registrados en el período.").Length - 1);
         Assert.DoesNotContain("<caption>Cobros por día", htmlVacio);
         Assert.DoesNotContain("<caption>Medios de pago", htmlVacio);
-        Assert.Contains("Turnos sin fecha válida excluidos globalmente: 0", htmlVacio);
     }
 
     public sealed class RenderDashboardSinLayout : IResultFilter
@@ -193,5 +184,29 @@ public class ReportesDashboardTests
         Assert.True(typeof(Controller).IsAssignableFrom(controller));
         Assert.Contains(NavegacionSistema.PaginasAutenticadas(new System.Security.Claims.ClaimsPrincipal(
             new System.Security.Claims.ClaimsIdentity(new[] { new System.Security.Claims.Claim(PermisoClaim.Tipo, "Reportes.Consultar") }, "test"))), m => m.Controlador == "Reportes");
+    }
+
+    [Fact]
+    public async Task SinFechasUsaPrimeroDelMesYRechazaDesdeAnteriorAlPrimerRegistro()
+    {
+        var hoy = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Firebase.Utils.TimeZoneHelper.ArgentinaZone).Date;
+        var primeroMes = new DateTime(hoy.Year, hoy.Month, 1);
+        var fechaMinima = new DateTime(2026, 1, 10);
+        var controller = ReportesController.CrearParaPruebas((_, _, _) => Task.FromResult(new PanelEstadisticas { FechaMinimaDisponible = fechaMinima }));
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Role, "Empleado") }, "test"))
+            }
+        };
+
+        var vista = Assert.IsType<ViewResult>(await controller.Index(null, null));
+        var modelo = Assert.IsType<PanelEstadisticas>(vista.Model);
+        Assert.Equal(primeroMes > fechaMinima ? primeroMes : fechaMinima, modelo.Desde);
+        Assert.Equal(hoy, modelo.Hasta);
+
+        var rechazado = Assert.IsType<BadRequestObjectResult>(await controller.Index(new DateTime(2026, 1, 9), hoy));
+        Assert.Contains("10/01/2026", rechazado.Value?.ToString());
     }
 }

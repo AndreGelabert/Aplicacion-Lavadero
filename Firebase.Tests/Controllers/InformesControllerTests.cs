@@ -95,8 +95,8 @@ public class InformesControllerTests
             if (formato == "excel")
             {
                 using var libro = new ClosedXML.Excel.XLWorkbook(new MemoryStream(bytes));
-                Assert.Equal("orden-42", libro.Worksheet(1).Cell(3, 1).GetString());
-                Assert.Equal(2.5, libro.Worksheet(1).Cell(3, 4).GetDouble());
+                Assert.Equal("orden-42", libro.Worksheet(1).Cell(6, 1).GetString());
+                Assert.Equal(2.5, libro.Worksheet(1).Cell(6, 4).GetDouble());
             }
             else Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
         }
@@ -106,7 +106,7 @@ public class InformesControllerTests
         var exportacionGrande = await Export("admin", tokenGrande, "excel");
         Assert.Equal(HttpStatusCode.OK, exportacionGrande.StatusCode);
         using (var libroGrande = new ClosedXML.Excel.XLWorkbook(new MemoryStream(await exportacionGrande.Content.ReadAsByteArrayAsync())))
-            Assert.Equal("orden-49999", libroGrande.Worksheet(1).Cell(50002, 1).GetString());
+            Assert.Equal("orden-49999", libroGrande.Worksheet(1).Cell(50005, 1).GetString());
         var demanda = protector.Protect(JsonSerializer.Serialize(new InformeVista { Tipo = "demanda", Demanda = new([new("p", "Paquete", 2)], [new("s", "Servicio", 3)], 1, 0, 0, 0, 0) }), TimeSpan.FromMinutes(20));
         using (var response = await Export("admin", demanda, "excel"))
         {

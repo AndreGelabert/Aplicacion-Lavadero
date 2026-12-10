@@ -8,7 +8,7 @@ public record EstadisticasOperativas(int Realizados, int Parciales, int Finaliza
     int TurnosCancelados, int TurnosAusentes, int TurnosEstadoDesconocido, int TurnosSinFechaValida, int ProximosTurnos);
 
 public record DemandaItem(string Id, string Nombre, int Cantidad);
-public record DemandaDetalle(string LavadoId, string Categoria, string ItemId, int Cantidad);
+public record DemandaDetalle(string LavadoId, string Categoria, string ItemId, int Cantidad, string? ItemNombre = null, string? ClienteNombre = null, string? VehiculoDescripcion = null);
 public record DemandaPanel(DemandaItem[] Paquetes, DemandaItem[] Servicios, int ServiciosSinId, int EstadosDesconocidos, int FinalizadosSinFecha, int LavadosSinServicios, int PaquetesAmbiguos)
 {
     public DemandaDetalle[] Detalle { get; init; } = Array.Empty<DemandaDetalle>();
@@ -25,23 +25,52 @@ public static class EstadisticasCalculo
     private static bool Finalizado(Lavado lavado) => lavado.Estado is "Realizado" or "RealizadoParcialmente";
     private static bool EnPeriodo(DateTime fecha, DateTime desde, DateTime hasta) => FechaUtc(fecha) && fecha >= desde && fecha < hasta;
 
+    public static string NormalizarMedioPago(string? medio)
+    {
+        if (string.IsNullOrWhiteSpace(medio))
+            return "Desconocido";
+
+        return medio.Trim().ToLowerInvariant() switch
+        {
+            "efectivo" => "Efectivo",
+            "tarjeta de débito" or "tarjeta de debito" or "tarjetadebito" or "débito" or "debito" => "Tarjeta de Débito",
+            "tarjeta de crédito" or "tarjeta de credito" or "tarjetacredito" or "crédito" or "credito" => "Tarjeta de Crédito",
+            "transferencia bancaria" or "transferencia" => "Transferencia Bancaria",
+            "mercadopago" or "mercado pago" or "qr" => "MercadoPago",
+            "otro" => "Otro",
+            _ => "Desconocido"
+        };
+    }
+
     public static DemandaPanel Demanda(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta)
+        => Demanda(lavados, desde, hasta, null);
+
+    public static DemandaPanel Demanda(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta, IReadOnlyDictionary<string, Vehiculo>? vehiculos)
     {
         var finalizados = lavados.Where(Finalizado).ToArray();
         var cohorte = finalizados.Where(l => l.TiempoFinalizacion.HasValue && EnPeriodo(l.TiempoFinalizacion.Value, desde, hasta)).ToArray();
         var entradas = cohorte.SelectMany(l => l.Servicios ?? new()).ToArray();
         var realizados = entradas.Where(s => s.Estado is "Realizado" or "RealizadoParcialmente").ToArray();
         var servicios = realizados.Where(s => !string.IsNullOrWhiteSpace(s.ServicioId)).GroupBy(s => s.ServicioId, StringComparer.Ordinal)
-            .Select(g => new DemandaItem(g.Key, g.Select(s => s.ServicioNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
+            .Select(g => new DemandaItem(g.Key, g.Select(s => s.ServicioNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Nombre, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
         var paquetes = cohorte.SelectMany(l => (l.Servicios ?? new()).Where(s => !string.IsNullOrWhiteSpace(s.PaqueteId)).GroupBy(s => s.PaqueteId!, StringComparer.Ordinal).Select(g => new { Id = g.Key, Nombre = g.Select(s => s.PaqueteNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key }))
-            .GroupBy(p => p.Id, StringComparer.Ordinal).Select(g => new DemandaItem(g.Key, g.First().Nombre, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
+            .GroupBy(p => p.Id, StringComparer.Ordinal).Select(g => new DemandaItem(g.Key, g.First().Nombre, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Nombre, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
         var detalle = cohorte.SelectMany(l =>
-            (l.Servicios ?? new()).Where(s => !string.IsNullOrWhiteSpace(s.PaqueteId))
-                .Select(s => s.PaqueteId!).Distinct(StringComparer.Ordinal)
-                .Select(id => new DemandaDetalle(l.Id, "Paquete", id, 1))
-                .Concat((l.Servicios ?? new()).Where(s => s.Estado is "Realizado" or "RealizadoParcialmente")
-                    .Where(s => !string.IsNullOrWhiteSpace(s.ServicioId))
-                    .Select(s => new DemandaDetalle(l.Id, "Servicio", s.ServicioId, 1)))).ToArray();
+        {
+            Vehiculo? vehiculo = null;
+            if (vehiculos != null && !string.IsNullOrWhiteSpace(l.VehiculoId))
+                vehiculos.TryGetValue(l.VehiculoId, out vehiculo);
+            var vehiculoDesc = ReporteFormatoHelper.FormatearVehiculo(vehiculo, l.VehiculoPatente, l.TipoVehiculo);
+            var clienteNombre = string.IsNullOrWhiteSpace(l.ClienteNombre) ? "Cliente desconocido" : l.ClienteNombre;
+            var listaServicios = l.Servicios ?? new();
+            var paquetesLavado = listaServicios.Where(s => !string.IsNullOrWhiteSpace(s.PaqueteId))
+                .GroupBy(s => s.PaqueteId!, StringComparer.Ordinal)
+                .Select(g => new DemandaDetalle(l.Id, "Paquete", g.Key, 1, g.Select(x => x.PaqueteNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key, clienteNombre, vehiculoDesc));
+            var serviciosLavado = listaServicios.Where(s => s.Estado is "Realizado" or "RealizadoParcialmente")
+                .Where(s => !string.IsNullOrWhiteSpace(s.ServicioId))
+                .Select(s => new DemandaDetalle(l.Id, "Servicio", s.ServicioId, 1, string.IsNullOrWhiteSpace(s.ServicioNombre) ? s.ServicioId : s.ServicioNombre, clienteNombre, vehiculoDesc));
+            return paquetesLavado.Concat(serviciosLavado);
+        }).ToArray();
         return new(paquetes, servicios, realizados.Count(s => string.IsNullOrWhiteSpace(s.ServicioId)), entradas.Count(s => s.Estado is not ("Realizado" or "RealizadoParcialmente" or "Cancelado")), finalizados.Count(l => !l.TiempoFinalizacion.HasValue || !FechaUtc(l.TiempoFinalizacion.Value)), cohorte.Count(l => l.Servicios == null || l.Servicios.Count == 0), entradas.Count(s => string.IsNullOrWhiteSpace(s.PaqueteId) && !string.IsNullOrWhiteSpace(s.PaqueteNombre))) { Detalle = detalle };
     }
 
@@ -57,16 +86,15 @@ public static class EstadisticasCalculo
         var duplicados = pagos.Where(p => !string.IsNullOrWhiteSpace(p.Id)).GroupBy(p => p.Id, StringComparer.Ordinal)
             .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
         bool Anomalo(DetallePago p) => string.IsNullOrWhiteSpace(p.Id) || duplicados.Contains(p.Id) || p.Monto <= 0;
-        string Medio(DetallePago p) => p.MedioPago is "Efectivo" or "TarjetaDebito" or "TarjetaCredito" or "Transferencia" or "MercadoPago" ? p.MedioPago : "Desconocido";
+        string Medio(DetallePago p) => NormalizarMedioPago(p.MedioPago);
         var periodo = pagos.Where(p => EnPeriodo(p.Fecha, desde, hasta)).ToArray();
         var porDia = periodo.GroupBy(p => DiaArgentina(p.Fecha)).OrderBy(g => g.Key)
             .Select(g => new CobrosDia(g.Key, g.Count(), g.Any(Anomalo) ? null : g.Sum(p => p.Monto))).ToArray();
-        var porMedio = periodo.GroupBy(Medio).OrderBy(g => g.Key, StringComparer.Ordinal)
+        var porMedio = periodo.GroupBy(Medio).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal)
             .Select(g => new CobrosMedio(g.Key, g.Count(), g.Any(Anomalo) ? null : g.Sum(p => p.Monto))).ToArray();
         var cohorte = lista.Where(l => Finalizado(l) && l.TiempoFinalizacion.HasValue && EnPeriodo(l.TiempoFinalizacion.Value, desde, hasta)).ToArray();
         var pagosCohorte = cohorte.SelectMany(l => l.Pago?.Pagos ?? new()).ToArray();
-        // La lista vacía predeterminada no acredita ausencia histórica de pagos.
-        decimal? promedio = cohorte.Length == 0 || cohorte.Any(l => l.Pago?.Pagos == null || l.Pago.Pagos.Count == 0) ||
+        decimal? promedio = cohorte.Length == 0 ||
             pagosCohorte.Any(p => !FechaUtc(p.Fecha) || (p.Fecha <= ahora && Anomalo(p))) ? null :
             pagosCohorte.Where(p => p.Fecha <= ahora).Sum(p => p.Monto) / cohorte.Length;
         return new(porDia, porMedio, pagos.Count(p => !FechaUtc(p.Fecha)), periodo.Count(Anomalo), promedio, ahora);

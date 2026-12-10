@@ -70,8 +70,12 @@ public class EstadisticasPanelTests
         Assert.Equal(0m, vacio.ComparacionCobros.Anterior);
         Assert.Null(vacio.ComparacionCobros.Porcentaje);
         var faltante = Calcular(new Lavado { Id = "a", ClienteId = "c", VehiculoId = "v", Estado = "Pendiente" });
-        Assert.Null(faltante.ComparacionCobros!.Actual);
-        Assert.Null(faltante.ComparacionCobros.Anterior);
+        Assert.Equal(0m, faltante.ComparacionCobros!.Actual);
+        Assert.Equal(0m, faltante.ComparacionCobros.Anterior);
+        var conPagosYPendiente = Calcular(
+            new Lavado { Id = "a", ClienteId = "c", VehiculoId = "v", Estado = "Pendiente" },
+            new Lavado { Id = "b", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = desde, Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "p1", Fecha = desde, Monto = 150m, MedioPago = "Tarjeta de Débito" } } } });
+        Assert.Equal(150m, conPagosYPendiente.ComparacionCobros!.Actual);
         var invalida = Calcular(new Lavado { Id = "a", ClienteId = "c", VehiculoId = "v", Estado = "Realizado", TiempoFinalizacion = null, Pago = new PagoLavado { Pagos = new() { new DetallePago { Id = "p", Fecha = desde, Monto = 10 } } } });
         Assert.Null(invalida.ComparacionFinalizados!.Actual);
         Assert.Null(invalida.ComparacionFinalizados.Anterior);
@@ -126,7 +130,7 @@ public class EstadisticasPanelTests
             d => { Assert.Equal(new DateTime(2025, 1, 2), d.Fecha); Assert.Null(d.Monto); });
         Assert.Collection(panel.CobrosGraficos.PorMedio,
             m => { Assert.Equal("Efectivo", m.Medio); Assert.Null(m.Monto); },
-            m => { Assert.Equal("Transferencia", m.Medio); Assert.Equal(20m, m.Monto); });
+            m => { Assert.Equal("Transferencia Bancaria", m.Medio); Assert.Equal(20m, m.Monto); });
         Assert.Null(panel.CobrosGraficos.PromedioFinalizados);
         var operativo = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(2), desde.AddDays(3), false);
         Assert.Null(operativo.CobrosGraficos);
@@ -483,5 +487,48 @@ public class EstadisticasPanelTests
 
         Assert.NotNull(ok);
         Assert.Null(discrepancia);
+    }
+
+    [Fact]
+    public void CalculaFechaMinimaDisponibleYEnriqueceVehiculosEnOperacionActual()
+    {
+        var ahora = new DateTime(2026, 12, 9, 15, 0, 0, DateTimeKind.Utc);
+        var vehiculos = new Dictionary<string, Vehiculo>
+        {
+            ["v1"] = new() { Id = "v1", TipoVehiculo = "Auto", Marca = "Renault", Modelo = "Kwid", Color = "Rojo", Patente = "AD582IF" }
+        };
+        var lavados = new[]
+        {
+            new Lavado { Id = "l1", Estado = "EnProceso", ClienteId = "c1", ClienteNombre = "Ruben Angel Viera", VehiculoId = "v1", VehiculoPatente = "AD582IF", FechaCreacion = new DateTime(2026, 11, 17, 4, 0, 0, DateTimeKind.Utc) }
+        };
+        var turnos = new[]
+        {
+            new Turno { Id = "t1", Estado = "Pendiente", ClienteNombre = "Ana", InicioUtc = ahora.AddHours(2), Vehiculos = [new VehiculoEnTurno { VehiculoId = "v1" }] }
+        };
+        var movimientos = new[]
+        {
+            new MovimientoStock { InsumoId = "i1", Fecha = new DateTime(2026, 11, 10, 2, 0, 0, DateTimeKind.Utc), Cantidad = 5, SaldoResultante = 5 } // 09/11 23:00 ART
+        };
+
+        var panel = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), movimientos, turnos, ahora.AddDays(-5), ahora.AddDays(1), ahora, false, vehiculos);
+
+        Assert.Equal(new DateTime(2026, 11, 9), panel.FechaMinimaDisponible);
+        Assert.Equal("Renault Kwid Rojo - AD582IF", Assert.Single(panel.LavadosActuales).VehiculoDescripcion);
+        Assert.Equal("Renault Kwid Rojo - AD582IF", Assert.Single(panel.TurnosHoy).VehiculoDescripcion);
+    }
+
+    [Fact]
+    public void RotacionConservaUnidadDeMedidaDelInsumo()
+    {
+        var desde = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var panel = EstadisticasPanel.Calcular(
+            Array.Empty<Lavado>(),
+            new[] { new Insumo { Id = "a", Nombre = "Shampoo", UnidadMedida = "litros", StockActual = 10m } },
+            Array.Empty<MovimientoStock>(),
+            desde,
+            desde.AddDays(1));
+        var rotacion = Assert.Single(panel.Rotaciones);
+        Assert.Equal("litros", rotacion.UnidadMedida);
+        Assert.Equal(0m, rotacion.Valor);
     }
 }

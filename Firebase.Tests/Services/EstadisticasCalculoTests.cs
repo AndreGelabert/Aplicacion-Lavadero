@@ -24,7 +24,7 @@ public class EstadisticasCalculoTests
         Assert.Equal(corte, resultado.CorteUtc);
         Assert.Equal(900m, Assert.Single(resultado.PorDia).Monto);
         lavados[1].Pago = null!;
-        Assert.Null(EstadisticasCalculo.CobrosGraficos(lavados, desde, desde.AddDays(1), corte).PromedioFinalizados);
+        Assert.Equal(20m, EstadisticasCalculo.CobrosGraficos(lavados, desde, desde.AddDays(1), corte).PromedioFinalizados);
         Assert.Null(EstadisticasCalculo.CobrosGraficos(Array.Empty<Lavado>(), desde, desde.AddDays(1), corte).PromedioFinalizados);
     }
 
@@ -33,8 +33,8 @@ public class EstadisticasCalculoTests
     {
         var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
         var pagos = new[] {
-            new DetallePago { Id = "repetido", Monto = 1, Fecha = desde, MedioPago = "otro" },
-            new DetallePago { Id = "repetido", Monto = 2, Fecha = desde.AddDays(2), MedioPago = "otro" },
+            new DetallePago { Id = "repetido", Monto = 1, Fecha = desde, MedioPago = "MedioDesconocido" },
+            new DetallePago { Id = "repetido", Monto = 2, Fecha = desde.AddDays(2), MedioPago = "MedioDesconocido" },
             new DetallePago { Id = "", Monto = 3, Fecha = desde, MedioPago = "Efectivo" },
             new DetallePago { Id = "fecha", Monto = 4, Fecha = default }
         };
@@ -43,6 +43,24 @@ public class EstadisticasCalculoTests
         Assert.Equal(2, r.Anomalias);
         Assert.Equal(1, r.FechasInvalidas);
         Assert.Contains(r.PorMedio, m => m.Medio == "Desconocido" && m.Monto == null);
+    }
+
+    [Theory]
+    [InlineData("Efectivo", "Efectivo")]
+    [InlineData("Tarjeta de Débito", "Tarjeta de Débito")]
+    [InlineData("TarjetaDebito", "Tarjeta de Débito")]
+    [InlineData("Tarjeta de Crédito", "Tarjeta de Crédito")]
+    [InlineData("TarjetaCredito", "Tarjeta de Crédito")]
+    [InlineData("Transferencia Bancaria", "Transferencia Bancaria")]
+    [InlineData("Transferencia", "Transferencia Bancaria")]
+    [InlineData("MercadoPago", "MercadoPago")]
+    [InlineData("QR", "MercadoPago")]
+    [InlineData("Otro", "Otro")]
+    [InlineData("", "Desconocido")]
+    [InlineData("CriptoInexistente", "Desconocido")]
+    public void NormalizarMedioPagoReconoceCanonicosYAlias(string entrada, string esperado)
+    {
+        Assert.Equal(esperado, EstadisticasCalculo.NormalizarMedioPago(entrada));
     }
 
     [Fact]

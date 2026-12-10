@@ -4,6 +4,7 @@ using Firebase.Utils;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.DataProtection;
+using System.Security.Claims;
 using System.Text.Json;
 
 [Authorize(Roles = "Administrador")]
@@ -13,12 +14,14 @@ public class InformesController : Controller
     private readonly IDataProtectionProvider? proteccion;
     private readonly ExportacionInformesService? exportacion;
     private readonly ILogger<InformesController>? logger;
-    public InformesController(InformesService informes, IDataProtectionProvider? proteccion = null, ExportacionInformesService? exportacion = null, ILogger<InformesController>? logger = null)
+    private readonly ConfiguracionService? configuracion;
+    public InformesController(InformesService informes, IDataProtectionProvider? proteccion = null, ExportacionInformesService? exportacion = null, ILogger<InformesController>? logger = null, ConfiguracionService? configuracion = null)
     {
         this.informes = informes;
         this.proteccion = proteccion;
         this.exportacion = exportacion;
         this.logger = logger;
+        this.configuracion = configuracion;
     }
 
     [HttpGet]
@@ -28,17 +31,33 @@ public class InformesController : Controller
         if (tipo != "consumo" && tipo != "inventario" && tipo != "desvios" && tipo != "lavados" && tipo != "visitas" && tipo != "pagos" && tipo != "agenda" && tipo != "demanda") return BadRequest("Tipo de informe no válido.");
         if (!ModelState.IsValid) return BadRequest("Rango de fechas no válido.");
         var hoy = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneHelper.ArgentinaZone).Date;
-        var inicio = (desde ?? hoy.AddDays(-29)).Date;
+        var inicio = (desde ?? new DateTime(hoy.Year, hoy.Month, 1)).Date;
         var fin = (hasta ?? hoy).Date;
         if (inicio > fin || fin == DateTime.MaxValue.Date) return BadRequest("Rango de fechas no válido.");
         var resultado = await informes.Obtener(tipo,
             TimeZoneInfo.ConvertTimeToUtc(inicio, TimeZoneHelper.ArgentinaZone),
             TimeZoneInfo.ConvertTimeToUtc(fin.AddDays(1), TimeZoneHelper.ArgentinaZone));
+        if (desde.HasValue && resultado.FechaMinimaDisponible.HasValue && inicio < resultado.FechaMinimaDisponible.Value)
+            return BadRequest($"No existen registros anteriores al {resultado.FechaMinimaDisponible.Value:dd/MM/yyyy}.");
+        if (!desde.HasValue && resultado.FechaMinimaDisponible.HasValue && inicio < resultado.FechaMinimaDisponible.Value && resultado.FechaMinimaDisponible.Value <= fin)
+            inicio = resultado.FechaMinimaDisponible.Value;
         resultado.Desde = inicio;
         resultado.Hasta = fin;
+        resultado.HoyArgentina = hoy;
+        if (configuracion != null)
+        {
+            var cfg = await configuracion.ObtenerConfiguracion();
+            if (!string.IsNullOrWhiteSpace(cfg?.NombreLavadero))
+                resultado.NombreLavadero = cfg.NombreLavadero;
+        }
+        resultado.GeneradoPor = User.FindFirst(ClaimTypes.Name)?.Value
+            ?? User.FindFirst(ClaimTypes.Email)?.Value
+            ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? "Administrador";
+        resultado.GeneradoEnUtc = DateTime.UtcNow;
         if (proteccion != null)
         {
-            var identidad = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var identidad = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (!string.IsNullOrWhiteSpace(identidad))
                 resultado.ExportacionToken = proteccion.CreateProtector("Informes.Exportacion", identidad).ToTimeLimitedDataProtector().Protect(JsonSerializer.Serialize(resultado), TimeSpan.FromMinutes(20));
         }
