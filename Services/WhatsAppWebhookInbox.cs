@@ -57,11 +57,10 @@ internal static class WhatsAppWebhookInbox
             if (snapshot.Exists)
             {
                 var data = snapshot.ToDictionary();
-                if (data.Count != 6 || !data.TryGetValue("Account", out var a) || a is not string storedAccount || storedAccount != account ||
+                if (!ValidScopedLifecycle(data) || !data.TryGetValue("Account", out var a) || a is not string storedAccount || storedAccount != account ||
                     !data.TryGetValue("Id", out var id) || id is not string storedId || storedId != messageId ||
                     !data.TryGetValue("Sender", out var s) || s is not string storedSender || !ValidId(storedSender) ||
                     !data.TryGetValue("Payload", out var p) || p is not string storedPayload || !ValidPayload(storedPayload) ||
-                    !data.TryGetValue("State", out var state) || state is not string status || status != "Pending" ||
                     !data.TryGetValue("Sequence", out var seq) || seq is not long sequence || sequence <= 0)
                     return new Registration(Result.Corrupt, null);
                 return storedSender == sender && storedPayload == payload
@@ -72,9 +71,10 @@ internal static class WhatsAppWebhookInbox
             if (counter.Exists)
             {
                 var data = counter.ToDictionary();
-                if (data.Count != 3 || !data.TryGetValue("Account", out var a) || a is not string storedAccount || storedAccount != account ||
+                if ((data.Count != 3 && data.Count != 4) || !data.TryGetValue("Account", out var a) || a is not string storedAccount || storedAccount != account ||
                     !data.TryGetValue("Sender", out var s) || s is not string storedSender || storedSender != sender ||
-                    !data.TryGetValue("Sequence", out var seq) || seq is not long value || value <= 0)
+                    !data.TryGetValue("Sequence", out var seq) || seq is not long value || value <= 0 ||
+                    (data.Count == 4 && (!data.TryGetValue("Head", out var h) || h is not long head || head <= 0 || head - 1 > value)))
                     return new Registration(Result.Corrupt, null);
                 previous = value;
             }
@@ -85,8 +85,84 @@ internal static class WhatsAppWebhookInbox
                 return new Registration(Result.Corrupt, null);
             var next = checked(previous + 1);
             tx.Create(message, new Dictionary<string, object> { ["Account"] = account, ["Sender"] = sender, ["Id"] = messageId, ["Payload"] = payload, ["State"] = "Pending", ["Sequence"] = next });
-            tx.Set(conversation, new Dictionary<string, object> { ["Account"] = account, ["Sender"] = sender, ["Sequence"] = next });
+            if (counter.Exists) tx.Update(conversation, new Dictionary<string, object> { ["Sequence"] = next });
+            else tx.Create(conversation, new Dictionary<string, object> { ["Account"] = account, ["Sender"] = sender, ["Sequence"] = next });
             return new Registration(Result.Created, next);
+        });
+    }
+
+    private static bool ValidScopedLifecycle(Dictionary<string, object> data)
+    {
+        if (!data.TryGetValue("State", out var value) || value is not string state) return false;
+        if (state == "Pending") return data.Count == 6;
+        return (state == "Claimed" || state == "Completed") && data.Count == 9 &&
+            data.TryGetValue("Token", out var t) && t is string token && token.Length == 64 && token.All(Uri.IsHexDigit) &&
+            data.TryGetValue("Generation", out var g) && g is long generation && generation > 0 &&
+            data.TryGetValue("LeaseExpiry", out var e) && e is Timestamp;
+    }
+
+    internal static Task<Lease?> ClaimScoped(FirestoreDb db, string account, string sender, string id, DateTime now, DateTime expiry)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!ValidId(account) || !ValidId(sender) || !ValidId(id) || now.Kind != DateTimeKind.Utc || expiry.Kind != DateTimeKind.Utc || expiry <= now)
+            throw new ArgumentException("Invalid inbox claim.");
+        var message = db.Collection("whatsapp_inbox_scoped").Document(ScopedKey(account, id));
+        var conversation = db.Collection("whatsapp_inbox_conversations").Document(ScopedKey(account, sender));
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        return db.RunTransactionAsync<Lease?>(async tx =>
+        {
+            var counter = await tx.GetSnapshotAsync(conversation);
+            var snapshot = await tx.GetSnapshotAsync(message);
+            if (!counter.Exists || !snapshot.Exists) return null;
+            var data = snapshot.ToDictionary();
+            if (!ValidScopedLifecycle(data) || !data.TryGetValue("Account", out var a) || !Equals(a, account) ||
+                !data.TryGetValue("Sender", out var s) || !Equals(s, sender) || !data.TryGetValue("Id", out var i) || !Equals(i, id) ||
+                !data.TryGetValue("Sequence", out var q) || q is not long sequence || sequence <= 0 ||
+                !data.TryGetValue("Payload", out var p) || p is not string payload || !ValidPayload(payload))
+                throw new InvalidOperationException("Corrupt inbox message.");
+            var c = counter.ToDictionary();
+            if (!c.TryGetValue("Account", out var ca) || !Equals(ca, account) || !c.TryGetValue("Sender", out var cs) || !Equals(cs, sender) ||
+                !c.TryGetValue("Sequence", out var max) || max is not long highest || highest < sequence ||
+                (c.Count != 3 && c.Count != 4) || (c.Count == 4 && (!c.TryGetValue("Head", out var h) || h is not long n || n <= 0 || n - 1 > highest)))
+                throw new InvalidOperationException("Corrupt inbox conversation.");
+            var head = c.Count == 3 ? 1L : (long)c["Head"];
+            if (sequence != head) return null;
+            var state = (string)data["State"];
+            if (state == "Completed" || (state == "Claimed" && ((Timestamp)data["LeaseExpiry"]).ToDateTime() > now)) return null;
+            var generation = state == "Pending" ? 1 : checked((long)data["Generation"] + 1);
+            tx.Update(message, new Dictionary<string, object> { ["State"] = "Claimed", ["Token"] = token, ["Generation"] = generation, ["LeaseExpiry"] = Timestamp.FromDateTime(expiry) });
+            return new Lease(token, generation);
+        });
+    }
+
+    internal static Task<bool> CompleteScoped(FirestoreDb db, string account, string sender, string id, string token, long generation, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!ValidId(account) || !ValidId(sender) || !ValidId(id) || string.IsNullOrEmpty(token) || generation <= 0 || now.Kind != DateTimeKind.Utc)
+            throw new ArgumentException("Invalid inbox completion.");
+        var message = db.Collection("whatsapp_inbox_scoped").Document(ScopedKey(account, id));
+        var conversation = db.Collection("whatsapp_inbox_conversations").Document(ScopedKey(account, sender));
+        return db.RunTransactionAsync(async tx =>
+        {
+            var counter = await tx.GetSnapshotAsync(conversation);
+            var snapshot = await tx.GetSnapshotAsync(message);
+            if (!counter.Exists || !snapshot.Exists) return false;
+            var data = snapshot.ToDictionary();
+            var c = counter.ToDictionary();
+            if (!ValidScopedLifecycle(data) || !data.TryGetValue("Account", out var a) || !Equals(a, account) ||
+                !data.TryGetValue("Sender", out var s) || !Equals(s, sender) || !data.TryGetValue("Id", out var i) || !Equals(i, id) ||
+                !data.TryGetValue("Payload", out var p) || p is not string payload || !ValidPayload(payload) ||
+                !data.TryGetValue("Sequence", out var q) || q is not long sequence || sequence <= 0 ||
+                !c.TryGetValue("Account", out var ca) || !Equals(ca, account) || !c.TryGetValue("Sender", out var cs) || !Equals(cs, sender) ||
+                !c.TryGetValue("Sequence", out var max) || max is not long highest || highest < sequence ||
+                (c.Count != 3 && c.Count != 4) || (c.Count == 4 && (!c.TryGetValue("Head", out var h) || h is not long n || n <= 0 || n - 1 > highest)))
+                throw new InvalidOperationException("Corrupt inbox conversation or message.");
+            var head = c.Count == 3 ? 1L : (long)c["Head"];
+            if (sequence != head || (string)data["State"] != "Claimed" || (string)data["Token"] != token || (long)data["Generation"] != generation ||
+                ((Timestamp)data["LeaseExpiry"]).ToDateTime() <= now) return false;
+            tx.Update(message, new Dictionary<string, object> { ["State"] = "Completed" });
+            tx.Update(conversation, new Dictionary<string, object> { ["Head"] = checked(head + 1) });
+            return true;
         });
     }
 

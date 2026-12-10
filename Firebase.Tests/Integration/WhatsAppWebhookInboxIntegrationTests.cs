@@ -12,6 +12,93 @@ public class WhatsAppWebhookInboxIntegrationTests
     private static DocumentReference Doc(FirestoreDb db, string id) => db.Collection("whatsapp_inbox").Document(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))));
 
     [LocalFirestoreFact]
+    public async Task ScopedHeadClaimsRecoverAndFenceCompletion()
+    {
+        var db = Setup();
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "two", "p2");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "other", "three", "p3");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "b", "s", "four", "p4");
+        var claims = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now.AddMinutes(1))));
+        var first = Assert.Single(claims.Where(x => x != null))!;
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "two", now, now.AddMinutes(1)));
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "a", "other", "three", now, now.AddMinutes(1)));
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "b", "s", "four", now, now.AddMinutes(1)));
+        Assert.Equal(WhatsAppWebhookInbox.Result.Duplicate, (await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1")).Result);
+        var restarted = new FirestoreDbBuilder { ProjectId = db.ProjectId, EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var second = await WhatsAppWebhookInbox.ClaimScoped(restarted, "a", "s", "one", now.AddMinutes(1), now.AddMinutes(2));
+        Assert.NotNull(second);
+        Assert.True(second!.Generation > first.Generation);
+        Assert.NotEqual(first.Token, second.Token);
+        Assert.False(await WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", first.Token, first.Generation, now.AddMinutes(1)));
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "two", now.AddMinutes(1), now.AddMinutes(2)));
+        Assert.True(await WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", second.Token, second.Generation, now.AddMinutes(1)));
+        Assert.Equal(WhatsAppWebhookInbox.Result.Duplicate, (await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1")).Result);
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(restarted, "a", "s", "two", now.AddMinutes(1), now.AddMinutes(2)));
+        Assert.Equal(3L, (await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "five", "p5")).Sequence);
+    }
+
+    [LocalFirestoreFact]
+    public async Task ScopedRegistrationPreservesHeadAndRestartedSequence()
+    {
+        var db = Setup();
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1");
+        var lease = await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now.AddMinutes(1));
+        Assert.NotNull(lease);
+        Assert.Equal(WhatsAppWebhookInbox.Result.Duplicate, (await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1")).Result);
+        Assert.Equal(2L, (await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "two", "p2")).Sequence);
+        var restarted = new FirestoreDbBuilder { ProjectId = db.ProjectId, EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(restarted, "a", "s", "two", now, now.AddMinutes(1)));
+        Assert.True(await WhatsAppWebhookInbox.CompleteScoped(restarted, "a", "s", "one", lease!.Token, lease.Generation, now));
+        Assert.Equal(WhatsAppWebhookInbox.Result.Duplicate, (await WhatsAppWebhookInbox.RegisterScoped(restarted, "a", "s", "one", "p1")).Result);
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(restarted, "a", "s", "one", now.AddMinutes(2), now.AddMinutes(3)));
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(restarted, "a", "s", "two", now, now.AddMinutes(1)));
+        Assert.Equal(3L, (await WhatsAppWebhookInbox.RegisterScoped(restarted, "a", "s", "three", "p3")).Sequence);
+    }
+
+    [LocalFirestoreFact]
+    public async Task ScopedInvalidClaimsAndCompletionsLeaveStateUntouched()
+    {
+        var db = Setup();
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "two", "p2");
+        var lease = await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now.AddMinutes(1));
+        Assert.NotNull(lease);
+        var messages = (await db.Collection("whatsapp_inbox_scoped").GetSnapshotAsync()).Documents;
+        var counter = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents);
+        await Assert.ThrowsAsync<ArgumentException>(() => WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now));
+        await Assert.ThrowsAsync<ArgumentException>(() => WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", "", 1, now));
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "two", now, now.AddMinutes(1)));
+        Assert.False(await WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", "wrong", lease!.Generation, now));
+        Assert.False(await WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", lease.Token, lease.Generation + 1, now));
+        Assert.False(await WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", lease.Token, lease.Generation, now.AddMinutes(1)));
+        foreach (var message in messages) Assert.Equal(message.UpdateTime, (await message.Reference.GetSnapshotAsync()).UpdateTime);
+        Assert.Equal(counter.UpdateTime, (await counter.Reference.GetSnapshotAsync()).UpdateTime);
+        Assert.True(await WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", lease.Token, lease.Generation, now));
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "two", now, now.AddMinutes(1)));
+    }
+
+    [LocalFirestoreFact]
+    public async Task ScopedCorruptHeadFailsClosedForRegistrationClaimAndCompletion()
+    {
+        var db = Setup();
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1");
+        var lease = await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now.AddMinutes(1));
+        var counter = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents).Reference;
+        await counter.UpdateAsync("Head", 3L);
+        var before = await counter.GetSnapshotAsync();
+        Assert.Equal(WhatsAppWebhookInbox.Result.Corrupt, (await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "two", "p2")).Result);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now.AddMinutes(1)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", lease!.Token, lease.Generation, now));
+        Assert.Equal(before.UpdateTime, (await counter.GetSnapshotAsync()).UpdateTime);
+        Assert.Single((await db.Collection("whatsapp_inbox_scoped").GetSnapshotAsync()).Documents);
+    }
+
+    [LocalFirestoreFact]
     public async Task ScopedRegistrationSequencesAreAtomicAndIsolated()
     {
         var db = Setup();
