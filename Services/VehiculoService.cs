@@ -487,17 +487,37 @@ public class VehiculoService
     public async Task<bool> DesvincularClienteDeVehiculo(string vehiculoId, string clienteId)
     {
         if (string.IsNullOrWhiteSpace(vehiculoId) || string.IsNullOrWhiteSpace(clienteId)) return false;
-        var vehiculoRef = _firestore.Collection("vehiculos").Document(vehiculoId);
-        var clienteRef = _firestore.Collection("clientes").Document(clienteId);
         return await _firestore.RunTransactionAsync(async tx =>
         {
+            var plan = await ReadVehicleUnlink(tx, vehiculoId, clienteId);
+            if (plan == null) return false;
+            StageVehicleUnlink(tx, plan);
+            return true;
+        });
+    }
+
+    internal sealed class PreparedVehicleUnlink
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference vehicleRef, clientRef;
+        private readonly Vehiculo vehicle;
+        private readonly string vehicleId;
+        private bool used;
+        private PreparedVehicleUnlink(Transaction tx, DocumentReference vehicleRef, DocumentReference clientRef, Vehiculo vehicle, string vehicleId)
+        { transaction = tx; this.vehicleRef = vehicleRef; this.clientRef = clientRef; this.vehicle = vehicle; this.vehicleId = vehicleId; }
+
+        internal static async Task<PreparedVehicleUnlink?> Read(VehiculoService service, Transaction tx, string vehiculoId, string clienteId)
+        {
+            if (string.IsNullOrWhiteSpace(vehiculoId) || string.IsNullOrWhiteSpace(clienteId)) return null;
+            var vehiculoRef = service._firestore.Collection("vehiculos").Document(vehiculoId);
+            var clienteRef = service._firestore.Collection("clientes").Document(clienteId);
             var vehiculoSnapshot = await tx.GetSnapshotAsync(vehiculoRef);
             var clienteSnapshot = await tx.GetSnapshotAsync(clienteRef);
-            if (!vehiculoSnapshot.Exists || !clienteSnapshot.Exists) return false;
+            if (!vehiculoSnapshot.Exists || !clienteSnapshot.Exists) return null;
             var vehiculo = vehiculoSnapshot.ConvertTo<Vehiculo>();
-            if (vehiculo.ClienteId != clienteId && !(vehiculo.ClientesIds?.Contains(clienteId) ?? false)) return false;
+            if (vehiculo.ClienteId != clienteId && !(vehiculo.ClientesIds?.Contains(clienteId) ?? false)) return null;
             vehiculo.ClientesIds ??= new List<string>();
-            if (vehiculo.ClienteId == clienteId && vehiculo.ClientesIds.Any(id => !string.IsNullOrWhiteSpace(id) && id != clienteId)) return false;
+            if (vehiculo.ClienteId == clienteId && vehiculo.ClientesIds.Any(id => !string.IsNullOrWhiteSpace(id) && id != clienteId)) return null;
             vehiculo.ClientesIds.RemoveAll(id => id == clienteId);
             if (vehiculo.ClienteId == clienteId)
             {
@@ -509,11 +529,21 @@ public class VehiculoService
                 vehiculo.Estado = "Inactivo";
                 vehiculo.ClaveAsociacionHash = null;
             }
-            tx.Set(vehiculoRef, vehiculo);
-            tx.Update(clienteRef, "VehiculosIds", FieldValue.ArrayRemove(vehiculoId));
-            return true;
-        });
+            return new PreparedVehicleUnlink(tx, vehiculoRef, clienteRef, vehiculo, vehiculoId);
+        }
+
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(transaction, tx) || used) throw new InvalidOperationException("Invalid vehicle unlink transaction or already staged.");
+            used = true;
+            tx.Set(vehicleRef, vehicle);
+            tx.Update(clientRef, "VehiculosIds", FieldValue.ArrayRemove(vehicleId));
+        }
     }
+
+    internal Task<PreparedVehicleUnlink?> ReadVehicleUnlink(Transaction tx, string vehicleId, string clientId) =>
+        PreparedVehicleUnlink.Read(this, tx, vehicleId, clientId);
+    internal void StageVehicleUnlink(Transaction tx, PreparedVehicleUnlink plan) => plan.Stage(tx);
 
     // Nuevo método para obtener vehículos disponibles (sin dueño o todos, según necesidad)
     // Para el dropdown de clientes, queremos ver todos, o filtrar.
