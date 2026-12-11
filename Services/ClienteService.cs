@@ -240,6 +240,16 @@ public class ClienteService
     public async Task<bool> GuardarClienteConVehiculos(Cliente cliente, bool crear, List<VinculoWeb> solicitados, List<AuditoriaVehiculo> auditorias, List<AuditoriaCliente> auditoriasCliente, bool conservarExistentes = false, bool permitirReclamarHuerfano = false)
     {
         if (solicitados.Count == 0) return false;
+        var clienteOriginal = cliente;
+        var solicitadosOriginales = solicitados;
+        Cliente CopiarCliente(Cliente c) => new() { Id = c.Id, TipoDocumento = c.TipoDocumento, NumeroDocumento = c.NumeroDocumento, Nombre = c.Nombre, Apellido = c.Apellido, Telefono = c.Telefono, Email = c.Email, Estado = c.Estado, VehiculosIds = c.VehiculosIds?.ToList()!, NotificarPorWhatsApp = c.NotificarPorWhatsApp, NotificarPorEmail = c.NotificarPorEmail };
+        VinculoWeb CopiarVinculo(VinculoWeb x) => new() {
+            Id = x.Id, Patente = x.Patente, Clave = x.Clave, Asociacion = x.Asociacion, NuevaClaveHash = x.NuevaClaveHash, HuerfanoEsperadoId = x.HuerfanoEsperadoId, Color = x.Color, Tipo = x.Tipo,
+            Nuevo = x.Nuevo is { } v ? new Vehiculo { Id = v.Id, Patente = v.Patente, TipoVehiculo = v.TipoVehiculo, Marca = v.Marca, Modelo = v.Modelo, Color = v.Color, ClienteId = v.ClienteId, ClienteNombreCompleto = v.ClienteNombreCompleto, ClientesIds = v.ClientesIds?.ToList()!, ClaveAsociacionHash = v.ClaveAsociacionHash, Estado = v.Estado } : null,
+            Propuesta = x.Propuesta is { } p ? new Firebase.Services.VehicleCatalogueProposal { VehiculoId = p.VehiculoId, TipoVehiculo = p.TipoVehiculo, Marca = p.Marca, MarcaId = p.MarcaId, Modelo = p.Modelo, MarcaManual = p.MarcaManual, ModeloManual = p.ModeloManual, Estado = p.Estado, CreadaEn = p.CreadaEn } : null
+        };
+        cliente = CopiarCliente(cliente);
+        solicitados = solicitados.Select(CopiarVinculo).ToList();
         cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
         var preferenciasWhatsApp = cliente.NotificarPorWhatsApp;
         var preferenciasEmail = cliente.NotificarPorEmail;
@@ -253,12 +263,17 @@ public class ClienteService
             item.Nuevo.ClienteId = cliente.Id;
             item.Nuevo.ClientesIds = new List<string> { cliente.Id };
         }
-        var idsGuardados = new Dictionary<VinculoWeb, string>();
+        var clienteInicial = cliente;
+        var solicitadosIniciales = solicitados;
+        var auditoriasResultado = new List<AuditoriaVehiculo>();
+        var auditoriasClienteResultado = new List<AuditoriaCliente>();
         var guardado = await _firestore.RunTransactionAsync(async tx =>
         {
-            idsGuardados.Clear();
-            auditorias.Clear();
-            auditoriasCliente.Clear();
+            cliente = CopiarCliente(clienteInicial);
+            solicitados = solicitadosIniciales.Select(CopiarVinculo).ToList();
+            var idsGuardados = new Dictionary<VinculoWeb, string>();
+            var auditoriasIntento = new List<AuditoriaVehiculo>();
+            var auditoriasClienteIntento = new List<AuditoriaCliente>();
             var clienteSnapshot = await tx.GetSnapshotAsync(clienteRef);
             if (!crear && !clienteSnapshot.Exists) return false;
             var collection = _firestore.Collection("vehiculos");
@@ -347,7 +362,7 @@ public class ClienteService
                     v.ClienteNombreCompleto = null;
                 }
                 if (string.IsNullOrEmpty(v.ClienteId) && !v.ClientesIds.Any()) { v.Estado = "Inactivo"; v.ClaveAsociacionHash = null; }
-                auditorias.Add(new AuditoriaVehiculo("Vehiculo desvinculado de cliente", v.Id, antesVehiculo, AuditCampos.CapturarVehiculo(v), v.Patente));
+                auditoriasIntento.Add(new AuditoriaVehiculo("Vehiculo desvinculado de cliente", v.Id, antesVehiculo, AuditCampos.CapturarVehiculo(v), v.Patente));
                 tx.Set(_firestore.Collection("vehiculos").Document(v.Id), v);
             }
             foreach (var (id, item) in seleccion)
@@ -369,7 +384,7 @@ public class ClienteService
                 if (v.ClienteId == cliente.Id) v.ClienteNombreCompleto = cliente.NombreCompleto;
                 if (!item.Asociacion && item.Nuevo == null) { v.Color = item.Color; v.TipoVehiculo = item.Tipo; }
                 if (item.Nuevo != null || item.Asociacion)
-                    auditorias.Add(new AuditoriaVehiculo(item.Nuevo != null ? "Creacion de vehiculo" : "Asociacion de cliente a vehiculo compartido", id, antesVehiculo, AuditCampos.CapturarVehiculo(v), v.Patente));
+                    auditoriasIntento.Add(new AuditoriaVehiculo(item.Nuevo != null ? "Creacion de vehiculo" : "Asociacion de cliente a vehiculo compartido", id, antesVehiculo, AuditCampos.CapturarVehiculo(v), v.Patente));
                 var vref = _firestore.Collection("vehiculos").Document(id);
                 if (item.Nuevo != null && !reutilizado) tx.Create(vref, v); else tx.Set(vref, v);
                 if (item.Propuesta != null)
@@ -381,13 +396,33 @@ public class ClienteService
             }
             cliente.VehiculosIds = seleccion.Keys.ToList();
             if (!crear) cliente.Estado = clienteSnapshot.ConvertTo<Cliente>().Estado;
-            auditoriasCliente.Add(new AuditoriaCliente(crear ? new() : AuditCampos.CapturarCliente(clienteSnapshot.ConvertTo<Cliente>()), AuditCampos.CapturarCliente(cliente), cliente.NombreCompleto));
+            auditoriasClienteIntento.Add(new AuditoriaCliente(crear ? new() : AuditCampos.CapturarCliente(clienteSnapshot.ConvertTo<Cliente>()), AuditCampos.CapturarCliente(cliente), cliente.NombreCompleto));
             if (crear) tx.Create(clienteRef, cliente); else tx.Set(clienteRef, cliente);
+            foreach (var (item, id) in idsGuardados) item.Nuevo!.Id = id;
+            auditoriasResultado = auditoriasIntento;
+            auditoriasClienteResultado = auditoriasClienteIntento;
             return true;
         });
-        // Publish resolved IDs only after a successful commit, never during a retried attempt.
         if (guardado)
-            foreach (var (item, id) in idsGuardados) item.Nuevo!.Id = id;
+        {
+            clienteOriginal.Id = cliente.Id;
+            clienteOriginal.NotificarPorWhatsApp = cliente.NotificarPorWhatsApp;
+            clienteOriginal.NotificarPorEmail = cliente.NotificarPorEmail;
+            if (!conservarExistentes) { clienteOriginal.VehiculosIds = cliente.VehiculosIds; clienteOriginal.Estado = cliente.Estado; }
+            for (var i = 0; i < solicitados.Count; i++)
+            {
+                var original = solicitadosOriginales[i]; var copia = solicitados[i];
+                if (original.Nuevo != null && copia.Nuevo != null)
+                {
+                    original.Nuevo.Id = copia.Nuevo.Id; original.Nuevo.Patente = copia.Nuevo.Patente;
+                    original.Nuevo.ClienteId = copia.Nuevo.ClienteId; original.Nuevo.ClientesIds = copia.Nuevo.ClientesIds;
+                    original.Nuevo.ClienteNombreCompleto = copia.Nuevo.ClienteNombreCompleto; original.Nuevo.Estado = copia.Nuevo.Estado;
+                }
+                if (original.Propuesta != null && copia.Propuesta != null) original.Propuesta.VehiculoId = copia.Propuesta.VehiculoId;
+            }
+            auditorias.AddRange(auditoriasResultado);
+            auditoriasCliente.AddRange(auditoriasClienteResultado);
+        }
         return guardado;
     }
 
