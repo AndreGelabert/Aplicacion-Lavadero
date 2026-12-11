@@ -463,6 +463,87 @@ public class WhatsAppVehicleFirestoreTests
         Assert.Equal(new[] { "car" }, (await new ClienteService(db).ObtenerCliente(client.Id))!.VehiculosIds);
     }
 
+    [LocalFirestoreFact]
+    public async Task PublicVehicleUpdatePreservesOtherFieldsAndMissingDocumentDoesNotWrite()
+    {
+        var db = NewDatabase(); var service = new VehiculoService(db);
+        var reference = db.Collection("vehiculos").Document("car");
+        await reference.SetAsync(new Vehiculo { Id = "car", Patente = "AB123CD", TipoVehiculo = "Auto", Marca = "Toyota", Modelo = "old", Color = "white", ClienteId = "owner", ClientesIds = new() { "owner", "other" }, ClaveAsociacionHash = "key", Estado = "Inactivo" });
+        await reference.UpdateAsync("UnknownField", "keep");
+        var before = (await reference.GetSnapshotAsync()).ToDictionary();
+        var input = new Vehiculo { Id = "car", Patente = "ZZ999ZZ", TipoVehiculo = "SUV", Marca = "Ford", Modelo = "new", Color = "red", ClienteId = "different", ClientesIds = new() { "different" }, ClaveAsociacionHash = "different", Estado = "Activo" };
+        await service.ActualizarDatosVehiculo(input);
+        var after = (await reference.GetSnapshotAsync()).ToDictionary();
+        Assert.Equal(before.Keys.OrderBy(x => x), after.Keys.OrderBy(x => x));
+        Assert.Equal("new", after["Modelo"]); Assert.Equal("red", after["Color"]);
+        foreach (var field in before.Keys.Where(x => x != "Modelo" && x != "Color"))
+            Assert.Equal(before[field], after[field]);
+        input.Id = "missing";
+        await Assert.ThrowsAnyAsync<Exception>(() => service.ActualizarDatosVehiculo(input));
+        Assert.False((await db.Collection("vehiculos").Document("missing").GetSnapshotAsync()).Exists);
+        var unchanged = (await reference.GetSnapshotAsync()).ToDictionary();
+        Assert.Equal(after.Keys.OrderBy(x => x), unchanged.Keys.OrderBy(x => x));
+        foreach (var field in after.Keys) Assert.Equal(after[field], unchanged[field]);
+    }
+
+    [LocalFirestoreFact]
+    public async Task PreparedVehicleUpdateIsAtomicAndSnapshotsInput()
+    {
+        var db = NewDatabase(); var service = new VehiculoService(db);
+        var reference = db.Collection("vehiculos").Document("car"); var marker = db.Collection("markers").Document("one");
+        await reference.SetAsync(new Dictionary<string, object> { ["Modelo"] = "old", ["Color"] = "white", ["Other"] = "preserved" });
+        var input = new Vehiculo { Id = "car", Patente = "AB123CD", Marca = "Toyota", TipoVehiculo = "Auto", Modelo = "new", Color = "red" };
+        var inputs = service.CreateVehicleUpdateInputs(input);
+        input.Id = "other"; input.Modelo = "changed"; input.Color = "changed";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(tx => {
+            service.StageVehicleUpdate(tx, service.BindVehicleUpdate(tx, inputs));
+            tx.Set(marker, new { Value = 1 }); throw new InvalidOperationException("abort");
+#pragma warning disable CS0162
+            return Task.FromResult(true);
+#pragma warning restore CS0162
+        }));
+        Assert.Equal("old", (await reference.GetSnapshotAsync()).GetValue<string>("Modelo"));
+        Assert.False((await marker.GetSnapshotAsync()).Exists);
+        await db.RunTransactionAsync(tx => { service.StageVehicleUpdate(tx, service.BindVehicleUpdate(tx, inputs)); tx.Set(marker, new { Value = 1 }); return Task.FromResult(true); });
+        var stored = await reference.GetSnapshotAsync();
+        Assert.Equal("new", stored.GetValue<string>("Modelo")); Assert.Equal("red", stored.GetValue<string>("Color"));
+        Assert.Equal("preserved", stored.GetValue<string>("Other")); Assert.True((await marker.GetSnapshotAsync()).Exists);
+        Assert.False((await db.Collection("vehiculos").Document("other").GetSnapshotAsync()).Exists);
+    }
+
+    [LocalFirestoreFact]
+    public async Task PreparedVehicleUpdateRejectsForeignTransactionAndReuseBeforeWrites()
+    {
+        var db = NewDatabase(); var service = new VehiculoService(db);
+        var reference = db.Collection("vehiculos").Document("car");
+        await reference.SetAsync(new { Modelo = "old", Color = "white" });
+        var inputs = service.CreateVehicleUpdateInputs(new Vehiculo { Id = "car", Patente = "AB123CD", Marca = "Toyota", TipoVehiculo = "Auto", Modelo = "new", Color = "red" });
+        await db.RunTransactionAsync(async outer => {
+            var plan = service.BindVehicleUpdate(outer, inputs);
+            await db.RunTransactionAsync(inner => { Assert.Throws<InvalidOperationException>(() => service.StageVehicleUpdate(inner, plan)); return Task.FromResult(true); });
+            service.StageVehicleUpdate(outer, plan);
+            Assert.Throws<InvalidOperationException>(() => service.StageVehicleUpdate(outer, plan));
+            throw new InvalidOperationException("abort");
+#pragma warning disable CS0162
+            return true;
+#pragma warning restore CS0162
+        }).ContinueWith(t => Assert.IsType<InvalidOperationException>(t.Exception!.InnerException));
+        var stored = await reference.GetSnapshotAsync();
+        Assert.Equal("old", stored.GetValue<string>("Modelo")); Assert.Equal("white", stored.GetValue<string>("Color"));
+    }
+
+    [LocalFirestoreFact]
+    public async Task VehicleUpdateMissingDocumentFailsWithoutCowrite()
+    {
+        var db = NewDatabase(); var service = new VehiculoService(db); var marker = db.Collection("markers").Document("one");
+        var vehicle = new Vehiculo { Id = "missing", Patente = "AB123CD", Marca = "Toyota", TipoVehiculo = "Auto", Modelo = "new", Color = "red" };
+        var inputs = service.CreateVehicleUpdateInputs(vehicle);
+        await Assert.ThrowsAnyAsync<Exception>(() => db.RunTransactionAsync(tx => { service.StageVehicleUpdate(tx, service.BindVehicleUpdate(tx, inputs)); tx.Set(marker, new { Value = 1 }); return Task.FromResult(true); }));
+        Assert.False((await marker.GetSnapshotAsync()).Exists);
+        await Assert.ThrowsAnyAsync<Exception>(() => service.ActualizarDatosVehiculo(vehicle));
+        Assert.False((await db.Collection("vehiculos").Document("missing").GetSnapshotAsync()).Exists);
+    }
+
     private static FirestoreDb NewDatabase() => new FirestoreDbBuilder
     {
         ProjectId = "demo-lava-" + Guid.NewGuid().ToString("N")[..16],

@@ -534,13 +534,40 @@ public class VehiculoService
         });
     }
 
+    internal sealed class VehicleUpdateInputs
+    {
+        private readonly DocumentReference reference;
+        private readonly string modelo, color;
+        private VehicleUpdateInputs(DocumentReference reference, string modelo, string color) { this.reference = reference; this.modelo = modelo; this.color = color; }
+        internal static VehicleUpdateInputs Create(VehiculoService service, Vehiculo vehicle) =>
+            new(service._firestore.Collection("vehiculos").Document(vehicle.Id), vehicle.Modelo, vehicle.Color);
+        internal PreparedVehicleUpdate Bind(Transaction tx) => PreparedVehicleUpdate.Create(tx, reference, modelo, color);
+    }
+
+    internal sealed class PreparedVehicleUpdate
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly string modelo, color;
+        private bool used;
+        private PreparedVehicleUpdate(Transaction tx, DocumentReference reference, string modelo, string color) { transaction = tx; this.reference = reference; this.modelo = modelo; this.color = color; }
+        internal static PreparedVehicleUpdate Create(Transaction tx, DocumentReference reference, string modelo, string color) => new(tx, reference, modelo, color);
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(transaction, tx) || used) throw new InvalidOperationException("Invalid vehicle update transaction or already staged.");
+            used = true;
+            tx.Update(reference, new Dictionary<string, object> { ["Modelo"] = modelo, ["Color"] = color });
+        }
+    }
+
+    internal VehicleUpdateInputs CreateVehicleUpdateInputs(Vehiculo vehicle) => VehicleUpdateInputs.Create(this, vehicle);
+    internal PreparedVehicleUpdate BindVehicleUpdate(Transaction tx, VehicleUpdateInputs inputs) => inputs.Bind(tx);
+    internal void StageVehicleUpdate(Transaction tx, PreparedVehicleUpdate plan) => plan.Stage(tx);
+
     public async Task ActualizarDatosVehiculo(Vehiculo vehiculo)
     {
-        await _firestore.Collection("vehiculos").Document(vehiculo.Id).UpdateAsync(new Dictionary<string, object>
-        {
-            ["Modelo"] = vehiculo.Modelo,
-            ["Color"] = vehiculo.Color
-        });
+        var inputs = CreateVehicleUpdateInputs(vehiculo);
+        await _firestore.RunTransactionAsync(tx => { StageVehicleUpdate(tx, BindVehicleUpdate(tx, inputs)); return Task.FromResult(true); });
     }
 
     public async Task<bool> RotarClave(string vehiculoId, string clienteId, string hash)
