@@ -72,8 +72,56 @@ public class WhatsAppSessionService
     };
 
     // These primitives are isolated; legacy writers and flow callers remain unsafe until migrated.
-    internal Task<bool> TryUpdateState(string phone, string incarnation, long revision, string state) =>
-        TrySessionMutation(phone, incarnation, revision, session => new() { ["CurrentState"] = state });
+    internal async Task<bool> TryUpdateState(string phone, string incarnation, long revision, string state)
+    {
+        if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return false;
+        return await _firestore.RunTransactionAsync(async tx => {
+            var prepared = await ReadStateUpdate(tx, phone, incarnation, revision, state);
+            if (prepared == null) return false;
+            StageStateUpdate(tx, prepared);
+            return true;
+        });
+    }
+
+    internal sealed class StateUpdate
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly string state;
+        private readonly long revision;
+        private bool staged;
+        private StateUpdate(Transaction transaction, DocumentReference reference, string state, long revision)
+            => (this.transaction, this.reference, this.state, this.revision) = (transaction, reference, state, revision);
+
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+            if (staged) throw new InvalidOperationException("Transition already staged");
+            tx.Update(reference, new Dictionary<string, object> {
+                ["CurrentState"] = state, ["Revision"] = revision + 1, ["LastInteraction"] = DateTime.UtcNow });
+            staged = true;
+        }
+
+        internal static async Task<StateUpdate?> Read(WhatsAppSessionService service, Transaction tx, string phone,
+            string incarnation, long revision, string state)
+        {
+            if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return null;
+            var reference = service._firestore.Collection(SESSIONS_COLLECTION).Document(phone);
+            var snapshot = await tx.GetSnapshotAsync(reference);
+            if (!snapshot.Exists) return null;
+            var data = snapshot.ToDictionary();
+            if (!data.TryGetValue("Id", out var id) || !Equals(id, phone) ||
+                !data.TryGetValue("IncarnationId", out var storedIncarnation) || !Equals(storedIncarnation, incarnation) ||
+                !data.TryGetValue("Revision", out var storedRevision) || !Equals(storedRevision, revision)) return null;
+            _ = snapshot.ConvertTo<WhatsAppSession>();
+            return new StateUpdate(tx, reference, state, revision);
+        }
+    }
+
+    internal Task<StateUpdate?> ReadStateUpdate(Transaction tx, string phone, string incarnation, long revision, string state) =>
+        StateUpdate.Read(this, tx, phone, incarnation, revision, state);
+
+    internal void StageStateUpdate(Transaction tx, StateUpdate prepared) => prepared.Stage(tx);
 
     internal Task<bool> TryAssociateClient(string phone, string incarnation, long revision, string client) =>
         TrySessionMutation(phone, incarnation, revision, session => new() {

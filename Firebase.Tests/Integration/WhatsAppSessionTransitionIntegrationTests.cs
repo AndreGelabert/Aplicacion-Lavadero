@@ -482,6 +482,97 @@ public class WhatsAppSessionTransitionIntegrationTests
         Assert.Equal("value", result.TemporaryData["key"]);
     }
 
+    [LocalFirestoreFact]
+    public async Task StateUpdateParticipatesAndRejectsStaleAndReusedPreparations()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678";
+        var initial = await service.GetOrCreateSession(phone);
+        var doc = db.Collection("whatsapp_sessions").Document(phone);
+        var other = db.Collection("synthetic").Document("counter");
+        await other.SetAsync(new Dictionary<string, object> { ["value"] = 0 });
+        var before = await doc.GetSnapshotAsync();
+        var counterBefore = await other.GetSnapshotAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx => {
+            var prepared = await service.ReadStateUpdate(tx, phone, initial.IncarnationId!, 0, "next");
+            Assert.NotNull(prepared);
+            service.StageStateUpdate(tx, prepared);
+            tx.Update(other, "value", 1);
+            throw new InvalidOperationException("rollback");
+        }));
+        Assert.Equal(before.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+        Assert.Equal(counterBefore.UpdateTime, (await other.GetSnapshotAsync()).UpdateTime);
+        var foreign = await db.RunTransactionAsync(tx => service.ReadStateUpdate(tx, phone, initial.IncarnationId!, 0, "next"));
+        Assert.NotNull(foreign);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(tx => {
+            tx.Update(other, "value", 1);
+            service.StageStateUpdate(tx, foreign);
+            return Task.CompletedTask;
+        }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx => {
+            var prepared = await service.ReadStateUpdate(tx, phone, initial.IncarnationId!, 0, "next");
+            Assert.NotNull(prepared);
+            service.StageStateUpdate(tx, prepared);
+            service.StageStateUpdate(tx, prepared);
+        }));
+        Assert.Equal(before.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+        Assert.Equal(counterBefore.UpdateTime, (await other.GetSnapshotAsync()).UpdateTime);
+        await db.RunTransactionAsync(async tx => {
+            var prepared = await service.ReadStateUpdate(tx, phone, initial.IncarnationId!, 0, "next");
+            Assert.NotNull(prepared);
+            service.StageStateUpdate(tx, prepared);
+            tx.Update(other, "value", 1);
+        });
+        Assert.Equal("next", (await service.GetOrCreateSession(phone)).CurrentState);
+        Assert.Equal(1L, (await other.GetSnapshotAsync()).GetValue<long>("value"));
+        before = await doc.GetSnapshotAsync();
+        counterBefore = await other.GetSnapshotAsync();
+        await db.RunTransactionAsync(async tx => {
+            Assert.Null(await service.ReadStateUpdate(tx, phone, initial.IncarnationId!, 0, "stale"));
+            Assert.Null(await service.ReadStateUpdate(tx, phone, "wrong", 1, "stale"));
+        });
+        Assert.Equal(before.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+        Assert.Equal(counterBefore.UpdateTime, (await other.GetSnapshotAsync()).UpdateTime);
+    }
+
+    [LocalFirestoreFact]
+    public async Task PreparedStateUpdateMatchesWrapperFields()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678", second = "5491112345679";
+        var initial = await service.GetOrCreateSession(phone);
+        await service.SaveTemporaryData(phone, "key", "value");
+        var source = db.Collection("whatsapp_sessions").Document(phone);
+        var copy = db.Collection("whatsapp_sessions").Document(second);
+        var fields = (await source.GetSnapshotAsync()).ToDictionary();
+        fields["Id"] = second;
+        fields["ClienteId"] = "client";
+        fields["SelectionId"] = "selection";
+        await source.UpdateAsync(new Dictionary<string, object> { ["ClienteId"] = "client", ["SelectionId"] = "selection" });
+        await copy.SetAsync(fields);
+        var start = DateTime.UtcNow;
+        Assert.True(await service.TryUpdateState(phone, initial.IncarnationId!, 1, "next state"));
+        await db.RunTransactionAsync(async tx => {
+            var prepared = await service.ReadStateUpdate(tx, second, initial.IncarnationId!, 1, "next state");
+            Assert.NotNull(prepared);
+            service.StageStateUpdate(tx, prepared);
+        });
+        var end = DateTime.UtcNow;
+        var wrapped = (await source.GetSnapshotAsync()).ToDictionary();
+        var staged = (await copy.GetSnapshotAsync()).ToDictionary();
+        Assert.InRange(((Timestamp)wrapped["LastInteraction"]).ToDateTime(), start, end);
+        Assert.InRange(((Timestamp)staged["LastInteraction"]).ToDateTime(), start, end);
+        wrapped.Remove("LastInteraction"); staged.Remove("LastInteraction");
+        wrapped.Remove("Id"); staged.Remove("Id");
+        Assert.Equal(wrapped.Keys.OrderBy(x => x), staged.Keys.OrderBy(x => x));
+        foreach (var key in wrapped.Keys.Where(x => x != "TemporaryData")) Assert.Equal(wrapped[key], staged[key]);
+        Assert.Equal(((Dictionary<string, object>)wrapped["TemporaryData"])["key"], ((Dictionary<string, object>)staged["TemporaryData"])["key"]);
+        Assert.Equal(2L, wrapped["Revision"]);
+        Assert.Equal("next state", wrapped["CurrentState"]);
+    }
+
     [Fact]
     public void BookingTransitionCannotBeConstructedByCallers()
     {
