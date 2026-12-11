@@ -595,6 +595,76 @@ public class WhatsAppOutboxIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task RealSessionTransitionAndResponseCommitRollbackAndDispatchTogether()
+    {
+        const string phone = "5491112345678";
+        var db = Setup();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        var initial = await service.GetOrCreateSession(phone);
+        Assert.True(await service.TryTransition(phone, initial.IncarnationId, 0, "INICIO", null, "confirm", "choice"));
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, "two", "p2");
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "one", Now, Now.AddMinutes(1)))!;
+        var sessionDoc = db.Collection("whatsapp_sessions").Document(phone);
+        var sessionBefore = await sessionDoc.GetSnapshotAsync();
+        var messages = (await db.Collection("whatsapp_inbox_scoped").GetSnapshotAsync()).Documents;
+        var conversation = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents);
+        var calls = 0;
+        var dispatcher = new WhatsAppOutboxDispatcher(db, "a", (to, text, ct) =>
+        {
+            Assert.Equal(phone, to);
+            Assert.Equal("reply", text);
+            calls++;
+            return Task.FromResult(true);
+        }, TimeSpan.FromMinutes(1));
+
+        async Task<bool> Run(string? incarnation, long revision, string state, string? selection, bool rollback) =>
+            await db.RunTransactionAsync(async tx =>
+            {
+                Assert.Equal(0, calls);
+                var transition = await service.ReadTransition(tx, phone, incarnation, revision, state, selection, "done", "next-choice");
+                var response = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(db, tx, "a", phone, "one", lease.Token, lease.Generation, Now, "reply");
+                if (transition == null || response == null) return false;
+                service.StageTransition(tx, transition);
+                WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, response);
+                if (rollback) throw new InvalidOperationException("rollback");
+                return true;
+            });
+
+        async Task AssertUnchanged()
+        {
+            Assert.Equal(sessionBefore.UpdateTime, (await sessionDoc.GetSnapshotAsync()).UpdateTime);
+            foreach (var message in messages) Assert.Equal(message.UpdateTime, (await message.Reference.GetSnapshotAsync()).UpdateTime);
+            Assert.Equal(conversation.UpdateTime, (await conversation.Reference.GetSnapshotAsync()).UpdateTime);
+            Assert.Empty((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents);
+            Assert.Equal(0, calls);
+        }
+
+        Assert.False(await Run(initial.IncarnationId, 1, "confirm", "wrong", false));
+        Assert.False(await Run(initial.IncarnationId, 1, "wrong", "choice", false));
+        Assert.False(await Run("stale-incarnation", 1, "confirm", "choice", false));
+        Assert.False(await Run(initial.IncarnationId, 0, "confirm", "choice", false));
+        await AssertUnchanged();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(initial.IncarnationId, 1, "confirm", "choice", true));
+        await AssertUnchanged();
+        Assert.True(await Run(initial.IncarnationId, 1, "confirm", "choice", false));
+        var sessionAfter = await sessionDoc.GetSnapshotAsync();
+        Assert.Equal("done", sessionAfter.GetValue<string>("CurrentState"));
+        Assert.Equal("next-choice", sessionAfter.GetValue<string>("SelectionId"));
+        Assert.Equal(2L, sessionAfter.GetValue<long>("Revision"));
+        var completed = await Assert.Single(messages, x => x.GetValue<string>("Id") == "one").Reference.GetSnapshotAsync();
+        Assert.Equal("Completed", completed.GetValue<string>("State"));
+        Assert.Equal("one", (await conversation.Reference.GetSnapshotAsync()).GetValue<string>("Barrier"));
+        Assert.Equal("Pending", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "two", Now, Now.AddMinutes(1)));
+        Assert.Equal(0, calls);
+        Assert.Equal(WhatsAppOutboxDispatcher.Result.Accepted, await dispatcher.Dispatch("a", "one", 0));
+        Assert.Equal(1, calls);
+        Assert.Equal("Accepted", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "two", Now, Now.AddMinutes(1)));
+    }
+
+    [LocalFirestoreFact]
     public async Task ComposesWithInboxFenceAndSyntheticSessionAndRollsBack()
     {
         var db = Setup();
