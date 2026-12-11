@@ -288,11 +288,42 @@ public class WhatsAppSessionService
             throw new ArgumentException("Invalid transition");
 
         if (string.IsNullOrWhiteSpace(expectedIncarnation)) return false;
-        var docRef = _firestore.Collection(SESSIONS_COLLECTION).Document(phoneNumber);
         return await _firestore.RunTransactionAsync(async transaction =>
         {
-            var snapshot = await transaction.GetSnapshotAsync(docRef);
-            if (!snapshot.Exists) return false;
+            var prepared = await ReadTransition(transaction, phoneNumber, expectedIncarnation, expectedRevision, expectedState, expectedSelectionId, newState, newSelectionId);
+            if (prepared == null) return false;
+            StageTransition(transaction, prepared);
+            return true;
+        });
+    }
+
+    internal sealed class Transition
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly Dictionary<string, object> changes;
+        private bool staged;
+        private Transition(Transaction transaction, DocumentReference reference, Dictionary<string, object> changes)
+            => (this.transaction, this.reference, this.changes) = (transaction, reference, changes);
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+            if (staged) throw new InvalidOperationException("Transition already staged");
+            tx.Update(reference, changes);
+            staged = true;
+        }
+        internal static async Task<Transition?> Read(WhatsAppSessionService service, Transaction transaction, string phoneNumber, string? expectedIncarnation, long expectedRevision,
+        string expectedState, string? expectedSelectionId, string newState, string? newSelectionId)
+    {
+        if (phoneNumber is null || !PhoneNumberHelper.IsValidPhoneNumber(phoneNumber) ||
+            phoneNumber.Any(c => c is < '0' or > '9') || expectedRevision < 0 || expectedRevision == long.MaxValue ||
+            !ValidTransitionToken(expectedState) || !ValidTransitionToken(newState) ||
+            (expectedSelectionId != null && !ValidTransitionToken(expectedSelectionId)) ||
+            (newSelectionId != null && !ValidTransitionToken(newSelectionId))) throw new ArgumentException("Invalid transition");
+        if (string.IsNullOrWhiteSpace(expectedIncarnation)) return null;
+        var docRef = service._firestore.Collection(SESSIONS_COLLECTION).Document(phoneNumber);
+        var snapshot = await transaction.GetSnapshotAsync(docRef);
+        if (!snapshot.Exists) return null;
             var data = snapshot.ToDictionary();
             if (!data.TryGetValue("IncarnationId", out var incarnation) || !Equals(incarnation, expectedIncarnation) ||
                 !data.TryGetValue("Id", out var id) || id is not string storedId || storedId != phoneNumber ||
@@ -303,20 +334,26 @@ public class WhatsAppSessionService
                 (data.TryGetValue("ClienteId", out var client) && client is not null && client is not string) ||
                 (data.TryGetValue("Revision", out var revisionValue) && (revisionValue is not long r || r < 0)) ||
                 (data.TryGetValue("SelectionId", out var selectionValue) && selectionValue is not null &&
-                    (selectionValue is not string s || !ValidTransitionToken(s)))) return false;
+                    (selectionValue is not string s || !ValidTransitionToken(s)))) return null;
             var revision = data.TryGetValue("Revision", out var value) ? (long)value : 0;
             var selection = data.TryGetValue("SelectionId", out var selected) ? (string?)selected : null;
-            if (revision != expectedRevision || storedState != expectedState || selection != expectedSelectionId) return false;
-            transaction.Update(docRef, new Dictionary<string, object>
+            if (revision != expectedRevision || storedState != expectedState || selection != expectedSelectionId) return null;
+            return new Transition(transaction, docRef, new Dictionary<string, object>
             {
                 ["Revision"] = expectedRevision + 1,
                 ["CurrentState"] = newState,
                 ["SelectionId"] = newSelectionId!,
                 ["LastInteraction"] = DateTime.UtcNow
             });
-            return true;
-        });
     }
+
+    }
+
+    internal void StageTransition(Transaction tx, Transition prepared) => prepared.Stage(tx);
+
+    internal Task<Transition?> ReadTransition(Transaction transaction, string phoneNumber, string? expectedIncarnation, long expectedRevision,
+        string expectedState, string? expectedSelectionId, string newState, string? newSelectionId) =>
+        Transition.Read(this, transaction, phoneNumber, expectedIncarnation, expectedRevision, expectedState, expectedSelectionId, newState, newSelectionId);
 
     // Firestore's maximum UTF-8 string field value is 1 MiB minus 89 bytes.
     private static bool ValidBookingString(string? value)

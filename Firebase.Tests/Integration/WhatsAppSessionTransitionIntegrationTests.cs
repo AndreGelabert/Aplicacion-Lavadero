@@ -688,6 +688,108 @@ public class WhatsAppSessionTransitionIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task TransitionGuardsAndTransactionOwnershipPreserveStoredFields()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678";
+        var initial = await service.GetOrCreateSession(phone);
+        var doc = db.Collection("whatsapp_sessions").Document(phone);
+        var before = await doc.GetSnapshotAsync();
+        foreach (var guard in new[] { "id", "incarnation", "revision", "state", "selection", "client" })
+        {
+            if (guard == "id") await doc.UpdateAsync("Id", "other");
+            if (guard == "client") await doc.UpdateAsync("ClienteId", 42);
+            var snapshot = await doc.GetSnapshotAsync();
+            var result = await service.TryTransition(phone, guard == "incarnation" ? "wrong" : initial.IncarnationId,
+                guard == "revision" ? 1 : initial.Revision, guard == "state" ? "wrong" : initial.CurrentState,
+                guard == "selection" ? "wrong" : null, "done", "choice");
+            Assert.False(result);
+            Assert.Equal(snapshot.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+            if (guard == "id" || guard == "client") await doc.SetAsync(before.ToDictionary());
+        }
+        var prepared = await db.RunTransactionAsync(tx => service.ReadTransition(tx, phone, initial.IncarnationId, initial.Revision, initial.CurrentState, null, "done", "choice"));
+        Assert.NotNull(prepared);
+        before = await doc.GetSnapshotAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(tx => { service.StageTransition(tx, prepared); return Task.CompletedTask; }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx => {
+            var p = await service.ReadTransition(tx, phone, initial.IncarnationId, initial.Revision, initial.CurrentState, null, "done", "choice");
+            Assert.NotNull(p); service.StageTransition(tx, p); service.StageTransition(tx, p);
+        }));
+        Assert.Equal(before.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+    }
+
+    [LocalFirestoreFact]
+    public async Task TransitionWrapperMatchesPreparedAndConcurrentCasCommitsOnce()
+    {
+        var project = "demo-session-" + Guid.NewGuid().ToString("N")[..16];
+        var db = new FirestoreDbBuilder { ProjectId = project, EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var db2 = new FirestoreDbBuilder { ProjectId = project, EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        var otherService = new WhatsAppSessionService(db2, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678", second = "5491112345679";
+        var initial = await service.GetOrCreateSession(phone);
+        var doc = db.Collection("whatsapp_sessions").Document(phone);
+        var copy = db.Collection("whatsapp_sessions").Document(second);
+        var fields = (await doc.GetSnapshotAsync()).ToDictionary(); fields["Id"] = second; await copy.SetAsync(fields);
+        var start = DateTime.UtcNow;
+        Assert.True(await service.TryTransition(phone, initial.IncarnationId, initial.Revision, initial.CurrentState, null, "done", "choice"));
+        await db.RunTransactionAsync(async tx => { var p = await service.ReadTransition(tx, second, initial.IncarnationId, initial.Revision, initial.CurrentState, null, "done", "choice"); Assert.NotNull(p); service.StageTransition(tx, p); });
+        var end = DateTime.UtcNow;
+        var a = (await doc.GetSnapshotAsync()).ToDictionary(); var b = (await copy.GetSnapshotAsync()).ToDictionary();
+        Assert.InRange(((Timestamp)a["LastInteraction"]).ToDateTime(), start, end); Assert.InRange(((Timestamp)b["LastInteraction"]).ToDateTime(), start, end);
+        a.Remove("LastInteraction"); b.Remove("LastInteraction"); a.Remove("Id"); b.Remove("Id");
+        Assert.Equal(a.Keys.OrderBy(x => x), b.Keys.OrderBy(x => x));
+        foreach (var key in a.Keys.Where(x => x != "TemporaryData")) Assert.Equal(a[key], b[key]);
+        Assert.Equal((Dictionary<string, object>)a["TemporaryData"], (Dictionary<string, object>)b["TemporaryData"]);
+        var effect = db.Collection("synthetic").Document("cas"); await effect.SetAsync(new Dictionary<string, object> { ["value"] = 0 });
+        async Task<bool> Race(FirestoreDb client, WhatsAppSessionService svc) => await client.RunTransactionAsync(async tx => {
+            var p = await svc.ReadTransition(tx, phone, initial.IncarnationId, initial.Revision + 1, "done", "choice", "final", null);
+            if (p == null) return false;
+            svc.StageTransition(tx, p); tx.Update(client.Collection("synthetic").Document("cas"), "value", FieldValue.Increment(1)); return true;
+        });
+        var results = await Task.WhenAll(Race(db, service), Race(db2, otherService));
+        Assert.Single(results.Where(x => x)); Assert.Single(results.Where(x => !x));
+        Assert.Equal(1L, (await effect.GetSnapshotAsync()).GetValue<long>("value"));
+    }
+
+    [Fact]
+    public void TransitionCannotBeConstructedByCallers()
+    {
+        Assert.Empty(typeof(WhatsAppSessionService.Transition).GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).Where(c => !c.IsPrivate));
+    }
+
+    [LocalFirestoreFact]
+    public async Task PreparedTransitionComposesAndRollsBack()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678";
+        var expected = await service.GetOrCreateSession(phone);
+        var other = db.Collection("synthetic").Document("transition");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx => {
+            var prepared = await service.ReadTransition(tx, phone, expected.IncarnationId, expected.Revision, expected.CurrentState, null, "done", "choice");
+            Assert.NotNull(prepared);
+            service.StageTransition(tx, prepared);
+            tx.Set(other, new Dictionary<string, object> { ["value"] = 1 });
+            throw new InvalidOperationException("rollback");
+        }));
+        Assert.False((await other.GetSnapshotAsync()).Exists);
+        Assert.Equal(expected.Revision, (await service.GetOrCreateSession(phone)).Revision);
+        await db.RunTransactionAsync(async tx => {
+            var prepared = await service.ReadTransition(tx, phone, expected.IncarnationId, expected.Revision, expected.CurrentState, null, "done", "choice");
+            Assert.NotNull(prepared);
+            service.StageTransition(tx, prepared);
+            tx.Set(other, new Dictionary<string, object> { ["value"] = 1 });
+        });
+        Assert.True((await other.GetSnapshotAsync()).Exists);
+        var result = await service.GetOrCreateSession(phone);
+        Assert.Equal("done", result.CurrentState);
+        Assert.Equal("choice", result.SelectionId);
+        Assert.Equal(expected.Revision + 1, result.Revision);
+    }
+
+    [LocalFirestoreFact]
     public async Task ExistingStateWriterStillWorks()
     {
         var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
