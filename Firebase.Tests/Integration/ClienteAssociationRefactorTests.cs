@@ -23,6 +23,73 @@ public class ClienteAssociationRefactorTests
         return new ClienteController(clients, new TipoDocumentoService(db), vehicles, audit, NullLogger<ClienteController>.Instance, new ClienteLifecycleService(clients, vehicles, audit), new ClienteVehicleService(clients, vehicles, audit)) { ControllerContext = new ControllerContext { HttpContext = context } };
     }
 
+    [Fact]
+    public void PreparedClientUpdateConstructorIsPrivate()
+    {
+        var constructors = typeof(ClienteService.PreparedClientUpdate).GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        Assert.True(Assert.Single(constructors).IsPrivate);
+    }
+
+    [LocalFirestoreFact]
+    public async Task ClientUpdateWrapperPreservesFieldsAndRejectsInvalidInputs()
+    {
+        var db = Database(); var service = new ClienteService(db); var client = Client("12345678");
+        client.Id = "client"; client.TipoDocumento = "Otro"; client.Nombre = "Maria"; client.Apellido = "Lopez";
+        client.Telefono = "1234567891"; client.Email = "maria@example.invalid"; client.Estado = "Inactivo";
+        client.VehiculosIds = new() { "car", "car2" };
+        var reference = db.Collection("clientes").Document(client.Id);
+        await reference.SetAsync(client); await reference.UpdateAsync("unknown", "old");
+        await service.ActualizarCliente(client);
+        var snapshot = await reference.GetSnapshotAsync();
+        Assert.False(snapshot.ContainsField("unknown")); Assert.True(client.NotificarPorEmail); Assert.Null(client.NotificarPorWhatsApp);
+        Assert.Equal(JsonSerializer.Serialize(client), JsonSerializer.Serialize(snapshot.ConvertTo<Cliente>()));
+        var before = JsonSerializer.Serialize(snapshot.ToDictionary());
+        foreach (var id in new[] { "", "bad/id" })
+        {
+            var invalid = Client("87654321"); invalid.Id = id;
+            await Assert.ThrowsAnyAsync<Exception>(() => service.ActualizarCliente(invalid));
+            Assert.Null(invalid.NotificarPorEmail); Assert.Null(invalid.NotificarPorWhatsApp);
+            Assert.Equal(before, JsonSerializer.Serialize((await reference.GetSnapshotAsync()).ToDictionary()));
+            Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents);
+        }
+        var rejected = Client("87654321"); rejected.Id = client.Id; rejected.NotificarPorWhatsApp = false; rejected.NotificarPorEmail = false;
+        await Assert.ThrowsAsync<System.ComponentModel.DataAnnotations.ValidationException>(() => service.ActualizarCliente(rejected));
+        Assert.False(rejected.NotificarPorWhatsApp); Assert.False(rejected.NotificarPorEmail);
+        Assert.Equal(before, JsonSerializer.Serialize((await reference.GetSnapshotAsync()).ToDictionary()));
+    }
+
+    [LocalFirestoreFact]
+    public async Task ClientUpdateStagesSnapshotAtomically()
+    {
+        var db = Database(); var service = new ClienteService(db); var client = Client("12345678");
+        client.Id = "client"; client.VehiculosIds.Add("car");
+        var reference = db.Collection("clientes").Document(client.Id);
+        await reference.SetAsync(client);
+        await reference.UpdateAsync("unknown", "old");
+        client.Nombre = "Changed";
+        var inputs = service.CreateClientUpdateInputs(client);
+        client.Nombre = "Later"; client.VehiculosIds.Add("later"); client.Id = "other";
+        async Task Run(bool abort) => await db.RunTransactionAsync(async tx =>
+        {
+            var plan = service.BindClientUpdate(tx, inputs);
+            await db.RunTransactionAsync(async foreign => { Assert.Throws<InvalidOperationException>(() => service.StageClientUpdate(foreign, plan)); await Task.CompletedTask; return true; });
+            service.StageClientUpdate(tx, plan);
+            Assert.Throws<InvalidOperationException>(() => service.StageClientUpdate(tx, plan));
+            tx.Create(db.Collection("syntheticEffects").Document("effect"), new Dictionary<string, object> { ["value"] = true });
+            if (abort) throw new InvalidOperationException("abort");
+            return true;
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(true));
+        Assert.Equal("Ana", (await reference.GetSnapshotAsync()).GetValue<string>("Nombre"));
+        Assert.False((await db.Collection("syntheticEffects").Document("effect").GetSnapshotAsync()).Exists);
+        await Run(false);
+        var stored = await reference.GetSnapshotAsync();
+        Assert.Equal("Changed", stored.GetValue<string>("Nombre")); Assert.False(stored.ContainsField("unknown"));
+        var result = stored.ConvertTo<Cliente>(); Assert.Equal(new[] { "car" }, result.VehiculosIds);
+        Assert.True(result.NotificarPorEmail); Assert.Null(result.NotificarPorWhatsApp);
+        Assert.True((await db.Collection("syntheticEffects").Document("effect").GetSnapshotAsync()).Exists);
+    }
+
     [LocalFirestoreFact]
     public async Task AssociatedRegistrationSessionAndResponseShareTransaction()
     {

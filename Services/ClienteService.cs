@@ -526,11 +526,52 @@ public class ClienteService
         }
     }
 
+    internal sealed class ClientUpdateInputs
+    {
+        private readonly Cliente cliente;
+        private readonly DocumentReference reference;
+        private ClientUpdateInputs(Cliente cliente, DocumentReference reference) { this.cliente = cliente; this.reference = reference; }
+        internal static ClientUpdateInputs Create(ClienteService service, Cliente original)
+        {
+            var copy = CopiarCliente(original);
+            copy.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
+            return new ClientUpdateInputs(copy, service._firestore.Collection("clientes").Document(copy.Id));
+        }
+        internal PreparedClientUpdate Bind(Transaction tx) => PreparedClientUpdate.Create(tx, reference, cliente);
+        internal void Publish(Cliente original) { original.NotificarPorWhatsApp = cliente.NotificarPorWhatsApp; original.NotificarPorEmail = cliente.NotificarPorEmail; }
+    }
+
+    internal sealed class PreparedClientUpdate
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly Cliente cliente;
+        private bool used;
+        private PreparedClientUpdate(Transaction transaction, DocumentReference reference, Cliente cliente) { this.transaction = transaction; this.reference = reference; this.cliente = cliente; }
+        internal static PreparedClientUpdate Create(Transaction tx, DocumentReference reference, Cliente original)
+        {
+            var cliente = CopiarCliente(original);
+            cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
+            if (reference.Id != cliente.Id) throw new ArgumentException("Client ID does not match reference.");
+            return new PreparedClientUpdate(tx, reference, cliente);
+        }
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(transaction, tx) || used) throw new InvalidOperationException("Invalid client update transaction or already staged.");
+            used = true;
+            tx.Set(reference, cliente, SetOptions.Overwrite);
+        }
+    }
+
+    internal ClientUpdateInputs CreateClientUpdateInputs(Cliente cliente) => ClientUpdateInputs.Create(this, cliente);
+    internal PreparedClientUpdate BindClientUpdate(Transaction tx, ClientUpdateInputs inputs) => inputs.Bind(tx);
+    internal void StageClientUpdate(Transaction tx, PreparedClientUpdate plan) => plan.Stage(tx);
+
     public async Task ActualizarCliente(Cliente cliente)
     {
-        cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
-        var docRef = _firestore.Collection("clientes").Document(cliente.Id);
-        await docRef.SetAsync(cliente, SetOptions.Overwrite);
+        var inputs = CreateClientUpdateInputs(cliente);
+        await _firestore.RunTransactionAsync(tx => { StageClientUpdate(tx, BindClientUpdate(tx, inputs)); return Task.FromResult(true); });
+        inputs.Publish(cliente);
     }
 
     public async Task EliminarCliente(string id)
