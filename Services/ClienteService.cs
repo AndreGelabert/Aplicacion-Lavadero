@@ -350,57 +350,60 @@ public class ClienteService
             }
             var removidos = vehiculos.Values.Where(v => (v.ClienteId == cliente.Id || (v.ClientesIds?.Contains(cliente.Id) ?? false)) && !seleccion.ContainsKey(v.Id)).ToList();
             if (removidos.Any(v => v.ClienteId == cliente.Id && (v.ClientesIds?.Any(id => !string.IsNullOrWhiteSpace(id) && id != cliente.Id) ?? false))) return false;
-            foreach (var guard in guards) VehiclePlateGuard.Touch(tx, guard);
-            foreach (var v in removidos)
+            (List<AuditoriaVehiculo>, List<AuditoriaCliente>) StageWrites()
             {
-                var antesVehiculo = AuditCampos.CapturarVehiculo(v);
-                v.ClientesIds ??= new List<string>();
-                v.ClientesIds.RemoveAll(id => id == cliente.Id);
-                if (v.ClienteId == cliente.Id)
+                foreach (var guard in guards) VehiclePlateGuard.Touch(tx, guard);
+                foreach (var v in removidos)
                 {
-                    v.ClienteId = "";
-                    v.ClienteNombreCompleto = null;
+                    var antesVehiculo = AuditCampos.CapturarVehiculo(v);
+                    v.ClientesIds ??= new List<string>();
+                    v.ClientesIds.RemoveAll(id => id == cliente.Id);
+                    if (v.ClienteId == cliente.Id)
+                    {
+                        v.ClienteId = "";
+                        v.ClienteNombreCompleto = null;
+                    }
+                    if (string.IsNullOrEmpty(v.ClienteId) && !v.ClientesIds.Any()) { v.Estado = "Inactivo"; v.ClaveAsociacionHash = null; }
+                    auditoriasIntento.Add(new AuditoriaVehiculo("Vehiculo desvinculado de cliente", v.Id, antesVehiculo, AuditCampos.CapturarVehiculo(v), v.Patente));
+                    tx.Set(_firestore.Collection("vehiculos").Document(v.Id), v);
                 }
-                if (string.IsNullOrEmpty(v.ClienteId) && !v.ClientesIds.Any()) { v.Estado = "Inactivo"; v.ClaveAsociacionHash = null; }
-                auditoriasIntento.Add(new AuditoriaVehiculo("Vehiculo desvinculado de cliente", v.Id, antesVehiculo, AuditCampos.CapturarVehiculo(v), v.Patente));
-                tx.Set(_firestore.Collection("vehiculos").Document(v.Id), v);
+                foreach (var (id, item) in seleccion)
+                {
+                    if (item.Nuevo != null) idsGuardados[item] = id;
+                    var reutilizado = reutilizados.Contains(id);
+                    var v = reutilizado ? vehiculos[id] : item.Nuevo ?? vehiculos[id];
+                    var antesVehiculo = item.Nuevo != null && !reutilizado ? new Dictionary<string, string>() : AuditCampos.CapturarVehiculo(v);
+                    if (reutilizado)
+                    {
+                        v.Marca = item.Nuevo!.Marca; v.Modelo = item.Nuevo.Modelo;
+                        v.Color = item.Nuevo.Color; v.TipoVehiculo = item.Nuevo.TipoVehiculo;
+                        v.ClaveAsociacionHash = item.Nuevo.ClaveAsociacionHash;
+                    }
+                    else if (item.Asociacion && string.IsNullOrWhiteSpace(item.Clave)) v.ClaveAsociacionHash = item.NuevaClaveHash;
+                    v.ClientesIds ??= new List<string>();
+                    if (!v.ClientesIds.Contains(cliente.Id)) v.ClientesIds.Add(cliente.Id);
+                    if (string.IsNullOrEmpty(v.ClienteId)) { v.ClienteId = cliente.Id; v.Estado = "Activo"; }
+                    if (v.ClienteId == cliente.Id) v.ClienteNombreCompleto = cliente.NombreCompleto;
+                    if (!item.Asociacion && item.Nuevo == null) { v.Color = item.Color; v.TipoVehiculo = item.Tipo; }
+                    if (item.Nuevo != null || item.Asociacion)
+                        auditoriasIntento.Add(new AuditoriaVehiculo(item.Nuevo != null ? "Creacion de vehiculo" : "Asociacion de cliente a vehiculo compartido", id, antesVehiculo, AuditCampos.CapturarVehiculo(v), v.Patente));
+                    var vref = _firestore.Collection("vehiculos").Document(id);
+                    if (item.Nuevo != null && !reutilizado) tx.Create(vref, v); else tx.Set(vref, v);
+                    if (item.Propuesta != null)
+                    {
+                        item.Propuesta.VehiculoId = id;
+                        if (reutilizado) tx.Set(_firestore.Collection("vehicleCatalogueProposals").Document(id), item.Propuesta);
+                        else tx.Create(_firestore.Collection("vehicleCatalogueProposals").Document(id), item.Propuesta);
+                    }
+                }
+                cliente.VehiculosIds = seleccion.Keys.ToList();
+                if (!crear) cliente.Estado = clienteSnapshot.ConvertTo<Cliente>().Estado;
+                auditoriasClienteIntento.Add(new AuditoriaCliente(crear ? new() : AuditCampos.CapturarCliente(clienteSnapshot.ConvertTo<Cliente>()), AuditCampos.CapturarCliente(cliente), cliente.NombreCompleto));
+                if (crear) tx.Create(clienteRef, cliente); else tx.Set(clienteRef, cliente);
+                foreach (var (item, id) in idsGuardados) item.Nuevo!.Id = id;
+                return (auditoriasIntento, auditoriasClienteIntento);
             }
-            foreach (var (id, item) in seleccion)
-            {
-                if (item.Nuevo != null) idsGuardados[item] = id;
-                var reutilizado = reutilizados.Contains(id);
-                var v = reutilizado ? vehiculos[id] : item.Nuevo ?? vehiculos[id];
-                var antesVehiculo = item.Nuevo != null && !reutilizado ? new Dictionary<string, string>() : AuditCampos.CapturarVehiculo(v);
-                if (reutilizado)
-                {
-                    v.Marca = item.Nuevo!.Marca; v.Modelo = item.Nuevo.Modelo;
-                    v.Color = item.Nuevo.Color; v.TipoVehiculo = item.Nuevo.TipoVehiculo;
-                    v.ClaveAsociacionHash = item.Nuevo.ClaveAsociacionHash;
-                }
-                else if (item.Asociacion && string.IsNullOrWhiteSpace(item.Clave)) v.ClaveAsociacionHash = item.NuevaClaveHash;
-                v.ClientesIds ??= new List<string>();
-                if (!v.ClientesIds.Contains(cliente.Id)) v.ClientesIds.Add(cliente.Id);
-                if (string.IsNullOrEmpty(v.ClienteId)) { v.ClienteId = cliente.Id; v.Estado = "Activo"; }
-                if (v.ClienteId == cliente.Id) v.ClienteNombreCompleto = cliente.NombreCompleto;
-                if (!item.Asociacion && item.Nuevo == null) { v.Color = item.Color; v.TipoVehiculo = item.Tipo; }
-                if (item.Nuevo != null || item.Asociacion)
-                    auditoriasIntento.Add(new AuditoriaVehiculo(item.Nuevo != null ? "Creacion de vehiculo" : "Asociacion de cliente a vehiculo compartido", id, antesVehiculo, AuditCampos.CapturarVehiculo(v), v.Patente));
-                var vref = _firestore.Collection("vehiculos").Document(id);
-                if (item.Nuevo != null && !reutilizado) tx.Create(vref, v); else tx.Set(vref, v);
-                if (item.Propuesta != null)
-                {
-                    item.Propuesta.VehiculoId = id;
-                    if (reutilizado) tx.Set(_firestore.Collection("vehicleCatalogueProposals").Document(id), item.Propuesta);
-                    else tx.Create(_firestore.Collection("vehicleCatalogueProposals").Document(id), item.Propuesta);
-                }
-            }
-            cliente.VehiculosIds = seleccion.Keys.ToList();
-            if (!crear) cliente.Estado = clienteSnapshot.ConvertTo<Cliente>().Estado;
-            auditoriasClienteIntento.Add(new AuditoriaCliente(crear ? new() : AuditCampos.CapturarCliente(clienteSnapshot.ConvertTo<Cliente>()), AuditCampos.CapturarCliente(cliente), cliente.NombreCompleto));
-            if (crear) tx.Create(clienteRef, cliente); else tx.Set(clienteRef, cliente);
-            foreach (var (item, id) in idsGuardados) item.Nuevo!.Id = id;
-            auditoriasResultado = auditoriasIntento;
-            auditoriasClienteResultado = auditoriasClienteIntento;
+            (auditoriasResultado, auditoriasClienteResultado) = StageWrites();
             return true;
         });
         if (guardado)
