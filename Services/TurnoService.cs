@@ -319,10 +319,15 @@ internal sealed class TurnoService(FirestoreDb db)
     private async Task<TurnoBookingResult> ReservarCore(SnapshotRequest input, BookingAuthorization? authorization)
     {
         var operation = PrepareBooking(input, authorization);
-        return await RetryAborted(() => db.RunTransactionAsync(operation));
+        return await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.Read(tx);
+            read.Stage(tx);
+            return read.Result;
+        }));
     }
 
-    private Func<Transaction, Task<TurnoBookingResult>> PrepareBooking(SnapshotRequest input, BookingAuthorization? authorization)
+    private BookingOperation PrepareBooking(SnapshotRequest input, BookingAuthorization? authorization)
     {
         ArgumentNullException.ThrowIfNull(input);
         if (!ValidDocumentId(input.Id) || !ValidDocumentId(input.ClienteId) || !ValidDocumentId(input.VehiculoId) ||
@@ -438,12 +443,38 @@ internal sealed class TurnoService(FirestoreDb db)
             EmployeeMembershipVersion.Advance(tx, membership);
             }));
         }
-        return async tx =>
+        return new BookingOperation(Read);
+    }
+
+    private sealed class BookingOperation
+    {
+        private readonly Func<Transaction, Task<(TurnoBookingResult Result, PreparedBooking? Plan)>> read;
+        public BookingOperation(Func<Transaction, Task<(TurnoBookingResult Result, PreparedBooking? Plan)>> read) => this.read = read;
+        public async Task<BookingRead> Read(Transaction tx)
         {
-            var (result, plan) = await Read(tx);
+            var (result, plan) = await read(tx);
+            return new BookingRead(tx, result, plan);
+        }
+    }
+
+    private sealed class BookingRead
+    {
+        private readonly Transaction transaction;
+        private readonly PreparedBooking? plan;
+        private bool used;
+        public TurnoBookingResult Result { get; }
+        public BookingRead(Transaction transaction, TurnoBookingResult result, PreparedBooking? plan)
+        {
+            this.transaction = transaction;
+            Result = result;
+            this.plan = plan;
+        }
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de reserva inválida.");
+            used = true;
             plan?.Stage(tx);
-            return result;
-        };
+        }
     }
 
     private sealed class PreparedBooking
