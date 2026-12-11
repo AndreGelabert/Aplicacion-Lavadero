@@ -535,6 +535,49 @@ public class WhatsAppVehicleFirestoreTests
     }
 
     [LocalFirestoreFact]
+    public async Task PreparedKeyRotationIsAtomicAndBoundToTransaction()
+    {
+        var db = NewDatabase(); var service = new VehiculoService(db);
+        var car = db.Collection("vehiculos").Document("car"); var marker = db.Collection("markers").Document("one");
+        await car.SetAsync(new Vehiculo { Id = "car", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto", Estado = "Activo", ClienteId = "owner", ClientesIds = new() { "owner" }, ClaveAsociacionHash = "old" });
+        await car.UpdateAsync("UnknownField", "keep"); var before = (await car.GetSnapshotAsync()).ToDictionary();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx => {
+            var plan = await service.ReadKeyRotation(tx, "car", "owner", "new-hash"); Assert.NotNull(plan);
+            await db.RunTransactionAsync(inner => { Assert.Throws<InvalidOperationException>(() => service.StageKeyRotation(inner, plan!)); return Task.FromResult(true); });
+            service.StageKeyRotation(tx, plan!); Assert.Throws<InvalidOperationException>(() => service.StageKeyRotation(tx, plan!));
+            tx.Set(marker, new { Value = 1 }); throw new InvalidOperationException("abort");
+#pragma warning disable CS0162
+            return true;
+#pragma warning restore CS0162
+        }));
+        var rolledBack = (await car.GetSnapshotAsync()).ToDictionary();
+        Assert.Equal(before.Keys.OrderBy(x => x), rolledBack.Keys.OrderBy(x => x));
+        foreach (var field in before.Keys) Assert.Equal(before[field], rolledBack[field]);
+        Assert.False((await marker.GetSnapshotAsync()).Exists);
+        await db.RunTransactionAsync(async tx => { var plan = await service.ReadKeyRotation(tx, "car", "owner", "new-hash"); Assert.NotNull(plan); service.StageKeyRotation(tx, plan!); tx.Set(marker, new { Value = 1 }); return true; });
+        var after = (await car.GetSnapshotAsync()).ToDictionary();
+        Assert.Equal(before.Keys.OrderBy(x => x), after.Keys.OrderBy(x => x)); Assert.Equal("new-hash", after["ClaveAsociacionHash"]);
+        foreach (var field in before.Keys.Where(x => x != "ClaveAsociacionHash")) Assert.Equal(before[field], after[field]);
+        Assert.DoesNotContain(after.Values, value => Equals(value, "plaintext-key")); Assert.True((await marker.GetSnapshotAsync()).Exists);
+    }
+
+    [LocalFirestoreFact]
+    public async Task KeyRotationWrapperPreservesGuardsAndOnlyUpdatesHash()
+    {
+        var db = NewDatabase(); var service = new VehiculoService(db); var car = db.Collection("vehiculos").Document("car");
+        await car.SetAsync(new Vehiculo { Id = "car", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto", Estado = "Inactivo", ClienteId = "owner", ClientesIds = new() { "owner" }, ClaveAsociacionHash = "old" });
+        await car.UpdateAsync("UnknownField", "keep"); var before = (await car.GetSnapshotAsync()).ToDictionary();
+        Assert.False(await service.RotarClave(" ", "owner", "new-hash")); Assert.False(await service.RotarClave("car", " ", "new-hash"));
+        Assert.False(await service.RotarClave("missing", "owner", "new-hash")); Assert.False(await service.RotarClave("car", "other", "new-hash"));
+        var unchanged = (await car.GetSnapshotAsync()).ToDictionary(); Assert.Equal(before.Keys.OrderBy(x => x), unchanged.Keys.OrderBy(x => x));
+        foreach (var field in before.Keys) Assert.Equal(before[field], unchanged[field]);
+        Assert.True(await service.RotarClave("car", "owner", "")); var after = (await car.GetSnapshotAsync()).ToDictionary();
+        Assert.Equal(before.Keys.OrderBy(x => x), after.Keys.OrderBy(x => x)); Assert.Equal("", after["ClaveAsociacionHash"]);
+        foreach (var field in before.Keys.Where(x => x != "ClaveAsociacionHash")) Assert.Equal(before[field], after[field]);
+        Assert.DoesNotContain(after.Values, value => Equals(value, "plaintext-key"));
+    }
+
+    [LocalFirestoreFact]
     public async Task PreparedVehicleLinkIsAtomicAndBoundToTransaction()
     {
         var db = NewDatabase(); var service = new VehiculoService(db);

@@ -633,15 +633,44 @@ public class VehiculoService
     public async Task<bool> RotarClave(string vehiculoId, string clienteId, string hash)
     {
         if (string.IsNullOrWhiteSpace(vehiculoId) || string.IsNullOrWhiteSpace(clienteId)) return false;
-        var referencia = _firestore.Collection("vehiculos").Document(vehiculoId);
         return await _firestore.RunTransactionAsync(async tx =>
         {
-            var snapshot = await tx.GetSnapshotAsync(referencia);
-            if (!snapshot.Exists || snapshot.ConvertTo<Vehiculo>().ClienteId != clienteId) return false;
-            tx.Update(referencia, "ClaveAsociacionHash", hash);
+            var plan = await ReadKeyRotation(tx, vehiculoId, clienteId, hash);
+            if (plan == null) return false;
+            StageKeyRotation(tx, plan);
             return true;
         });
     }
+
+    internal sealed class PreparedKeyRotation
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly string hash;
+        private bool used;
+        private PreparedKeyRotation(Transaction transaction, DocumentReference reference, string hash) =>
+            (this.transaction, this.reference, this.hash) = (transaction, reference, hash);
+
+        internal static async Task<PreparedKeyRotation?> Read(VehiculoService service, Transaction tx, string vehicleId, string clientId, string hash)
+        {
+            if (string.IsNullOrWhiteSpace(vehicleId) || string.IsNullOrWhiteSpace(clientId)) return null;
+            var reference = service._firestore.Collection("vehiculos").Document(vehicleId);
+            var snapshot = await tx.GetSnapshotAsync(reference);
+            if (!snapshot.Exists || snapshot.ConvertTo<Vehiculo>().ClienteId != clientId) return null;
+            return new PreparedKeyRotation(tx, reference, hash);
+        }
+
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(transaction, tx) || used) throw new InvalidOperationException("Invalid key rotation transaction or already staged.");
+            used = true;
+            tx.Update(reference, "ClaveAsociacionHash", hash);
+        }
+    }
+
+    internal Task<PreparedKeyRotation?> ReadKeyRotation(Transaction tx, string vehicleId, string clientId, string hash) =>
+        PreparedKeyRotation.Read(this, tx, vehicleId, clientId, hash);
+    internal void StageKeyRotation(Transaction tx, PreparedKeyRotation plan) => plan.Stage(tx);
 
     public async Task ActualizarVehiculo(Vehiculo vehiculo)
     {
