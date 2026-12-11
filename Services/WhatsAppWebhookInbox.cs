@@ -147,6 +147,29 @@ internal static class WhatsAppWebhookInbox
         });
     }
 
+    // Internal persistence primitive only; callers must authenticate and authorize administrators before use.
+    internal static Task<bool> ResolveScopedResponse(FirestoreDb db, string account, string sender, string eventId, long expectedGeneration, string actorId, string evidenceReference, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!ValidId(account) || !ValidId(sender) || !ValidId(eventId) || !ValidId(actorId) || !ValidId(evidenceReference) || expectedGeneration <= 0 || now.Kind != DateTimeKind.Utc)
+            throw new ArgumentException("Invalid response resolution.");
+        var conversation = db.Collection("whatsapp_inbox_conversations").Document(ScopedKey(account, sender));
+        var audit = db.Collection("whatsapp_outbox_resolutions").Document(ScopedKey(account, eventId));
+        return db.RunTransactionAsync(async tx =>
+        {
+            var counter = await tx.GetSnapshotAsync(conversation);
+            var existing = await tx.GetSnapshotAsync(audit);
+            var outgoing = await WhatsAppOutboxPersistence.TransactionLoadWithGeneration(db, tx, account, eventId, 0);
+            if (!counter.Exists || existing.Exists || !ValidConversation(counter.ToDictionary(), account, sender) ||
+                !counter.ToDictionary().TryGetValue("Barrier", out var barrier) || !Equals(barrier, eventId) ||
+                outgoing == null || outgoing.Value.Intent.Sender != sender || outgoing.Value.Intent.State is not ("Unknown" or "Failed") || outgoing.Value.Generation != expectedGeneration) return false;
+            tx.Create(audit, new Dictionary<string, object> { ["Account"] = account, ["EventId"] = eventId, ["Generation"] = expectedGeneration,
+                ["ActorId"] = actorId, ["EvidenceReference"] = evidenceReference, ["ResolvedAt"] = Timestamp.FromDateTime(now), ["Disposition"] = "ClosedWithoutResend" });
+            tx.Update(conversation, new Dictionary<string, object> { ["Barrier"] = FieldValue.Delete });
+            return true;
+        });
+    }
+
     internal static Task<bool> CompleteScoped(FirestoreDb db, string account, string sender, string id, string token, long generation, DateTime now)
     {
         ArgumentNullException.ThrowIfNull(db);

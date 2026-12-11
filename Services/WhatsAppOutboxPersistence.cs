@@ -150,6 +150,15 @@ internal static class WhatsAppOutboxPersistence
     internal static Task<bool> MarkAccepted(FirestoreDb db, string account, string eventId, int ordinal, string token, long generation, DateTime now) => Transition(db, account, eventId, ordinal, token, generation, now, "Unknown", "Accepted");
     internal static Task<bool> MarkFailed(FirestoreDb db, string account, string eventId, int ordinal, string token, long generation, DateTime now, Failure failure) => Transition(db, account, eventId, ordinal, token, generation, now, "Unknown", "Failed", failure);
 
+    internal static async Task<(Intent Intent, long Generation)?> TransactionLoadWithGeneration(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal)
+    {
+        var snapshot = await tx.GetSnapshotAsync(Document(db, account, eventId, ordinal));
+        if (!snapshot.Exists) return null;
+        var intent = Parse(snapshot);
+        if (intent.Account != account || intent.EventId != eventId || intent.Ordinal != ordinal) return null;
+        return (intent, intent.State == "Pending" ? 0 : snapshot.GetValue<long>("Generation"));
+    }
+
     internal static async Task<Intent?> TransactionLoad(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal)
     {
         var snapshot = await tx.GetSnapshotAsync(Document(db, account, eventId, ordinal));
