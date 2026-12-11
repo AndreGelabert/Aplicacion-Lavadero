@@ -44,11 +44,11 @@ public class VehicleOwnershipRegressionTests
         {
             Assert.Equal(0, calls);
             var registration = await clients.ReadRegistration(tx, inputs);
-            var transition = await sessions.ReadTransition(tx, phone, initial.IncarnationId, revision, "confirm", "choice", "done", "next-choice");
+            var transition = await sessions.ReadClientAssociation(tx, phone, initial.IncarnationId, revision, inputs.ClientId);
             var response = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(db, tx, "a", phone, "one", lease.Token, lease.Generation, now, "reply");
             if (registration == null || transition == null || response == null) return false;
             registration.Stage(tx);
-            sessions.StageTransition(tx, transition);
+            sessions.StageClientAssociation(tx, transition);
             WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, response);
             if (abort) throw new InvalidOperationException("abort");
             return true;
@@ -57,7 +57,9 @@ public class VehicleOwnershipRegressionTests
         {
             foreach (var name in new[] { "clientes", "vehiculos", "vehiclePlateGuards", "vehicleCatalogueProposals", "whatsapp_outbox" })
                 Assert.Empty((await db.Collection(name).GetSnapshotAsync()).Documents);
-            Assert.Equal(before.UpdateTime, (await session.GetSnapshotAsync()).UpdateTime);
+            var unchangedSession = await session.GetSnapshotAsync();
+            Assert.Equal(before.UpdateTime, unchangedSession.UpdateTime);
+            Assert.Equal(before.ToDictionary().GetValueOrDefault("ClienteId"), unchangedSession.ToDictionary().GetValueOrDefault("ClienteId"));
             foreach (var message in messages) Assert.Equal(message.UpdateTime, (await message.Reference.GetSnapshotAsync()).UpdateTime);
             Assert.Equal(conversation.UpdateTime, (await conversation.Reference.GetSnapshotAsync()).UpdateTime);
             Assert.Equal("", client.Id); Assert.Equal("", car.Id); Assert.True(string.IsNullOrEmpty(proposal.VehiculoId)); Assert.Equal(0, calls);
@@ -72,7 +74,9 @@ public class VehicleOwnershipRegressionTests
         Assert.Single((await db.Collection("vehiclePlateGuards").GetSnapshotAsync()).Documents);
         Assert.Single((await db.Collection("vehicleCatalogueProposals").GetSnapshotAsync()).Documents);
         var after = await session.GetSnapshotAsync();
-        Assert.Equal("done", after.GetValue<string>("CurrentState")); Assert.Equal("next-choice", after.GetValue<string>("SelectionId")); Assert.Equal(2L, after.GetValue<long>("Revision"));
+        Assert.Equal(inputs.ClientId, storedClient.Id);
+        Assert.Equal(storedClient.Id, after.GetValue<string>("ClienteId"));
+        Assert.Equal("MENU_CLIENTE_AUTENTICADO", after.GetValue<string>("CurrentState")); Assert.Equal(2L, after.GetValue<long>("Revision"));
         Assert.Equal("Completed", (await Assert.Single(messages, x => x.GetValue<string>("Id") == "one").Reference.GetSnapshotAsync()).GetValue<string>("State"));
         Assert.Equal("one", (await conversation.Reference.GetSnapshotAsync()).GetValue<string>("Barrier"));
         Assert.Equal("Pending", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);

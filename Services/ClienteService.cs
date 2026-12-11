@@ -279,6 +279,7 @@ public class ClienteService
         private readonly Cliente cliente;
         private readonly List<VinculoWeb> solicitados;
         private readonly DocumentReference clienteRef;
+        internal string ClientId => clienteRef.Id;
         private readonly List<string> patentes;
         private readonly bool? whatsapp, email;
         private readonly bool crear, conservar, reclamar;
