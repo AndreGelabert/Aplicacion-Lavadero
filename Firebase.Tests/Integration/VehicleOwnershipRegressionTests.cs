@@ -18,6 +18,61 @@ public class VehicleOwnershipRegressionTests
     private static FirestoreDb Database() => new FirestoreDbBuilder { ProjectId = "demo-lava-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
 
     [LocalFirestoreFact]
+    public async Task PreparedRegistrationAbortLeavesNoEffects()
+    {
+        var db = Database(); var service = new ClienteService(db);
+        var client = MakeClient("", "11111111");
+        var car = new Vehiculo { Id = "", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto" };
+        var proposal = new VehicleCatalogueProposal();
+        var inputs = service.CreateRegistrationInputs(client, new() { new() { Nuevo = car, Propuesta = proposal } }, true, false, false);
+        Assert.NotNull(inputs);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync<int>(async tx =>
+        {
+            var prepared = await service.ReadRegistration(tx, inputs);
+            Assert.NotNull(prepared);
+            prepared.Stage(tx);
+            tx.Create(db.Collection("syntheticEffects").Document("effect"), new Dictionary<string, object> { ["value"] = true });
+            throw new InvalidOperationException("abort");
+        }));
+        foreach (var collection in new[] { "clientes", "vehiculos", "vehiclePlateGuards", "vehicleCatalogueProposals", "syntheticEffects" })
+            Assert.Empty((await db.Collection(collection).GetSnapshotAsync()).Documents);
+        Assert.Equal("", client.Id); Assert.Equal("", car.Id); Assert.True(string.IsNullOrEmpty(proposal.VehiculoId));
+    }
+
+    [LocalFirestoreFact]
+    public async Task PreparedRegistrationStagesOnlyOnceInItsOwnTransactionWithoutPublishing()
+    {
+        var db = Database(); var service = new ClienteService(db);
+        var client = MakeClient("", "11111111");
+        var car = new Vehiculo { Id = "", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto" };
+        var proposal = new VehicleCatalogueProposal();
+        var inputs = service.CreateRegistrationInputs(client, new() { new() { Nuevo = car, Propuesta = proposal } }, true, false, false);
+        Assert.NotNull(inputs);
+        await db.RunTransactionAsync(async tx =>
+        {
+            var prepared = await service.ReadRegistration(tx, inputs);
+            Assert.NotNull(prepared);
+            await db.RunTransactionAsync(async foreign =>
+            {
+                Assert.Throws<InvalidOperationException>(() => prepared.Stage(foreign));
+                await Task.CompletedTask;
+                return true;
+            });
+            prepared.Stage(tx);
+            Assert.Throws<InvalidOperationException>(() => prepared.Stage(tx));
+            tx.Create(db.Collection("syntheticEffects").Document("effect"), new Dictionary<string, object> { ["value"] = true });
+            return true;
+        });
+        var storedClient = Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents).ConvertTo<Cliente>();
+        var storedCar = Assert.Single((await db.Collection("vehiculos").GetSnapshotAsync()).Documents).ConvertTo<Vehiculo>();
+        Assert.Equal(storedClient.Id, storedCar.ClienteId); Assert.Equal(new[] { storedCar.Id }, storedClient.VehiculosIds);
+        Assert.Single((await db.Collection("vehiclePlateGuards").GetSnapshotAsync()).Documents);
+        Assert.Single((await db.Collection("vehicleCatalogueProposals").GetSnapshotAsync()).Documents);
+        Assert.True((await db.Collection("syntheticEffects").Document("effect").GetSnapshotAsync()).Exists);
+        Assert.Equal("", client.Id); Assert.Equal("", car.Id); Assert.True(string.IsNullOrEmpty(proposal.VehiculoId));
+    }
+
+    [LocalFirestoreFact]
     public async Task ConcurrentOrphanRegistrationsCannotReplaceTheWinningOwnerOrKey()
     {
         var db = Database();

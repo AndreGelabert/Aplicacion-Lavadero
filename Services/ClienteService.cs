@@ -239,29 +239,13 @@ public class ClienteService
 
     public async Task<bool> GuardarClienteConVehiculos(Cliente cliente, bool crear, List<VinculoWeb> solicitados, List<AuditoriaVehiculo> auditorias, List<AuditoriaCliente> auditoriasCliente, bool conservarExistentes = false, bool permitirReclamarHuerfano = false)
     {
-        if (solicitados.Count == 0) return false;
+        var inputs = CreateRegistrationInputs(cliente, solicitados, crear, conservarExistentes, permitirReclamarHuerfano);
+        if (inputs == null) return false;
         var clienteOriginal = cliente;
         var solicitadosOriginales = solicitados;
-        cliente = CopiarCliente(cliente);
-        solicitados = solicitados.Select(CopiarVinculo).ToList();
-        cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
-        var preferenciasWhatsApp = cliente.NotificarPorWhatsApp;
-        var preferenciasEmail = cliente.NotificarPorEmail;
-        var patentesNuevas = solicitados.Where(x => x.Nuevo != null).Select(x => x.Nuevo!.Patente.Trim().ToUpperInvariant()).ToList();
-        if (patentesNuevas.Distinct().Count() != patentesNuevas.Count) return false;
-        var clienteRef = crear ? _firestore.Collection("clientes").Document() : _firestore.Collection("clientes").Document(cliente.Id);
-        if (crear) cliente.Id = clienteRef.Id;
-        foreach (var item in solicitados.Where(x => x.Nuevo != null))
-        {
-            item.Nuevo!.Id = _firestore.Collection("vehiculos").Document().Id;
-            item.Nuevo.ClienteId = cliente.Id;
-            item.Nuevo.ClientesIds = new List<string> { cliente.Id };
-        }
-        var clienteInicial = cliente;
-        var solicitadosIniciales = solicitados;
         var resultado = await _firestore.RunTransactionAsync(async tx =>
         {
-            var prepared = await ReadRegistration(tx, clienteInicial, solicitadosIniciales, crear, conservarExistentes, permitirReclamarHuerfano, clienteRef, patentesNuevas, preferenciasWhatsApp, preferenciasEmail);
+            var prepared = await ReadRegistration(tx, inputs);
             return prepared?.Stage(tx);
         });
         var guardado = resultado != null;
@@ -290,6 +274,43 @@ public class ClienteService
         return guardado;
     }
 
+    internal sealed class RegistrationInputs
+    {
+        private readonly Cliente cliente;
+        private readonly List<VinculoWeb> solicitados;
+        private readonly DocumentReference clienteRef;
+        private readonly List<string> patentes;
+        private readonly bool? whatsapp, email;
+        private readonly bool crear, conservar, reclamar;
+        private RegistrationInputs(Cliente cliente, List<VinculoWeb> solicitados, DocumentReference clienteRef, List<string> patentes, bool? whatsapp, bool? email, bool crear, bool conservar, bool reclamar)
+        { this.cliente = cliente; this.solicitados = solicitados; this.clienteRef = clienteRef; this.patentes = patentes; this.whatsapp = whatsapp; this.email = email; this.crear = crear; this.conservar = conservar; this.reclamar = reclamar; }
+        internal Task<PreparedRegistration?> Read(ClienteService service, Transaction tx) => PreparedRegistration.Read(service, tx, cliente, solicitados, crear, conservar, reclamar, clienteRef, patentes, whatsapp, email);
+        internal static RegistrationInputs? Create(ClienteService service, Cliente cliente, List<VinculoWeb> solicitados, bool crear, bool conservarExistentes, bool permitirReclamarHuerfano)
+        {
+        var _firestore = service._firestore;
+        if (solicitados.Count == 0) return null;
+        cliente = CopiarCliente(cliente);
+        solicitados = solicitados.Select(CopiarVinculo).ToList();
+        cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
+        var preferenciasWhatsApp = cliente.NotificarPorWhatsApp;
+        var preferenciasEmail = cliente.NotificarPorEmail;
+        var patentesNuevas = solicitados.Where(x => x.Nuevo != null).Select(x => x.Nuevo!.Patente.Trim().ToUpperInvariant()).ToList();
+        if (patentesNuevas.Distinct().Count() != patentesNuevas.Count) return null;
+        var clienteRef = crear ? _firestore.Collection("clientes").Document() : _firestore.Collection("clientes").Document(cliente.Id);
+        if (crear) cliente.Id = clienteRef.Id;
+        foreach (var item in solicitados.Where(x => x.Nuevo != null))
+        {
+            item.Nuevo!.Id = _firestore.Collection("vehiculos").Document().Id;
+            item.Nuevo.ClienteId = cliente.Id;
+            item.Nuevo.ClientesIds = new List<string> { cliente.Id };
+        }
+        return new RegistrationInputs(cliente, solicitados, clienteRef, patentesNuevas, preferenciasWhatsApp, preferenciasEmail, crear, conservarExistentes, permitirReclamarHuerfano);
+        }
+    }
+
+    internal RegistrationInputs? CreateRegistrationInputs(Cliente cliente, List<VinculoWeb> solicitados, bool crear, bool conservarExistentes, bool permitirReclamarHuerfano) => RegistrationInputs.Create(this, cliente, solicitados, crear, conservarExistentes, permitirReclamarHuerfano);
+    internal Task<PreparedRegistration?> ReadRegistration(Transaction tx, RegistrationInputs inputs) => inputs.Read(this, tx);
+
     private static Cliente CopiarCliente(Cliente c) => new() { Id = c.Id, TipoDocumento = c.TipoDocumento, NumeroDocumento = c.NumeroDocumento, Nombre = c.Nombre, Apellido = c.Apellido, Telefono = c.Telefono, Email = c.Email, Estado = c.Estado, VehiculosIds = c.VehiculosIds?.ToList()!, NotificarPorWhatsApp = c.NotificarPorWhatsApp, NotificarPorEmail = c.NotificarPorEmail };
     private static VinculoWeb CopiarVinculo(VinculoWeb x) => new() {
             Id = x.Id, Patente = x.Patente, Clave = x.Clave, Asociacion = x.Asociacion, NuevaClaveHash = x.NuevaClaveHash, HuerfanoEsperadoId = x.HuerfanoEsperadoId, Color = x.Color, Tipo = x.Tipo,
@@ -297,22 +318,22 @@ public class ClienteService
             Propuesta = x.Propuesta is { } p ? new Firebase.Services.VehicleCatalogueProposal { VehiculoId = p.VehiculoId, TipoVehiculo = p.TipoVehiculo, Marca = p.Marca, MarcaId = p.MarcaId, Modelo = p.Modelo, MarcaManual = p.MarcaManual, ModeloManual = p.ModeloManual, Estado = p.Estado, CreadaEn = p.CreadaEn } : null
         };
 
-    private sealed class PreparedRegistration
+    internal sealed class PreparedRegistration
     {
         private readonly Transaction transaction;
         private readonly Func<(Cliente, List<VinculoWeb>, List<AuditoriaVehiculo>, List<AuditoriaCliente>)> stage;
         private bool used;
-        public PreparedRegistration(Transaction transaction, Func<(Cliente, List<VinculoWeb>, List<AuditoriaVehiculo>, List<AuditoriaCliente>)> stage) { this.transaction = transaction; this.stage = stage; }
+        private PreparedRegistration(Transaction transaction, Func<(Cliente, List<VinculoWeb>, List<AuditoriaVehiculo>, List<AuditoriaCliente>)> stage) { this.transaction = transaction; this.stage = stage; }
         public (Cliente, List<VinculoWeb>, List<AuditoriaVehiculo>, List<AuditoriaCliente>) Stage(Transaction tx)
         {
             if (!ReferenceEquals(transaction, tx) || used) throw new InvalidOperationException("Invalid registration transaction or already staged.");
             used = true;
             return stage();
         }
-    }
 
-    private async Task<PreparedRegistration?> ReadRegistration(Transaction tx, Cliente clienteInicial, List<VinculoWeb> solicitadosIniciales, bool crear, bool conservarExistentes, bool permitirReclamarHuerfano, DocumentReference clienteRef, List<string> patentesNuevas, bool? preferenciasWhatsApp, bool? preferenciasEmail)
-    {
+        internal static async Task<PreparedRegistration?> Read(ClienteService service, Transaction tx, Cliente clienteInicial, List<VinculoWeb> solicitadosIniciales, bool crear, bool conservarExistentes, bool permitirReclamarHuerfano, DocumentReference clienteRef, List<string> patentesNuevas, bool? preferenciasWhatsApp, bool? preferenciasEmail)
+        {
+            var _firestore = service._firestore;
             var cliente = CopiarCliente(clienteInicial);
             var solicitados = solicitadosIniciales.Select(CopiarVinculo).ToList();
             var idsGuardados = new Dictionary<VinculoWeb, string>();
@@ -448,6 +469,7 @@ public class ClienteService
                 return (cliente, solicitados, auditoriasIntento, auditoriasClienteIntento);
             }
             return new PreparedRegistration(tx, StageWrites);
+        }
     }
 
     public async Task ActualizarCliente(Cliente cliente)
