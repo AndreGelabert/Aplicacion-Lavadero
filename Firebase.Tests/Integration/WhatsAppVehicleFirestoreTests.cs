@@ -487,6 +487,53 @@ public class WhatsAppVehicleFirestoreTests
     }
 
     [LocalFirestoreFact]
+    public async Task PreparedVehicleLinkIsAtomicAndBoundToTransaction()
+    {
+        var db = NewDatabase(); var service = new VehiculoService(db);
+        var car = db.Collection("vehiculos").Document("car"); var client = db.Collection("clientes").Document("client"); var marker = db.Collection("markers").Document("one");
+        await car.SetAsync(new Vehiculo { Id = "car", Patente = "AB123CD", TipoVehiculo = "Auto", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", Estado = "Activo", ClienteId = "owner", ClientesIds = new() { "owner" }, ClaveAsociacionHash = "ABC" });
+        await client.SetAsync(new Cliente { Id = "client", TipoDocumento = "DNI", NumeroDocumento = "12345678", Nombre = "Test", Apellido = "Cliente", Telefono = "1234567890", Email = "test@example.invalid" });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx => {
+            var plan = await service.ReadVehicleLink(tx, "car", "client", "abc", false);
+            Assert.NotNull(plan);
+            await db.RunTransactionAsync(inner => { Assert.Throws<InvalidOperationException>(() => service.StageVehicleLink(inner, plan!)); return Task.FromResult(true); });
+            service.StageVehicleLink(tx, plan!); Assert.Throws<InvalidOperationException>(() => service.StageVehicleLink(tx, plan!));
+            tx.Set(marker, new { Value = 1 }); throw new InvalidOperationException("abort");
+#pragma warning disable CS0162
+            return true;
+#pragma warning restore CS0162
+        }));
+        Assert.Equal(new[] { "owner" }, (await car.GetSnapshotAsync()).ConvertTo<Vehiculo>().ClientesIds);
+        Assert.Empty((await client.GetSnapshotAsync()).ConvertTo<Cliente>().VehiculosIds); Assert.False((await marker.GetSnapshotAsync()).Exists);
+        await db.RunTransactionAsync(async tx => { var plan = await service.ReadVehicleLink(tx, "car", "client", "abc", false); Assert.NotNull(plan); service.StageVehicleLink(tx, plan!); tx.Set(marker, new { Value = 1 }); return true; });
+        Assert.Equal(new[] { "owner", "client" }, (await car.GetSnapshotAsync()).ConvertTo<Vehiculo>().ClientesIds);
+        Assert.Equal(new[] { "car" }, (await client.GetSnapshotAsync()).ConvertTo<Cliente>().VehiculosIds); Assert.True((await marker.GetSnapshotAsync()).Exists);
+    }
+
+    [LocalFirestoreFact]
+    public async Task VehicleLinkWrappersPreserveGuardsAndUnion()
+    {
+        var db = NewDatabase(); var service = new VehiculoService(db);
+        var car = db.Collection("vehiculos").Document("car"); var client = db.Collection("clientes").Document("client");
+        await client.SetAsync(new Cliente { Id = "client", TipoDocumento = "DNI", NumeroDocumento = "12345678", Nombre = "Test", Apellido = "Cliente", Telefono = "1234567890", Email = "test@example.invalid" });
+        var vehicle = new Vehiculo { Id = "car", Patente = "AB123CD", TipoVehiculo = "Auto", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", Estado = "Activo", ClienteId = "owner", ClientesIds = new() { "owner" }, ClaveAsociacionHash = "ABC" };
+        await car.SetAsync(vehicle);
+        Assert.False(await service.AsociarClienteConHash("", "client", "abc")); Assert.False(await service.AsociarClienteConHash("car", "", "abc"));
+        Assert.False(await service.AsociarClienteConHash("missing", "client", "abc")); Assert.False(await service.AsociarClienteConHash("car", "missing", "abc"));
+        Assert.False(await service.AsociarClienteConHash("car", "client", "")); Assert.False(await service.AsociarClienteConHash("car", "client", "wrong"));
+        Assert.False(await service.ReclamarVehiculoSinDueno("car", new Cliente { Id = "client", TipoDocumento = "DNI", NumeroDocumento = "12345678", Nombre = "Test", Apellido = "Cliente", Telefono = "1234567890", Email = "test@example.invalid" }, "key"));
+        Assert.Equal(new[] { "owner" }, (await car.GetSnapshotAsync()).ConvertTo<Vehiculo>().ClientesIds); Assert.Empty((await client.GetSnapshotAsync()).ConvertTo<Cliente>().VehiculosIds);
+        Assert.True(await service.AsociarClienteConHash("car", "client", "abc")); Assert.True(await service.AsociarClienteConHash("car", "client", "ABC"));
+        Assert.Equal(new[] { "owner", "client" }, (await car.GetSnapshotAsync()).ConvertTo<Vehiculo>().ClientesIds); Assert.Equal(new[] { "car" }, (await client.GetSnapshotAsync()).ConvertTo<Cliente>().VehiculosIds);
+        vehicle.Estado = "Inactivo"; vehicle.ClienteId = ""; vehicle.ClientesIds = new(); vehicle.ClaveAsociacionHash = ""; await car.SetAsync(vehicle);
+        Assert.False(await service.AsociarClienteConHash("car", "client", "ABC")); Assert.False(await service.ReclamarVehiculoSinDueno("car", new Cliente { Id = "client", TipoDocumento = "DNI", NumeroDocumento = "12345678", Nombre = "Test", Apellido = "Cliente", Telefono = "1234567890", Email = "test@example.invalid" }, " "));
+        Assert.True(await service.ReclamarVehiculoSinDueno("car", new Cliente { Id = "client", TipoDocumento = "DNI", NumeroDocumento = "12345678", Nombre = "Test", Apellido = "Cliente", Telefono = "1234567890", Email = "test@example.invalid" }, "new-key"));
+        var linked = (await car.GetSnapshotAsync()).ConvertTo<Vehiculo>();
+        Assert.Equal("Activo", linked.Estado); Assert.Equal("client", linked.ClienteId); Assert.Equal(new[] { "client" }, linked.ClientesIds); Assert.Equal(VehiculoService.HashClaveAsociacion("new-key"), linked.ClaveAsociacionHash);
+        Assert.Equal(new[] { "car" }, (await client.GetSnapshotAsync()).ConvertTo<Cliente>().VehiculosIds);
+    }
+
+    [LocalFirestoreFact]
     public async Task PreparedVehicleUpdateIsAtomicAndSnapshotsInput()
     {
         var db = NewDatabase(); var service = new VehiculoService(db);

@@ -419,34 +419,64 @@ public class VehiculoService
     private async Task<bool> VincularCliente(string vehiculoId, string clienteId, string? clave, bool sinDueno)
     {
         if (string.IsNullOrWhiteSpace(vehiculoId) || string.IsNullOrWhiteSpace(clienteId)) return false;
-        var vehiculoRef = _firestore.Collection("vehiculos").Document(vehiculoId);
-        var clienteRef = _firestore.Collection("clientes").Document(clienteId);
         return await _firestore.RunTransactionAsync(async tx =>
         {
-            var vehiculoSnapshot = await tx.GetSnapshotAsync(vehiculoRef);
-            var clienteSnapshot = await tx.GetSnapshotAsync(clienteRef);
-            if (!vehiculoSnapshot.Exists || !clienteSnapshot.Exists) return false;
-            var vehiculo = vehiculoSnapshot.ConvertTo<Vehiculo>();
-            var cliente = clienteSnapshot.ConvertTo<Cliente>();
-            if (sinDueno)
-            {
-                if (!EsHuerfanoReclamable(vehiculo) || string.IsNullOrWhiteSpace(clave)) return false;
-                vehiculo.ClienteId = clienteId;
-                vehiculo.ClientesIds = new List<string> { clienteId };
-                vehiculo.ClaveAsociacionHash = clave;
-                vehiculo.Estado = "Activo";
-            }
-            else
-            {
-                if (vehiculo.Estado != "Activo" || string.IsNullOrEmpty(clave) || !string.Equals(clave, vehiculo.ClaveAsociacionHash, StringComparison.OrdinalIgnoreCase)) return false;
-                vehiculo.ClientesIds ??= new List<string>();
-                if (!vehiculo.ClientesIds.Contains(clienteId)) vehiculo.ClientesIds.Add(clienteId);
-            }
-            tx.Set(vehiculoRef, vehiculo);
-            tx.Update(clienteRef, "VehiculosIds", FieldValue.ArrayUnion(vehiculoId));
+            var plan = await ReadVehicleLink(tx, vehiculoId, clienteId, clave, sinDueno);
+            if (plan == null) return false;
+            StageVehicleLink(tx, plan);
             return true;
         });
     }
+
+    internal sealed class PreparedVehicleLink
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference vehicleRef, clientRef;
+        private readonly Vehiculo vehicle;
+        private readonly string vehicleId;
+        private bool used;
+        private PreparedVehicleLink(Transaction tx, DocumentReference vehicleRef, DocumentReference clientRef, Vehiculo vehicle, string vehicleId)
+        { transaction = tx; this.vehicleRef = vehicleRef; this.clientRef = clientRef; this.vehicle = vehicle; this.vehicleId = vehicleId; }
+
+        internal static async Task<PreparedVehicleLink?> Read(VehiculoService service, Transaction tx, string vehicleId, string clientId, string? hash, bool claimMode)
+        {
+            if (string.IsNullOrWhiteSpace(vehicleId) || string.IsNullOrWhiteSpace(clientId)) return null;
+            var vehicleRef = service._firestore.Collection("vehiculos").Document(vehicleId);
+            var clientRef = service._firestore.Collection("clientes").Document(clientId);
+            var vehicleSnapshot = await tx.GetSnapshotAsync(vehicleRef);
+            var clientSnapshot = await tx.GetSnapshotAsync(clientRef);
+            if (!vehicleSnapshot.Exists || !clientSnapshot.Exists) return null;
+            var vehicle = vehicleSnapshot.ConvertTo<Vehiculo>();
+            _ = clientSnapshot.ConvertTo<Cliente>();
+            if (claimMode)
+            {
+                if (!EsHuerfanoReclamable(vehicle) || string.IsNullOrWhiteSpace(hash)) return null;
+                vehicle.ClienteId = clientId;
+                vehicle.ClientesIds = new List<string> { clientId };
+                vehicle.ClaveAsociacionHash = hash;
+                vehicle.Estado = "Activo";
+            }
+            else
+            {
+                if (vehicle.Estado != "Activo" || string.IsNullOrEmpty(hash) || !string.Equals(hash, vehicle.ClaveAsociacionHash, StringComparison.OrdinalIgnoreCase)) return null;
+                vehicle.ClientesIds ??= new List<string>();
+                if (!vehicle.ClientesIds.Contains(clientId)) vehicle.ClientesIds.Add(clientId);
+            }
+            return new PreparedVehicleLink(tx, vehicleRef, clientRef, vehicle, vehicleId);
+        }
+
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(transaction, tx) || used) throw new InvalidOperationException("Invalid vehicle link transaction or already staged.");
+            used = true;
+            tx.Set(vehicleRef, vehicle);
+            tx.Update(clientRef, "VehiculosIds", FieldValue.ArrayUnion(vehicleId));
+        }
+    }
+
+    internal Task<PreparedVehicleLink?> ReadVehicleLink(Transaction tx, string vehicleId, string clientId, string? hash, bool claimMode) =>
+        PreparedVehicleLink.Read(this, tx, vehicleId, clientId, hash, claimMode);
+    internal void StageVehicleLink(Transaction tx, PreparedVehicleLink plan) => plan.Stage(tx);
 
     /// <summary>
     /// Desvincula un cliente de un vehículo.
