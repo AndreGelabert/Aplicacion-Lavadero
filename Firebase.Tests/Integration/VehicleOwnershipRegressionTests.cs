@@ -18,6 +18,76 @@ public class VehicleOwnershipRegressionTests
     private static FirestoreDb Database() => new FirestoreDbBuilder { ProjectId = "demo-lava-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
 
     [LocalFirestoreFact]
+    public async Task RegistrationSessionAndResponseShareTransaction()
+    {
+        const string phone = "5491112345678";
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var db = Database(); var clients = new ClienteService(db);
+        var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        var client = MakeClient("", "11111111");
+        var car = new Vehiculo { Id = "", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto" };
+        var proposal = new VehicleCatalogueProposal();
+        var inputs = clients.CreateRegistrationInputs(client, new() { new() { Nuevo = car, Propuesta = proposal } }, true, false, false);
+        Assert.NotNull(inputs);
+        var initial = await sessions.GetOrCreateSession(phone);
+        Assert.True(await sessions.TryTransition(phone, initial.IncarnationId, 0, "INICIO", null, "confirm", "choice"));
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, "two", "p2");
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "one", now, now.AddMinutes(1)))!;
+        var session = db.Collection("whatsapp_sessions").Document(phone);
+        var before = await session.GetSnapshotAsync();
+        var messages = (await db.Collection("whatsapp_inbox_scoped").GetSnapshotAsync()).Documents;
+        var conversation = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents);
+        var calls = 0;
+        var dispatcher = new WhatsAppOutboxDispatcher(db, "a", (to, text, ct) => { Assert.Equal(phone, to); Assert.Equal("reply", text); calls++; return Task.FromResult(true); }, TimeSpan.FromMinutes(1));
+        async Task<bool> Run(long revision, bool abort) => await db.RunTransactionAsync(async tx =>
+        {
+            Assert.Equal(0, calls);
+            var registration = await clients.ReadRegistration(tx, inputs);
+            var transition = await sessions.ReadTransition(tx, phone, initial.IncarnationId, revision, "confirm", "choice", "done", "next-choice");
+            var response = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(db, tx, "a", phone, "one", lease.Token, lease.Generation, now, "reply");
+            if (registration == null || transition == null || response == null) return false;
+            registration.Stage(tx);
+            sessions.StageTransition(tx, transition);
+            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, response);
+            if (abort) throw new InvalidOperationException("abort");
+            return true;
+        });
+        async Task Unchanged()
+        {
+            foreach (var name in new[] { "clientes", "vehiculos", "vehiclePlateGuards", "vehicleCatalogueProposals", "whatsapp_outbox" })
+                Assert.Empty((await db.Collection(name).GetSnapshotAsync()).Documents);
+            Assert.Equal(before.UpdateTime, (await session.GetSnapshotAsync()).UpdateTime);
+            foreach (var message in messages) Assert.Equal(message.UpdateTime, (await message.Reference.GetSnapshotAsync()).UpdateTime);
+            Assert.Equal(conversation.UpdateTime, (await conversation.Reference.GetSnapshotAsync()).UpdateTime);
+            Assert.Equal("", client.Id); Assert.Equal("", car.Id); Assert.True(string.IsNullOrEmpty(proposal.VehiculoId)); Assert.Equal(0, calls);
+        }
+        Assert.False(await Run(0, false)); await Unchanged();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(1, true)); await Unchanged();
+        Assert.True(await Run(1, false));
+        var storedClient = Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents).ConvertTo<Cliente>();
+        var storedCar = Assert.Single((await db.Collection("vehiculos").GetSnapshotAsync()).Documents).ConvertTo<Vehiculo>();
+        Assert.Equal(storedClient.Id, storedCar.ClienteId); Assert.Equal(new[] { storedClient.Id }, storedCar.ClientesIds);
+        Assert.Equal(new[] { storedCar.Id }, storedClient.VehiculosIds);
+        Assert.Single((await db.Collection("vehiclePlateGuards").GetSnapshotAsync()).Documents);
+        Assert.Single((await db.Collection("vehicleCatalogueProposals").GetSnapshotAsync()).Documents);
+        var after = await session.GetSnapshotAsync();
+        Assert.Equal("done", after.GetValue<string>("CurrentState")); Assert.Equal("next-choice", after.GetValue<string>("SelectionId")); Assert.Equal(2L, after.GetValue<long>("Revision"));
+        Assert.Equal("Completed", (await Assert.Single(messages, x => x.GetValue<string>("Id") == "one").Reference.GetSnapshotAsync()).GetValue<string>("State"));
+        Assert.Equal("one", (await conversation.Reference.GetSnapshotAsync()).GetValue<string>("Barrier"));
+        Assert.Equal("Pending", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        Assert.Null(await db.RunTransactionAsync(tx => WhatsAppWebhookInbox.ReadScopedResponseCompletion(db, tx, "a", phone, "one", lease.Token, lease.Generation, now, "reply")));
+        Assert.False(await Run(1, false));
+        Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents); Assert.Single((await db.Collection("vehiculos").GetSnapshotAsync()).Documents);
+        Assert.Equal("", client.Id); Assert.Equal("", car.Id); Assert.True(string.IsNullOrEmpty(proposal.VehiculoId));
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "two", now, now.AddMinutes(1)));
+        Assert.Equal(0, calls);
+        Assert.Equal(WhatsAppOutboxDispatcher.Result.Accepted, await dispatcher.Dispatch("a", "one", 0)); Assert.Equal(1, calls);
+        Assert.Equal("Accepted", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "two", now, now.AddMinutes(1)));
+    }
+
+    [LocalFirestoreFact]
     public async Task PreparedRegistrationAbortLeavesNoEffects()
     {
         var db = Database(); var service = new ClienteService(db);
