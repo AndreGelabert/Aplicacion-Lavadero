@@ -23,6 +23,100 @@ public class ClienteAssociationRefactorTests
         return new ClienteController(clients, new TipoDocumentoService(db), vehicles, audit, NullLogger<ClienteController>.Instance, new ClienteLifecycleService(clients, vehicles, audit), new ClienteVehicleService(clients, vehicles, audit)) { ControllerContext = new ControllerContext { HttpContext = context } };
     }
 
+    [LocalFirestoreFact]
+    public async Task AssociatedRegistrationStagesAtomicallyAndOnlyOnce()
+    {
+        var db = Database(); var service = new ClienteService(db); var client = Client("12345678");
+        var car = Vehicle("AB123CD", "owner", "owner"); car.Id = "car";
+        var reference = db.Collection("vehiculos").Document(car.Id); await reference.SetAsync(car);
+        var inputs = service.CreateAssociatedRegistrationInputs(client, car.Id, "KEY", false)!;
+        Assert.NotEmpty(inputs.ClientId);
+        async Task Run(bool abort) => await db.RunTransactionAsync(async tx =>
+        {
+            var plan = await service.ReadAssociatedRegistration(tx, inputs); Assert.NotNull(plan);
+            await db.RunTransactionAsync(async foreign => { Assert.Throws<InvalidOperationException>(() => service.StageAssociatedRegistration(foreign, plan)); await Task.CompletedTask; return true; });
+            service.StageAssociatedRegistration(tx, plan);
+            Assert.Throws<InvalidOperationException>(() => service.StageAssociatedRegistration(tx, plan));
+            tx.Create(db.Collection("syntheticEffects").Document("effect"), new Dictionary<string, object> { ["value"] = true });
+            if (abort) throw new InvalidOperationException("abort");
+            return true;
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(true));
+        Assert.Empty((await db.Collection("clientes").GetSnapshotAsync()).Documents);
+        Assert.False((await db.Collection("syntheticEffects").Document("effect").GetSnapshotAsync()).Exists);
+        Assert.Equal(car.ClientesIds, (await reference.GetSnapshotAsync()).ConvertTo<Vehiculo>().ClientesIds);
+        Assert.Equal("", client.Id); Assert.Empty(client.VehiculosIds);
+        await Run(false);
+        var stored = Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents).ConvertTo<Cliente>();
+        Assert.Equal(inputs.ClientId, stored.Id); Assert.Equal(new[] { car.Id }, stored.VehiculosIds);
+        Assert.Equal(new[] { "owner", stored.Id }, (await reference.GetSnapshotAsync()).ConvertTo<Vehiculo>().ClientesIds);
+        Assert.True((await db.Collection("syntheticEffects").Document("effect").GetSnapshotAsync()).Exists);
+        Assert.Equal("", client.Id); Assert.Empty(client.VehiculosIds);
+    }
+
+    [LocalFirestoreFact]
+    public async Task AssociatedWrapperPreservesKeyAndOrphanGuards()
+    {
+        var db = Database(); var service = new ClienteService(db); var car = Vehicle("AB123CD", "owner", "owner"); car.Id = "car";
+        var reference = db.Collection("vehiculos").Document(car.Id); await reference.SetAsync(car);
+        var rejected = Client("11111111");
+        Assert.False(await service.CrearClienteYVincular(rejected, car.Id, "bad", false));
+        Assert.Equal("", rejected.Id); Assert.Empty(rejected.VehiculosIds);
+        Assert.False(await service.CrearClienteYVincular(rejected, car.Id, "fresh", true));
+        Assert.Empty((await db.Collection("clientes").GetSnapshotAsync()).Documents);
+        Assert.Equal(car.ClientesIds, (await reference.GetSnapshotAsync()).ConvertTo<Vehiculo>().ClientesIds);
+        var linked = Client("22222222"); Assert.True(await service.CrearClienteYVincular(linked, car.Id, "KEY", false));
+        Assert.NotEmpty(linked.Id); Assert.Equal(new[] { car.Id }, linked.VehiculosIds);
+        var linkedId = linked.Id; var storedLinked = (await db.Collection("clientes").Document(linkedId).GetSnapshotAsync()).ConvertTo<Cliente>();
+        Assert.Equal(linkedId, storedLinked.Id); Assert.Equal(new[] { car.Id }, storedLinked.VehiculosIds);
+        Assert.Equal(new[] { "owner", linkedId }, (await reference.GetSnapshotAsync()).ConvertTo<Vehiculo>().ClientesIds); Assert.Equal(linkedId, linked.Id);
+        car.Id = "orphan"; car.Estado = "Inactivo"; car.ClienteId = ""; car.ClientesIds.Clear(); car.ClaveAsociacionHash = "";
+        await db.Collection("vehiculos").Document(car.Id).SetAsync(car);
+        var owner = Client("33333333"); Assert.True(await service.CrearClienteYVincular(owner, car.Id, "fresh", true));
+        var claimed = (await db.Collection("vehiculos").Document(car.Id).GetSnapshotAsync()).ConvertTo<Vehiculo>();
+        Assert.Equal(owner.Id, claimed.ClienteId); Assert.Equal(new[] { owner.Id }, claimed.ClientesIds); Assert.Equal("fresh", claimed.ClaveAsociacionHash); Assert.Equal("Activo", claimed.Estado);
+    }
+
+    [LocalFirestoreFact]
+    public async Task AssociatedWrapperRejectsGuardsWithoutPublishingOrPersisting()
+    {
+        foreach (var scenario in new[] { "blank-id", "missing", "inactive", "wrong-key", "empty-key", "owned-orphan", "orphan-empty-key" })
+        {
+            var db = Database(); var service = new ClienteService(db); var car = Vehicle("AB123CD", "owner", "owner"); car.Id = "car";
+            if (scenario == "inactive") car.Estado = "Inactivo";
+            if (scenario == "orphan-empty-key") { car.Estado = "Inactivo"; car.ClienteId = ""; car.ClientesIds.Clear(); }
+            var reference = db.Collection("vehiculos").Document(car.Id); await reference.SetAsync(car);
+            var existing = Client("99999999"); existing.Id = "existing"; await db.Collection("clientes").Document(existing.Id).SetAsync(existing);
+            var beforeCar = JsonSerializer.Serialize((await reference.GetSnapshotAsync()).ToDictionary());
+            var beforeStored = JsonSerializer.Serialize((await db.Collection("clientes").Document(existing.Id).GetSnapshotAsync()).ToDictionary());
+            var client = Client("11111111"); client.Id = "original"; client.VehiculosIds.Add("previous");
+            var beforeClient = JsonSerializer.Serialize(client);
+            var vehicleId = scenario == "blank-id" ? " " : scenario == "missing" ? "missing" : car.Id;
+            var hash = scenario == "wrong-key" ? "bad" : scenario == "empty-key" || scenario == "orphan-empty-key" ? "" : "key";
+            Assert.False(await service.CrearClienteYVincular(client, vehicleId, hash, scenario == "owned-orphan" || scenario == "orphan-empty-key"));
+            Assert.Equal(beforeClient, JsonSerializer.Serialize(client));
+            Assert.Equal(beforeCar, JsonSerializer.Serialize((await reference.GetSnapshotAsync()).ToDictionary()));
+            Assert.Equal(beforeStored, JsonSerializer.Serialize((await db.Collection("clientes").Document(existing.Id).GetSnapshotAsync()).ToDictionary()));
+            Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents);
+        }
+    }
+
+    [LocalFirestoreFact]
+    public async Task AssociatedWrapperExceptionDoesNotPublishOrPersist()
+    {
+        var db = Database(); var service = new ClienteService(db); var reference = db.Collection("vehiculos").Document("bad");
+        await reference.SetAsync(new Dictionary<string, object> { ["ClientesIds"] = 123, ["Estado"] = "Activo" });
+        var existing = Client("99999999"); existing.Id = "existing"; await db.Collection("clientes").Document(existing.Id).SetAsync(existing);
+        var beforeCar = JsonSerializer.Serialize((await reference.GetSnapshotAsync()).ToDictionary());
+        var beforeStored = JsonSerializer.Serialize((await db.Collection("clientes").Document(existing.Id).GetSnapshotAsync()).ToDictionary());
+        var client = Client("11111111"); client.Id = "original"; client.VehiculosIds.Add("previous"); var beforeClient = JsonSerializer.Serialize(client);
+        await Assert.ThrowsAnyAsync<Exception>(() => service.CrearClienteYVincular(client, "bad", "key", false));
+        Assert.Equal(beforeClient, JsonSerializer.Serialize(client));
+        Assert.Equal(beforeCar, JsonSerializer.Serialize((await reference.GetSnapshotAsync()).ToDictionary()));
+        Assert.Equal(beforeStored, JsonSerializer.Serialize((await db.Collection("clientes").Document(existing.Id).GetSnapshotAsync()).ToDictionary()));
+        Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents);
+    }
+
     [Fact]
     public async Task VehicleQueryRequiresBothPermissionsBeforeAccessingServices()
     {

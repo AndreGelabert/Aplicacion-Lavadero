@@ -188,37 +188,90 @@ public class ClienteService
 
     public async Task<bool> CrearClienteYVincular(Cliente cliente, string vehiculoId, string hash, bool sinDueno)
     {
-        cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
-        if (string.IsNullOrWhiteSpace(vehiculoId)) return false;
-        var clienteRef = _firestore.Collection("clientes").Document();
-        var vehiculoRef = _firestore.Collection("vehiculos").Document(vehiculoId);
-        cliente.Id = clienteRef.Id;
-        return await _firestore.RunTransactionAsync(async tx =>
+        var inputs = CreateAssociatedRegistrationInputs(cliente, vehiculoId, hash, sinDueno);
+        if (inputs == null) return false;
+        var result = await _firestore.RunTransactionAsync(async tx =>
         {
-            var snapshot = await tx.GetSnapshotAsync(vehiculoRef);
-            if (!snapshot.Exists) return false;
-            var vehiculo = snapshot.ConvertTo<Vehiculo>();
-            if (sinDueno)
+            var plan = await ReadAssociatedRegistration(tx, inputs);
+            if (plan == null) return false;
+            StageAssociatedRegistration(tx, plan);
+            return true;
+        });
+        if (result)
+        {
+            cliente.Id = inputs.ClientId;
+            cliente.VehiculosIds = new List<string> { vehiculoId };
+            cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
+        }
+        return result;
+    }
+
+    internal sealed class AssociatedRegistrationInputs
+    {
+        private readonly Cliente client;
+        private readonly DocumentReference clientRef, vehicleRef;
+        private readonly string hash;
+        private readonly bool orphan;
+        internal string ClientId => clientRef.Id;
+        private AssociatedRegistrationInputs(Cliente client, DocumentReference clientRef, DocumentReference vehicleRef, string hash, bool orphan)
+        { this.client = client; this.clientRef = clientRef; this.vehicleRef = vehicleRef; this.hash = hash; this.orphan = orphan; }
+        internal static AssociatedRegistrationInputs? Create(ClienteService service, Cliente client, string vehicleId, string hash, bool orphan)
+        {
+            client = CopiarCliente(client);
+            client.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
+            if (string.IsNullOrWhiteSpace(vehicleId)) return null;
+            var clientRef = service._firestore.Collection("clientes").Document();
+            client.Id = clientRef.Id;
+            client.VehiculosIds = new List<string> { vehicleId };
+            return new AssociatedRegistrationInputs(client, clientRef, service._firestore.Collection("vehiculos").Document(vehicleId), hash, orphan);
+        }
+        internal Task<PreparedAssociatedRegistration?> Read(Transaction tx) => PreparedAssociatedRegistration.Read(tx, client, clientRef, vehicleRef, hash, orphan);
+    }
+
+    internal sealed class PreparedAssociatedRegistration
+    {
+        private readonly Transaction transaction;
+        private readonly Cliente client;
+        private readonly Vehiculo vehicle;
+        private readonly DocumentReference clientRef, vehicleRef;
+        private bool used;
+        private PreparedAssociatedRegistration(Transaction transaction, Cliente client, Vehiculo vehicle, DocumentReference clientRef, DocumentReference vehicleRef)
+        { this.transaction = transaction; this.client = client; this.vehicle = vehicle; this.clientRef = clientRef; this.vehicleRef = vehicleRef; }
+        internal static async Task<PreparedAssociatedRegistration?> Read(Transaction tx, Cliente initial, DocumentReference clientRef, DocumentReference vehicleRef, string hash, bool orphan)
+        {
+            var snapshot = await tx.GetSnapshotAsync(vehicleRef);
+            if (!snapshot.Exists) return null;
+            var client = CopiarCliente(initial);
+            var vehicle = snapshot.ConvertTo<Vehiculo>();
+            if (orphan)
             {
-                if (!VehiculoService.EsHuerfanoReclamable(vehiculo) || string.IsNullOrWhiteSpace(hash)) return false;
-                vehiculo.ClienteId = cliente.Id;
-                vehiculo.ClienteNombreCompleto = cliente.NombreCompleto;
-                vehiculo.ClientesIds = new List<string> { cliente.Id };
-                vehiculo.Estado = "Activo";
-                vehiculo.ClaveAsociacionHash = hash;
+                if (!VehiculoService.EsHuerfanoReclamable(vehicle) || string.IsNullOrWhiteSpace(hash)) return null;
+                vehicle.ClienteId = client.Id;
+                vehicle.ClienteNombreCompleto = client.NombreCompleto;
+                vehicle.ClientesIds = new List<string> { client.Id };
+                vehicle.Estado = "Activo";
+                vehicle.ClaveAsociacionHash = hash;
             }
             else
             {
-                if (vehiculo.Estado != "Activo" || string.IsNullOrEmpty(hash) || !string.Equals(hash, vehiculo.ClaveAsociacionHash, StringComparison.OrdinalIgnoreCase)) return false;
-                vehiculo.ClientesIds ??= new List<string>();
-                if (!vehiculo.ClientesIds.Contains(cliente.Id)) vehiculo.ClientesIds.Add(cliente.Id);
+                if (vehicle.Estado != "Activo" || string.IsNullOrEmpty(hash) || !string.Equals(hash, vehicle.ClaveAsociacionHash, StringComparison.OrdinalIgnoreCase)) return null;
+                vehicle.ClientesIds ??= new List<string>();
+                if (!vehicle.ClientesIds.Contains(client.Id)) vehicle.ClientesIds.Add(client.Id);
             }
-            cliente.VehiculosIds = new List<string> { vehiculoId };
-            tx.Create(clienteRef, cliente);
-            tx.Set(vehiculoRef, vehiculo);
-            return true;
-        });
+            return new PreparedAssociatedRegistration(tx, client, vehicle, clientRef, vehicleRef);
+        }
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(transaction, tx) || used) throw new InvalidOperationException("Invalid registration transaction or already staged.");
+            used = true;
+            tx.Create(clientRef, client);
+            tx.Set(vehicleRef, vehicle);
+        }
     }
+
+    internal AssociatedRegistrationInputs? CreateAssociatedRegistrationInputs(Cliente client, string vehicleId, string hash, bool orphan) => AssociatedRegistrationInputs.Create(this, client, vehicleId, hash, orphan);
+    internal Task<PreparedAssociatedRegistration?> ReadAssociatedRegistration(Transaction tx, AssociatedRegistrationInputs inputs) => inputs.Read(tx);
+    internal void StageAssociatedRegistration(Transaction tx, PreparedAssociatedRegistration plan) => plan.Stage(tx);
 
     public sealed class VinculoWeb
     {
