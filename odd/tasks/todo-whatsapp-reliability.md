@@ -39,6 +39,8 @@ Las afirmaciones históricas de TODO.md deben validarse: ya existe una inbox par
 
 ### S3 — WA-02 (texto literal de TODO.md)
 
+Cambio de requisito autorizado: "Corregir el rechazo de servicios duplicados (recomendado)". Efecto: "Agregar la validación antes de la transacción, conservar la prueba y verificar que el rechazo no modifica cupón, capacidad ni reservas." Cada `ServicioId` debe ser distinto, independientemente de `PaqueteId`.
+
 ## [ ] WA-02 — Cambios de negocio consistentes y respuestas pendientes mediante outbox
 
 **Problema que resuelve:** el flujo puede guardar cambios del cliente, vehículo o sesión y luego fallar al enviar la respuesta. También puede ocurrir lo contrario: Meta acepta el envío, pero la aplicación pierde su respuesta y no sabe si repetirlo. Reintentar todo el flujo puede duplicar operaciones.
@@ -124,6 +126,12 @@ T4 y T5 se intercalan: T4.3 depende de implementación completa de T5, pero T5 n
 Estimación provisional: más de 400 líneas entre diseño, implementación y pruebas; siete unidades revisables, tamaño real por determinar. Commits locales por unidad sujetos al padre; sin publicación.
 
 ## Log
+
+L104. T5.3 S3 parcial: el padre autorizó explícitamente la guarda de `ServicioId` distinto con comparación ordinal, independientemente de `PaqueteId`, antes de la transacción y con entradas congeladas. Se conservan los cuatro casos existentes y sus aserciones de ausencia de escrituras. Job 26 RED: exit 1, 92/93, esperaba `ArgumentException`; la ausencia de guarda se confirmó en código baseline, no mediante ejecución baseline. Job 27 del padre, primera ejecución GREEN tras la corrección: exit 0, 93/93, 0 fallidas y 0 omitidas, 19 s de pruebas y 67 s totales, con advertencias `Connection reset`. Verificación independiente de extracción privada y guarda separada: solo estructural, 0 probes runtime, no es PASS runtime. Unidad de reserva privada de 35 líneas más guarda de 2 líneas, pendiente de commit y revisión del padre; riesgos 2 (autorización de sesión), 3 (contrato compartido) y 4 (concurrencia de capacidad) pendientes. T5 `in_progress`, T4 `pending`, S3/S5 parciales; sin activación.
+
+L103. T5.3 S3 parcial: requisito autorizado "Corregir el rechazo de servicios duplicados (recomendado)"; efecto "Agregar la validación antes de la transacción, conservar la prueba y verificar que el rechazo no modifica cupón, capacidad ni reservas." Job 26 del padre RED: exit 1, 92/93, `TurnoCuponReservaIntegrationTests.DuplicateServiceSelectionsRejectWithoutCouponOrCoordinationWrites`, línea 38, esperaba `ArgumentException` y no se lanzó; cubre cuatro combinaciones de paquete. Baseline de código `git show 56f2dd5` confirma ausencia de guarda, sin afirmación de runtime baseline. Extracción privada Read/Stage conservada; verificación independiente estructural, 0 probes runtime. Validación runtime de 93 pruebas pendiente del padre. T5 `in_progress`, T4 `pending`, S3/S5 parciales; sin commit ni activación.
+
+L102. T5.3 S3 parcial: extracción privada Read/Stage de reserva real, sin participante externo ni integración; wrapper conserva transacción, reintentos y replay. T5 `in_progress`, T4 `pending`, S3/S5 parciales; GREEN y revisión pendientes del padre. Riesgos 2 (autorización de sesión), 3 (contrato compartido) y 4 (concurrencia de capacidad) pendientes.
 
 L101. Spot check del padre, job 25, T5.3 S3 parcial: exit 0, 131/131 aprobadas, 0 fallidas y 0 omitidas; 26 s de pruebas y 62 s totales, con advertencias `Connection reset`. La prueba compone rotación real, sesión, inbox y outbox; cubre rollback, sesión obsoleta, titular incorrecto, duplicado y despacho simulado. Primera ejecución runtime del padre GREEN, sin RED artificial. Evaluación: riesgo medio, 61 líneas, unidad solo de pruebas, `reviewDue=false`. Unidad actual pendiente de commit del padre. Unidades previas: `9bb60a7` composición de desvínculo y `2fc8660` rotación, esta última de aproximadamente 84 líneas. T5 `in_progress`, T4 `pending`, S3/S5 parciales; siguiente exploración candidata: reserva en `TurnoService`, con propietario transaccional externo aún no preparado. La rama supera 4k líneas en total y no es un único candidato; publicación por decidir, sin push ni activación.
 

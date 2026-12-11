@@ -322,7 +322,8 @@ internal sealed class TurnoService(FirestoreDb db)
         if (!ValidDocumentId(input.Id) || !ValidDocumentId(input.ClienteId) || !ValidDocumentId(input.VehiculoId) ||
             string.IsNullOrWhiteSpace(input.Origen) || string.IsNullOrWhiteSpace(input.ClaveIdempotencia) ||
             input.InicioUtc == default || input.InicioUtc.Kind != DateTimeKind.Utc || input.Servicios == null ||
-            input.Servicios.Count is < 1 or > 100 || input.Servicios.Any(s => s == null || !ValidDocumentId(s.ServicioId) || (s.PaqueteId != null && !ValidDocumentId(s.PaqueteId))))
+            input.Servicios.Count is < 1 or > 100 || input.Servicios.Any(s => s == null || !ValidDocumentId(s.ServicioId) || (s.PaqueteId != null && !ValidDocumentId(s.PaqueteId))) ||
+            input.Servicios.Select(s => s.ServicioId).Distinct(StringComparer.Ordinal).Count() != input.Servicios.Count)
             throw new ArgumentException("Datos de turno inválidos.", nameof(input));
         if ((input.ClienteTrajoId != null && !ValidDocumentId(input.ClienteTrajoId)) ||
             (input.ClienteRetiraId != null && !ValidDocumentId(input.ClienteRetiraId)) || input.Descuento is < 0 or > 100)
@@ -335,7 +336,7 @@ internal sealed class TurnoService(FirestoreDb db)
         var requestRef = db.Collection("turno_solicitudes").Document(key);
         var appointmentRef = db.Collection("turnos").Document(frozen.Id);
         var lockRef = db.Collection("coordinacion").Document("turnos");
-        return await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        async Task<(TurnoBookingResult Result, PreparedBooking? Plan)> Read(Transaction tx)
         {
             var capacity = await tx.GetSnapshotAsync(lockRef);
             var request = await tx.GetSnapshotAsync(requestRef);
@@ -351,7 +352,7 @@ internal sealed class TurnoService(FirestoreDb db)
                     throw new InvalidOperationException("Turno persistido inválido.");
                 if (schema == "ids-v4" && !ValidFrozenCoupon(request, frozen, appointment))
                     throw new InvalidOperationException("Términos de cupón inválidos.");
-                return new TurnoBookingResult(true);
+                return (new TurnoBookingResult(true), null);
             }
             if (appointment.Exists) throw new InvalidOperationException("El turno ya existe.");
             DocumentSnapshot? session = null;
@@ -403,12 +404,14 @@ internal sealed class TurnoService(FirestoreDb db)
             if (config.CapacidadMaximaConcurrente <= 0 || config.IntervaloInicioTurnosMinutos <= 0)
                 throw new InvalidOperationException("Configuración inválida.");
             if (employees.Count == 0)
-                return new TurnoBookingResult(false, "No hay empleados activos en el lavadero para atender turnos.");
+                return (new TurnoBookingResult(false, "No hay empleados activos en el lavadero para atender turnos."), null);
             var availability = TurnoAvailabilityPolicy.CheckAvailability(candidate.InicioUtc,
                 candidate.Vehiculos[0].Servicios.Select(s => s.TiempoEstimado), candidate.Vehiculos[0].CantidadEmpleadosRequeridos,
                 config.CapacidadMaximaConcurrente, employees.Count, openings, intervals, DateTime.UtcNow, anchor, config.IntervaloInicioTurnosMinutos);
             if (!availability.IsAvailable)
-                return new TurnoBookingResult(false, availability.Message);
+                return (new TurnoBookingResult(false, availability.Message), null);
+            return (new TurnoBookingResult(true), PreparedBooking.Create(tx, () =>
+            {
             if (couponRef != null) tx.Update(couponRef, "Consumed", true);
             if (authorization is { } confirmed && session != null)
                 tx.Update(session.Reference, new Dictionary<string, object> {
@@ -427,8 +430,29 @@ internal sealed class TurnoService(FirestoreDb db)
             var version = capacity.Exists ? capacity.GetValue<long>("Version") : 0;
             tx.Set(lockRef, new Dictionary<string, object> { ["Version"] = checked(version + 1) });
             EmployeeMembershipVersion.Advance(tx, membership);
-            return new TurnoBookingResult(true);
+            }));
+        }
+        return await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        {
+            var (result, plan) = await Read(tx);
+            plan?.Stage(tx);
+            return result;
         }));
+    }
+
+    private sealed class PreparedBooking
+    {
+        private readonly Transaction transaction;
+        private readonly Action stage;
+        private bool used;
+        private PreparedBooking(Transaction transaction, Action stage) { this.transaction = transaction; this.stage = stage; }
+        public static PreparedBooking Create(Transaction transaction, Action stage) => new(transaction, stage);
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de reserva inválida.");
+            used = true;
+            stage();
+        }
     }
 
     private async Task ValidarLavadosIniciados(Transaction tx, IEnumerable<DocumentSnapshot> appointments)
