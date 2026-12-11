@@ -318,6 +318,12 @@ internal sealed class TurnoService(FirestoreDb db)
 
     private async Task<TurnoBookingResult> ReservarCore(SnapshotRequest input, BookingAuthorization? authorization)
     {
+        var operation = PrepareBooking(input, authorization);
+        return await RetryAborted(() => db.RunTransactionAsync(operation));
+    }
+
+    private Func<Transaction, Task<TurnoBookingResult>> PrepareBooking(SnapshotRequest input, BookingAuthorization? authorization)
+    {
         ArgumentNullException.ThrowIfNull(input);
         if (!ValidDocumentId(input.Id) || !ValidDocumentId(input.ClienteId) || !ValidDocumentId(input.VehiculoId) ||
             string.IsNullOrWhiteSpace(input.Origen) || string.IsNullOrWhiteSpace(input.ClaveIdempotencia) ||
@@ -432,12 +438,12 @@ internal sealed class TurnoService(FirestoreDb db)
             EmployeeMembershipVersion.Advance(tx, membership);
             }));
         }
-        return await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        return async tx =>
         {
             var (result, plan) = await Read(tx);
             plan?.Stage(tx);
             return result;
-        }));
+        };
     }
 
     private sealed class PreparedBooking
