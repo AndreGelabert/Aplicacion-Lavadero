@@ -574,6 +574,62 @@ public class WhatsAppSessionTransitionIntegrationTests
     }
 
     [Fact]
+    public void ClientAssociationCannotBeConstructedByCallers()
+    {
+        Assert.Empty(typeof(WhatsAppSessionService.ClientAssociation).GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).Where(c => !c.IsPrivate));
+    }
+
+    [LocalFirestoreFact]
+    public async Task ClientAssociationComposesAndEnforcesOwnership()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678";
+        var initial = await service.GetOrCreateSession(phone);
+        var doc = db.Collection("whatsapp_sessions").Document(phone);
+        var other = db.Collection("synthetic").Document("association");
+        await other.SetAsync(new Dictionary<string, object> { ["value"] = 0 });
+        var before = await doc.GetSnapshotAsync();
+        var otherBefore = await other.GetSnapshotAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx => {
+            var p = await service.ReadClientAssociation(tx, phone, initial.IncarnationId!, initial.Revision, "client");
+            Assert.NotNull(p); service.StageClientAssociation(tx, p); tx.Update(other, "value", 1);
+            throw new InvalidOperationException("abort");
+        }));
+        Assert.Equal(before.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+        Assert.Equal(otherBefore.UpdateTime, (await other.GetSnapshotAsync()).UpdateTime);
+        var foreign = await db.RunTransactionAsync(tx => service.ReadClientAssociation(tx, phone, initial.IncarnationId!, initial.Revision, "client"));
+        Assert.NotNull(foreign);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(tx => { service.StageClientAssociation(tx, foreign); return Task.CompletedTask; }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync(async tx => {
+            var p = await service.ReadClientAssociation(tx, phone, initial.IncarnationId!, initial.Revision, "client");
+            Assert.NotNull(p); service.StageClientAssociation(tx, p); service.StageClientAssociation(tx, p);
+        }));
+        Assert.Equal(before.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+        Assert.Equal(otherBefore.UpdateTime, (await other.GetSnapshotAsync()).UpdateTime);
+        await db.RunTransactionAsync(async tx => {
+            Assert.Null(await service.ReadClientAssociation(tx, phone, "wrong", initial.Revision, "client"));
+            Assert.Null(await service.ReadClientAssociation(tx, phone, initial.IncarnationId!, initial.Revision + 1, "client"));
+            Assert.Null(await service.ReadClientAssociation(tx, phone, " ", initial.Revision, "client"));
+            Assert.Null(await service.ReadClientAssociation(tx, phone, initial.IncarnationId!, -1, "client"));
+            Assert.Null(await service.ReadClientAssociation(tx, phone, initial.IncarnationId!, long.MaxValue, "client"));
+        });
+        Assert.Equal(before.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+        Assert.Equal(otherBefore.UpdateTime, (await other.GetSnapshotAsync()).UpdateTime);
+        var start = DateTime.UtcNow;
+        await db.RunTransactionAsync(async tx => {
+            var p = await service.ReadClientAssociation(tx, phone, initial.IncarnationId!, initial.Revision, "client");
+            Assert.NotNull(p); service.StageClientAssociation(tx, p); tx.Update(other, "value", 1);
+        });
+        var result = await service.GetOrCreateSession(phone);
+        Assert.Equal("client", result.ClienteId);
+        Assert.Equal(WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO, result.CurrentState);
+        Assert.Equal(initial.Revision + 1, result.Revision);
+        Assert.InRange(result.LastInteraction, start, DateTime.UtcNow);
+        Assert.Equal(1L, (await other.GetSnapshotAsync()).GetValue<long>("value"));
+    }
+
+    [Fact]
     public void BookingTransitionCannotBeConstructedByCallers()
     {
         Assert.Empty(typeof(WhatsAppSessionService.BookingTransition).GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).Where(c => !c.IsPrivate));

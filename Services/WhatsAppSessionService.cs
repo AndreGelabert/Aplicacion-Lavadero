@@ -123,9 +123,57 @@ public class WhatsAppSessionService
 
     internal void StageStateUpdate(Transaction tx, StateUpdate prepared) => prepared.Stage(tx);
 
-    internal Task<bool> TryAssociateClient(string phone, string incarnation, long revision, string client) =>
-        TrySessionMutation(phone, incarnation, revision, session => new() {
-            ["ClienteId"] = client, ["CurrentState"] = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO });
+    internal async Task<bool> TryAssociateClient(string phone, string incarnation, long revision, string client)
+    {
+        if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return false;
+        return await _firestore.RunTransactionAsync(async tx => {
+            var prepared = await ReadClientAssociation(tx, phone, incarnation, revision, client);
+            if (prepared == null) return false;
+            StageClientAssociation(tx, prepared);
+            return true;
+        });
+    }
+
+    internal sealed class ClientAssociation
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly string client;
+        private readonly long revision;
+        private bool staged;
+        private ClientAssociation(Transaction transaction, DocumentReference reference, string client, long revision)
+            => (this.transaction, this.reference, this.client, this.revision) = (transaction, reference, client, revision);
+
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+            if (staged) throw new InvalidOperationException("Transition already staged");
+            tx.Update(reference, new Dictionary<string, object> {
+                ["ClienteId"] = client, ["CurrentState"] = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
+                ["Revision"] = revision + 1, ["LastInteraction"] = DateTime.UtcNow });
+            staged = true;
+        }
+
+        internal static async Task<ClientAssociation?> Read(WhatsAppSessionService service, Transaction tx, string phone,
+            string incarnation, long revision, string client)
+        {
+            if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return null;
+            var reference = service._firestore.Collection(SESSIONS_COLLECTION).Document(phone);
+            var snapshot = await tx.GetSnapshotAsync(reference);
+            if (!snapshot.Exists) return null;
+            var data = snapshot.ToDictionary();
+            if (!data.TryGetValue("Id", out var id) || !Equals(id, phone) ||
+                !data.TryGetValue("IncarnationId", out var storedIncarnation) || !Equals(storedIncarnation, incarnation) ||
+                !data.TryGetValue("Revision", out var storedRevision) || !Equals(storedRevision, revision)) return null;
+            _ = snapshot.ConvertTo<WhatsAppSession>();
+            return new ClientAssociation(tx, reference, client, revision);
+        }
+    }
+
+    internal Task<ClientAssociation?> ReadClientAssociation(Transaction tx, string phone, string incarnation, long revision, string client) =>
+        ClientAssociation.Read(this, tx, phone, incarnation, revision, client);
+
+    internal void StageClientAssociation(Transaction tx, ClientAssociation prepared) => prepared.Stage(tx);
 
     internal Task<bool> TrySaveTemporaryData(string phone, string incarnation, long revision, string key, string value)
     {
