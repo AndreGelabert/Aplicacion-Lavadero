@@ -78,6 +78,76 @@ public class WhatsAppBookingFlowIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task PreparedBookingStagesOnlyOnceAndRollsBack()
+    {
+        var (db, service, request, auth) = await Setup();
+        var operation = TurnoService.WhatsAppBookingOperation.Prepare(service, request, auth);
+        var membershipRef = db.Collection("coordinacion").Document("empleados");
+        await membershipRef.SetAsync(new { Version = 7L });
+        var before = new[] { await db.Collection("whatsapp_sessions").Document(auth.Phone).GetSnapshotAsync(), await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync(), await membershipRef.GetSnapshotAsync() };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync<bool>(async tx =>
+        {
+            var read = await operation.ReadAsync(tx);
+            Assert.True(read.Result.Success);
+            read.Stage(tx);
+            Assert.Throws<InvalidOperationException>(() => read.Stage(tx));
+            throw new InvalidOperationException("rollback");
+        }));
+        Assert.Empty((await db.Collection("turnos").GetSnapshotAsync()).Documents);
+        Assert.Empty((await db.Collection("turno_solicitudes").GetSnapshotAsync()).Documents);
+        foreach (var snapshot in before)
+        {
+            var after = await snapshot.Reference.GetSnapshotAsync();
+            Assert.Equal(snapshot.Exists, after.Exists);
+            Assert.Equal(snapshot.UpdateTime, after.UpdateTime);
+            if (snapshot.Exists) Assert.Equal(snapshot.ToDictionary(), after.ToDictionary());
+        }
+        Assert.True(await db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.ReadAsync(tx);
+            read.Stage(tx);
+            return read.Result.Success;
+        }));
+        var saved = (await db.Collection("turnos").Document(request.Id).GetSnapshotAsync()).ConvertTo<Turno>();
+        Assert.Equal((request.Id, request.ClienteId, request.Origen, request.ClaveIdempotencia, request.InicioUtc, "Pendiente"), (saved.Id, saved.ClienteId, saved.Origen, saved.ClaveIdempotencia, saved.InicioUtc, saved.Estado));
+        Assert.Equal(request.VehiculoId, saved.Vehiculos.Single().VehiculoId);
+        Assert.Equal(new[] { "s" }, saved.Vehiculos.Single().Servicios.Select(s => s.ServicioId));
+        var marker = Assert.Single((await db.Collection("turno_solicitudes").GetSnapshotAsync()).Documents);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(request.ClaveIdempotencia))), marker.Id);
+        Assert.Equal("ids-v2", marker.GetValue<string>("Esquema"));
+        Assert.Equal(JsonSerializer.Serialize(request), marker.GetValue<string>("Solicitud"));
+        var session = await before[0].Reference.GetSnapshotAsync();
+        Assert.Equal("MENU_CLIENTE_AUTENTICADO", session.GetValue<string>("CurrentState"));
+        Assert.Equal(auth.Revision + 1, session.GetValue<long>("Revision"));
+        Assert.False(session.ContainsField("SelectionId"));
+        Assert.False(session.ContainsField("BookingRequest"));
+        Assert.False(session.ContainsField("BookingTolerance"));
+        Assert.Equal(1L, (await before[1].Reference.GetSnapshotAsync()).GetValue<long>("Version"));
+        var membership = await membershipRef.GetSnapshotAsync();
+        Assert.Equal(8L, membership.GetValue<long>("Version"));
+    }
+
+    [LocalFirestoreFact]
+    public async Task PreparedBookingRejectsForeignTransactionAndFreezesServices()
+    {
+        var (db, service, request, auth) = await Setup();
+        var services = new List<TurnoService.SnapshotSelection>(request.Servicios);
+        request = request with { Servicios = services };
+        var operation = TurnoService.WhatsAppBookingOperation.Prepare(service, request, auth);
+        services.Clear();
+        var foreign = await db.RunTransactionAsync(tx => Task.FromResult(tx));
+        await db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.ReadAsync(tx);
+            Assert.Throws<InvalidOperationException>(() => read.Stage(foreign));
+            read.Stage(tx);
+            return true;
+        });
+        var saved = (await db.Collection("turnos").Document(request.Id).GetSnapshotAsync()).ConvertTo<Turno>();
+        Assert.Equal(new[] { "s" }, saved.Vehiculos.Single().Servicios.Select(s => s.ServicioId));
+    }
+
+    [LocalFirestoreFact]
     public async Task ExistingWebReservationRemainsSupported()
     {
         var (db, service, request, _) = await Setup();

@@ -307,13 +307,53 @@ internal sealed class TurnoService(FirestoreDb db)
 
     internal Task<TurnoBookingResult> ReservarWhatsAppConDetalle(SnapshotRequest input, BookingAuthorization authorization)
     {
-        ArgumentNullException.ThrowIfNull(authorization);
-        if (!ValidDocumentId(authorization.Phone) || string.IsNullOrWhiteSpace(authorization.Incarnation) ||
-            authorization.Revision < 0 || authorization.Revision == long.MaxValue ||
-            string.IsNullOrWhiteSpace(authorization.Selection) || authorization.Tolerance is < 0 or > 525600 ||
-            input == null || input.Origen != "WhatsApp")
-            throw new ArgumentException("Autorización de sesión inválida.");
-        return ReservarCore(input, authorization);
+        WhatsAppBookingOperation.Validate(input, authorization);
+        return ExecuteWhatsAppBooking(input, authorization);
+    }
+
+    private async Task<TurnoBookingResult> ExecuteWhatsAppBooking(SnapshotRequest input, BookingAuthorization authorization)
+    {
+        var operation = WhatsAppBookingOperation.Prepare(this, input, authorization);
+        return await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.ReadAsync(tx);
+            read.Stage(tx);
+            return read.Result;
+        }));
+    }
+
+    internal sealed class WhatsAppBookingOperation
+    {
+        private readonly BookingOperation operation;
+        private WhatsAppBookingOperation(BookingOperation operation) => this.operation = operation;
+
+        internal static void Validate(SnapshotRequest input, BookingAuthorization authorization)
+        {
+            ArgumentNullException.ThrowIfNull(authorization);
+            if (!ValidDocumentId(authorization.Phone) || string.IsNullOrWhiteSpace(authorization.Incarnation) ||
+                authorization.Revision < 0 || authorization.Revision == long.MaxValue ||
+                string.IsNullOrWhiteSpace(authorization.Selection) || authorization.Tolerance is < 0 or > 525600 ||
+                input == null || input.Origen != "WhatsApp")
+                throw new ArgumentException("Autorización de sesión inválida.");
+        }
+
+        internal static WhatsAppBookingOperation Prepare(TurnoService service, SnapshotRequest input, BookingAuthorization authorization)
+        {
+            Validate(input, authorization);
+            return new WhatsAppBookingOperation(service.PrepareBooking(input, authorization));
+        }
+
+        public Task<WhatsAppBookingRead> ReadAsync(Transaction tx) => WhatsAppBookingRead.ReadAsync(tx, this);
+
+        internal sealed class WhatsAppBookingRead
+        {
+            private readonly BookingRead read;
+            private WhatsAppBookingRead(BookingRead read) => this.read = read;
+            internal static async Task<WhatsAppBookingRead> ReadAsync(Transaction tx, WhatsAppBookingOperation operation) =>
+                new(await operation.operation.Read(tx));
+            public TurnoBookingResult Result => read.Result;
+            public void Stage(Transaction tx) => read.Stage(tx);
+        }
     }
 
     private async Task<TurnoBookingResult> ReservarCore(SnapshotRequest input, BookingAuthorization? authorization)
