@@ -39,6 +39,8 @@ Las afirmaciones históricas de TODO.md deben validarse: ya existe una inbox par
 
 ### S3 — WA-02 (texto literal de TODO.md)
 
+Cambio de requisito autorizado: "Sí: rechazar el botón si la sesión cambió (recomendado)". Efecto: "Sin escrituras adicionales ni aceptación/rechazo del turno; responder «⚠️ La sesión cambió. Intenta nuevamente.» y no abrir el menú."
+
 Cambio de requisito autorizado: "Sí: corregir también OfferId corrupto (recomendado)". Efecto: "Rechazar con InvalidOperationException y sin escrituras; mantener la prueba, el resto de las guardas y los mensajes."
 
 Cambio de requisito autorizado: "Sí: rechazar el tipo corrupto sin escrituras (recomendado)". Efecto: "Comprobar el tipo del campo antes de compararlo, conservar la prueba y no cambiar la autorización ni el mapeo HTTP general."
@@ -130,6 +132,14 @@ T4 y T5 se intercalan: T4.3 depende de implementación completa de T5, pero T5 n
 Estimación provisional: más de 400 líneas entre diseño, implementación y pruebas; siete unidades revisables, tamaño real por determinar. Commits locales por unidad sujetos al padre; sin publicación.
 
 ## Log
+
+L147. T5.4 S3 parcial: job 53 del padre exit 0, 26/26 aprobadas, 0 fallidas y 0 omitidas; 8 s de pruebas y 27 s totales. Cubre éxito directo de ambos botones y rechazo obsoleto con snapshots completos; RED job 51 (2 fallidas, 2 aprobadas) conservado en L145 y GREEN jobs 52/53. Revisión nativa `95e3fcc68cdc262a` aprobada y consumida sin hallazgos; forecast de 3 ejecuciones `pi_host_relay` con lentes review-risk, resilience y reliability, `mutation=false`. Verificación independiente estructural del caso con sesión asociada satisfecha; 0 probes runtime. La asociación previa no cambió y queda fuera de alcance: el hallazgo condicional no se corrigió y no se afirma rechazo de todo cambio de sesión. T5 `in_progress`, T4/T6 `pending`, S3/S5 parciales; WhatsApp inactivo.
+
+L146. T5.4 S3 parcial: job 52 del padre GREEN, exit 0, 25/25, 3 s de pruebas y 25 s totales; RED nativo job 51 conservado en L145. Agregadas regresiones públicas de éxito para ambos botones y comparación de diccionarios y UpdateTime en todas las colecciones del rechazo obsoleto; GREEN ampliado pendiente del padre, sin runtime independiente. Hallazgo condicional fuera de esta unidad: una sesión no asociada puede asociarse y recargarse antes de la transición; se preserva ese comportamiento previo y no se afirma corregido. T5 `in_progress`; sin activación.
+
+L145. T5.4 S3 parcial: RED nativo observado por el padre en job 51, exit 1: 2 aprobadas, 2 fallidas, 0 omitidas, 4 pruebas; 3 s de pruebas y 49 s totales. `StaleAcceptButtonDoesNotWrite` y `StaleRejectButtonDoesNotWrite` fallaron en `CheckResponse:77` por `UpdateTime` posterior al esperado tras la mutación concurrente deliberada. Causa raíz: el fallback directo `UpdateAsync` escribía la sesión pese a fallar `TryBookingTransition`. Se elimina ese fallback y se responde que la sesión cambió; GREEN pendiente del padre, sin runtime del worker. T5 `in_progress`; sin activación.
+
+L144. T5.4 S3 parcial: seam de prueba interno existente invocado también en despacho de botón para sincronizar la mutación concurrente; excepción al orden RED: seam mínimo primero, sin corregir fallback. Regresiones públicas para ambos botones preparadas; RED pendiente del padre, sin runtime del worker. T5 `in_progress`; sin activación.
 
 L143. T5.4 S3 parcial: job 50 del padre exit 0, 175/175 aprobadas, 0 fallidas y 0 omitidas; 18 s de pruebas y 39 s totales. Pasaron las pruebas de composición de aceptación real con inbox/outbox, sin avance adicional de sesión y con despacho simulado poscommit. Evaluación de la unidad solo de pruebas: riesgo medio, 71 líneas, `reviewDue=false`; no se requiere verificación independiente. Commit pendiente del padre; T5 `in_progress`, T4/T6 `pending`, S3/S5 parciales, WhatsApp inactivo. Persiste la brecha previa 503 sin revalidar.
 

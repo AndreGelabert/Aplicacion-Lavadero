@@ -123,15 +123,8 @@ public partial class WhatsAppFlowService
 
         if (!await _sessionService.TryBookingTransition(phone, session, "TURNO_OFERTA_RESPUESTA", offerId, null, null, null))
         {
-            if (_firestore != null)
-            {
-                await _firestore.Collection("whatsapp_sessions").Document(phone).UpdateAsync(new Dictionary<string, object>
-                {
-                    ["CurrentState"] = "TURNO_OFERTA_RESPUESTA",
-                    ["SelectionId"] = offerId
-                });
-            }
-            session = await _sessionService.GetOrCreateSession(phone);
+            await _whatsAppService.SendTextMessage(phone, "⚠️ La sesión cambió. Intenta nuevamente.");
+            return;
         }
         else
         {

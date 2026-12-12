@@ -81,6 +81,7 @@ public partial class WhatsAppFlowService
             if (messageBody.StartsWith("oferta_si_", StringComparison.OrdinalIgnoreCase) ||
                 messageBody.StartsWith("oferta_no_", StringComparison.OrdinalIgnoreCase))
             {
+                if (AfterOfferSessionRead != null) await AfterOfferSessionRead();
                 await HandleRespuestaOfertaBoton(phoneNumber, session, messageBody);
                 return;
             }
