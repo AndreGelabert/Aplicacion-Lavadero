@@ -152,6 +152,68 @@ public class WhatsAppSessionTransitionIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task UncertainDispatchSurvivesRestartAndIsolatesConversations()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-menu-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        const string account = "a", first = "5491112345678", other = "5491112345679";
+        var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        foreach (var phone in new[] { first, other })
+        {
+            await sessions.GetOrCreateSession(phone);
+            await sessions.UpdateSessionState(phone, WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO);
+        }
+        var handler = new MenuCaptureHandler(db.Collection("whatsapp_sessions").Document(first));
+        var meta = new MetaWhatsAppService(new HttpClient(handler), Options.Create(new WhatsAppSettings { AccessToken = "test", VerifyToken = "test", PhoneNumberId = "123" }), NullLogger<MetaWhatsAppService>.Instance);
+        var flow = new WhatsAppFlowService(sessions, meta, null!, null!, null!, null!, null!, null!, NullLogger<WhatsAppFlowService>.Instance, null!, db);
+        var messages = new[] { ("one", first), ("two", first), ("other", other) };
+        var payloads = messages.Select(x => new JsonObject { ["id"] = x.Item1, ["from"] = x.Item2,
+            ["timestamp"] = "1", ["type"] = "text", ["text"] = new JsonObject { ["body"] = "turnos" } }.ToJsonString());
+        using var batch = System.Text.Json.JsonDocument.Parse("{\"entry\":[{\"changes\":[{\"field\":\"messages\",\"value\":{\"messages\":[" + string.Join(",", payloads) + "]}}]}]}");
+        var adapter = new WhatsAppInboxBatchAdapter(async (id, payload) =>
+            (await WhatsAppWebhookInbox.RegisterScoped(db, account, id == "other" ? other : first, id, payload)).Result);
+        Assert.True(await adapter.Register(batch.RootElement));
+        var now = DateTime.UtcNow;
+        var session = await sessions.GetOrCreateSession(first);
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, account, first, "one", now, now.AddMinutes(1)))!;
+        Assert.NotNull(lease);
+        Assert.True(await flow.TryCompleteScopedTurnosMenu(account, first, "one", lease.Token, lease.Generation, now, session.IncarnationId!, session.Revision));
+        var sends = 0;
+        string? stateAtSend = null;
+        async Task<bool> Fail(string sender, string payload, CancellationToken token)
+        {
+            sends++;
+            stateAtSend = (await WhatsAppOutboxPersistence.LoadInteractiveForDispatch(db, account, "one", 0))!.State;
+            throw new InvalidOperationException("uncertain transport");
+        }
+        var dispatcher = new WhatsAppInteractiveOutboxDispatcher(db, account, Fail, TimeSpan.FromMinutes(1));
+        Assert.Equal(WhatsAppOutboxDispatcher.Result.Unknown, await dispatcher.Dispatch(account, "one", 0));
+        Assert.Equal("Unknown", stateAtSend);
+        Assert.Equal(1, sends);
+        Assert.Equal("Unknown", (await WhatsAppOutboxPersistence.LoadInteractiveForDispatch(db, account, "one", 0))!.State);
+        var later = now.AddMinutes(2);
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, account, first, "two", later, later.AddMinutes(1)));
+        var restarted = new WhatsAppInteractiveOutboxDispatcher(db, account, Fail, TimeSpan.FromMinutes(1));
+        Assert.Equal(WhatsAppOutboxDispatcher.Result.PendingNotClaimed, await restarted.Dispatch(account, "one", 0));
+        Assert.Equal(1, sends);
+        Assert.Equal("Unknown", (await WhatsAppOutboxPersistence.LoadInteractiveForDispatch(db, account, "one", 0))!.State);
+
+        var otherSession = await sessions.GetOrCreateSession(other);
+        var otherLease = (await WhatsAppWebhookInbox.ClaimScoped(db, account, other, "other", now, now.AddMinutes(1)))!;
+        Assert.NotNull(otherLease);
+        Assert.True(await flow.TryCompleteScopedTurnosMenu(account, other, "other", otherLease.Token, otherLease.Generation, now, otherSession.IncarnationId!, otherSession.Revision));
+        var otherSends = 0;
+        string? sentTo = null;
+        Task<bool> Accept(string sender, string payload, CancellationToken token) { otherSends++; sentTo = sender; return Task.FromResult(true); }
+        var otherDispatcher = new WhatsAppInteractiveOutboxDispatcher(db, account, Accept, TimeSpan.FromMinutes(1));
+        Assert.Equal(WhatsAppOutboxDispatcher.Result.Accepted, await otherDispatcher.Dispatch(account, "other", 0));
+        Assert.Equal(1, otherSends);
+        Assert.Equal(other, sentTo);
+        Assert.Equal("Accepted", (await WhatsAppOutboxPersistence.LoadInteractiveForDispatch(db, account, "other", 0))!.State);
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, account, first, "two", later, later.AddMinutes(1)));
+        Assert.Empty(handler.Sends);
+    }
+
+    [LocalFirestoreFact]
     public async Task ScopedTurnosConsumesOnlyMatchingStoredMessagesAtomically()
     {
         var cases = new[] { "turnos", " GESTIONAR_TURNOS ", " Gestionar Turnos ", "reply-button", "reply-list", "legacy-payload", "legacy-text", "unsupported", "state", "lease", "revision", "from", "id", "malformed", "button", "list", "empty-button", "empty-list", "empty-payload", "unknown-interactive" };
@@ -226,6 +288,22 @@ public class WhatsAppSessionTransitionIntegrationTests
                       ]}]}}}
                     """);
                 Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(outbox.GetValue<string>("InteractivePayloadJson"))));
+            }
+            if (scenario == "unsupported")
+            {
+                var claimed = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped");
+                Assert.Equal("Claimed", claimed.GetValue<string>("State"));
+                await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, "next", "{\"id\":\"next\",\"from\":\"5491112345678\",\"timestamp\":\"1\",\"type\":\"text\",\"text\":{\"body\":\"turnos\"}}");
+                Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "next", now.AddMinutes(2), now.AddMinutes(3)));
+                const string other = "5491112345679";
+                await sessions.GetOrCreateSession(other);
+                await sessions.UpdateSessionState(other, WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO);
+                var otherSession = await sessions.GetOrCreateSession(other);
+                await WhatsAppWebhookInbox.RegisterScoped(db, "a", other, "other", "{\"id\":\"other\",\"from\":\"5491112345679\",\"timestamp\":\"1\",\"type\":\"text\",\"text\":{\"body\":\"turnos\"}}");
+                var otherLease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", other, "other", now, now.AddMinutes(1)))!;
+                Assert.NotNull(otherLease);
+                Assert.True(await flow.TryCompleteScopedTurnosMenu("a", other, "other", otherLease.Token, otherLease.Generation, now, otherSession.IncarnationId!, otherSession.Revision));
+                Assert.Equal(claimed.UpdateTime, (await claimed.Reference.GetSnapshotAsync()).UpdateTime);
             }
             Assert.Empty(handler.Sends);
         }

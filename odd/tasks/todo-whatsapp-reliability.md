@@ -133,6 +133,12 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L201. Job 100 GREEN del padre tras corregir fixture del job 99: exit 0, 132/132 aprobadas, 0 fallidas/omitidas, 27 s pruebas y 46 s total. Probados Unknown durable, dispatcher nuevo sin reenvío, bloqueo de conversación y progreso de otra, y aislamiento de mensaje no soportado. Evaluación nativa riesgo medio, 82 líneas, 2 rutas, reviewDue=false (under_budget), independentVerifier=false; sin aprobación de revisión afirmada. Brecha histórica independiente ítems 2/4 permanece; T5 parcial, T4/T6 pendientes.
+
+L200. Job 99 del padre: exit 1, 1 fallida, 131 aprobadas, 0 omitidas, 27 s pruebas y 55 s total. `ScopedTurnosConsumesOnlyMatchingStoredMessagesAtomically` falló por fixture sin `timestamp` requerido (log 10512–10515), no RED de producto. Se completaron campos requeridos de fixtures nuevos; rerun pendiente del padre.
+
+L199. T4/T5 S2/S3/S5 parcial: baseline `3823206`, GREEN previo del padre 131/131. Pruebas aditivas de cadena batch → menú → dispatcher: excepción tras Unknown durable, nueva instancia sin reenvío, bloqueo tras vencimiento y progreso de otra conversación; mensaje no soportado permanece claimed y no bloquea otra conversación. Runtime pendiente del padre; sin activación ni producción modificada. T5 parcial, T4/T6 pendientes; brecha histórica de verificación independiente ítems 2/4 sin cambios.
+
 L197. Job 98 GREEN del padre: exit 0, 131/131 aprobadas, 0 fallidas/omitidas, 30 s pruebas y 77 s total. La cadena batch → claim → menú → dispatcher falso verificó Unknown durable y barrera, Accepted y siguiente claim FIFO; enlaza componentes, no el worker productivo completo.
 
 L198. Evaluación nativa: riesgo medio, 77 líneas, 2 rutas, reviewDue=false (under_budget), independentVerifier=false; sin START ni aprobación afirmada. Persiste la brecha histórica de verificación independiente ítems 2/4; no se reintentó el verificador no disponible. T5 parcial, T4/T6 pendientes, sin activación.
