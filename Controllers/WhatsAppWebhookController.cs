@@ -233,32 +233,7 @@ public class WhatsAppWebhookController : ControllerBase
         try
         {
             var phoneNumber = message.From;
-            string messageBody = null;
-
-            // Extraer el contenido según el tipo de mensaje
-            if (message.Type == "text" && message.Text != null)
-            {
-                messageBody = message.Text.Body;
-            }
-            else if (message.Type == "interactive" && message.Interactive != null)
-            {
-                // Usuario hizo click en un botón o lista
-                if (message.Interactive.Type == "button_reply" && message.Interactive.ButtonReply != null)
-                {
-                    // Usar el ID del botón como contenido del mensaje
-                    messageBody = message.Interactive.ButtonReply.Id;
-                }
-                else if (message.Interactive.Type == "list_reply" && message.Interactive.ListReply != null)
-                {
-                    // Usuario seleccionó una opción de lista
-                    messageBody = message.Interactive.ListReply.Id;
-                }
-            }
-            else if (message.Type == "button" && message.Button != null)
-            {
-                // Formato alternativo de botones
-                messageBody = message.Button.Payload ?? message.Button.Text;
-            }
+            var messageBody = WhatsAppIncomingMessageText.Extract(message);
 
             if (string.IsNullOrEmpty(messageBody))
             {
