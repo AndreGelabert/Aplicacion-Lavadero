@@ -634,6 +634,48 @@ public class WhatsAppSessionTransitionIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task StateUpdateExposesOriginalStateWithoutWritingAndPreservesFieldsOnStage()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        var service = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        const string phone = "5491112345678";
+        var doc = db.Collection("whatsapp_sessions").Document(phone);
+        await doc.SetAsync(new WhatsAppSession { Id = phone, CurrentState = "original", IncarnationId = "incarnation", Revision = 4,
+            ClienteId = "client", TemporaryData = new() { ["key"] = "value" }, CreatedAt = DateTime.UtcNow, LastInteraction = DateTime.UtcNow });
+        var before = await doc.GetSnapshotAsync();
+        await db.RunTransactionAsync(async tx => {
+            var plan = await service.ReadStateUpdate(tx, phone, "incarnation", 4, "next");
+            Assert.NotNull(plan);
+            Assert.Equal("original", plan.OriginalState);
+        });
+        var afterRead = await doc.GetSnapshotAsync();
+        Assert.Equal(before.UpdateTime, afterRead.UpdateTime);
+        Assert.Equal(before.ToDictionary(), afterRead.ToDictionary());
+        await db.RunTransactionAsync(async tx => {
+            var plan = await service.ReadStateUpdate(tx, phone, "incarnation", 4, "next");
+            Assert.NotNull(plan);
+            Assert.Equal("original", plan.OriginalState);
+            service.StageStateUpdate(tx, plan);
+        });
+        var result = (await doc.GetSnapshotAsync()).ToDictionary();
+        var expected = before.ToDictionary();
+        Assert.Equal("next", result["CurrentState"]);
+        Assert.Equal(5L, result["Revision"]);
+        foreach (var key in new[] { "CurrentState", "Revision", "LastInteraction" }) { expected.Remove(key); result.Remove(key); }
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public void StateUpdateExposesOnlyImmutableOriginalState()
+    {
+        var properties = typeof(WhatsAppSessionService.StateUpdate).GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        var property = Assert.Single(properties);
+        Assert.Equal("OriginalState", property.Name);
+        Assert.Equal(typeof(string), property.PropertyType);
+        Assert.Null(property.SetMethod);
+    }
+
+    [LocalFirestoreFact]
     public async Task StateUpdateParticipatesAndRejectsStaleAndReusedPreparations()
     {
         var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();

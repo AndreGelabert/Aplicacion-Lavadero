@@ -89,9 +89,10 @@ public class WhatsAppSessionService
         private readonly DocumentReference reference;
         private readonly string state;
         private readonly long revision;
+        internal string OriginalState { get; }
         private bool staged;
-        private StateUpdate(Transaction transaction, DocumentReference reference, string state, long revision)
-            => (this.transaction, this.reference, this.state, this.revision) = (transaction, reference, state, revision);
+        private StateUpdate(Transaction transaction, DocumentReference reference, string state, long revision, string originalState)
+            => (this.transaction, this.reference, this.state, this.revision, OriginalState) = (transaction, reference, state, revision, originalState);
 
         internal void Stage(Transaction tx)
         {
@@ -113,8 +114,8 @@ public class WhatsAppSessionService
             if (!data.TryGetValue("Id", out var id) || !Equals(id, phone) ||
                 !data.TryGetValue("IncarnationId", out var storedIncarnation) || !Equals(storedIncarnation, incarnation) ||
                 !data.TryGetValue("Revision", out var storedRevision) || !Equals(storedRevision, revision)) return null;
-            _ = snapshot.ConvertTo<WhatsAppSession>();
-            return new StateUpdate(tx, reference, state, revision);
+            var session = snapshot.ConvertTo<WhatsAppSession>();
+            return new StateUpdate(tx, reference, state, revision, session.CurrentState);
         }
     }
 

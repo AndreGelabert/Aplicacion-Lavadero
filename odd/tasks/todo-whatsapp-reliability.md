@@ -133,6 +133,8 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L191. T5 S3 parcial: job 92 del padre exit 1, CS1061 por `OriginalState` ausente en líneas 649/657, 0 pruebas runtime, 19 s: RED de compilación. Job 93 GREEN exit 0, 94/94, 0 fallidas/omitidas, 24 s pruebas y 45 s total. `OriginalState` inmutable expone solo el estado original; guardas, lecturas y Stage existentes preservados. Independiente mxkjdmtk: ítem 3 estructural cumplido, 0 runtime, sin defectos. Revisión `a04df953c65868c7` aprobada y consumida sin hallazgos; forecast `pi_host_relay` 1 ejecución, review-reliability, mutation=false. Ruta nueva pendiente; T5 parcial, T4/T6 pendientes y WhatsApp inactivo.
+
 L190. T4/T5 S2/S3 parcial: job 91 exit 0, 92/92, 0 fallidas/omitidas, 28 s pruebas y 46 s total, incluyendo snapshots de outbox en lectura exitosa y rechazos. Revisión `0bebfec789274844` aprobada y consumida sin hallazgos; forecast `pi_host_relay` 2 ejecuciones, risk/reliability, mutation=false. Independiente mxkivru9: ítems 2/3/4 estructurales, 0 runtime; brecha previa de outbox abordada mediante aserción. T4/T6 pendientes, T5 parcial, WhatsApp inactivo; próximo: mensaje almacenado real hacia composición del menú.
 
 L189. T4/T5 S2/S3 parcial: GREEN job 90 del padre exit 0, 92/92, 0 fallidas/omitidas, 26 s pruebas y 56 s total, antes de ampliar snapshots para incluir `whatsapp_outbox`; nueva ejecución pendiente del padre. Verificación independiente mxkivru9: ítems 2/3/4 estructurales, 0 runtime; cobertura de outbox ampliada. T4/T6 pendientes, T5 parcial y WhatsApp inactivo.
