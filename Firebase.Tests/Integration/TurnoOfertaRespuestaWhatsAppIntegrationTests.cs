@@ -122,6 +122,70 @@ public class TurnoOfertaRespuestaWhatsAppIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task RejectAndScopedResponseCommitOrRollbackTogether()
+    {
+        var (db, offers) = await Setup();
+        var now = DateTime.UtcNow;
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", Phone, "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", Phone, "two", "p2");
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", Phone, "one", now, now.AddMinutes(1)))!;
+        var message = Assert.Single((await db.Collection("whatsapp_inbox_scoped").GetSnapshotAsync()).Documents, x => x.GetValue<string>("Id") == "one");
+        var conversation = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents);
+        var operation = TurnoOfertaPersistence.WhatsAppRejectOperation.Prepare(offers, "cascade", "offer", T.AddMinutes(1), Capability());
+        var wrongOwner = TurnoOfertaPersistence.WhatsAppRejectOperation.Prepare(offers, "cascade", "offer", T.AddMinutes(1), Capability(owner: "other"));
+        var stale = TurnoOfertaPersistence.WhatsAppRejectOperation.Prepare(offers, "cascade", "offer", T.AddMinutes(1), new(Phone, "owner", "inc", 3, "offer"));
+        var calls = 0; var stages = 0;
+        var dispatcher = new WhatsAppOutboxDispatcher(db, "a", (to, text, ct) => { Assert.Equal(Phone, to); Assert.Equal("reply", text); calls++; return Task.FromResult(true); }, TimeSpan.FromMinutes(1));
+        async Task<bool> Run(TurnoOfertaPersistence.WhatsAppRejectOperation reject, bool abort) => await db.RunTransactionAsync(async tx =>
+        {
+            var response = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(db, tx, "a", Phone, "one", lease.Token, lease.Generation, now, "reply");
+            if (response == null) return false;
+            var read = await reject.ReadAsync(tx);
+            Assert.Equal(0, calls); stages++; read.Stage(tx);
+            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, response);
+            if (abort) throw new InvalidOperationException("rollback");
+            return true;
+        });
+        async Task<string> Snapshot()
+        {
+            var state = new SortedDictionary<string, object>();
+            foreach (var collection in new[] { "whatsapp_sessions", "turnos", "turno_ofertas", "turno_cascadas", "turno_ofertas_pendientes", "turno_aceptaciones", "turno_ofertas_terminales", "coordinacion", "whatsapp_inbox_scoped", "whatsapp_inbox_conversations", "whatsapp_outbox" })
+                foreach (var doc in (await db.Collection(collection).GetSnapshotAsync()).Documents)
+                    state[collection + "/" + doc.Id] = new { Data = new SortedDictionary<string, object>(doc.ToDictionary()), doc.UpdateTime };
+            return System.Text.Json.JsonSerializer.Serialize(state);
+        }
+        var refs = Refs(db); var initial = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
+        var before = await Snapshot();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(wrongOwner, false));
+        Assert.Equal(before, await Snapshot()); Assert.Equal(0, stages);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(stale, false));
+        Assert.Equal(before, await Snapshot()); Assert.Equal(0, stages);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(operation, true));
+        Assert.Equal(before, await Snapshot()); Assert.Equal(1, stages); Assert.Equal(0, calls);
+        Assert.True(await Run(operation, false));
+        var committedRefs = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
+        var session = committedRefs[0].ToDictionary();
+        var expectedSession = initial[0].ToDictionary(); expectedSession["Revision"] = 5L; expectedSession["CurrentState"] = "MENU_CLIENTE_AUTENTICADO";
+        expectedSession.Remove("SelectionId"); Assert.IsType<Timestamp>(session["LastInteraction"]); expectedSession["LastInteraction"] = session["LastInteraction"];
+        Assert.Equal(expectedSession, session);
+        var offer = initial[2].ToDictionary(); offer["Estado"] = "Rechazada"; Assert.Equal(offer, committedRefs[2].ToDictionary());
+        var cascade = initial[3].ToDictionary(); cascade["PendingId"] = ""; Assert.Equal(cascade, committedRefs[3].ToDictionary());
+        Assert.False(committedRefs[4].Exists);
+        foreach (var i in new[] { 1, 5, 6, 7 }) SameSnapshots(new[] { initial[i] }, new[] { committedRefs[i] });
+        var terminal = Assert.Single((await db.Collection("turno_ofertas_terminales").GetSnapshotAsync()).Documents);
+        Assert.Equal(new Dictionary<string, object> { ["OfferId"] = "offer", ["Estado"] = "Rechazada" }, terminal.ToDictionary());
+        Assert.Equal("Completed", (await message.Reference.GetSnapshotAsync()).GetValue<string>("State"));
+        Assert.Equal("one", (await conversation.Reference.GetSnapshotAsync()).GetValue<string>("Barrier"));
+        Assert.Equal("Pending", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        var committed = await Snapshot();
+        Assert.False(await Run(operation, false)); Assert.Equal(2, stages); Assert.Equal(committed, await Snapshot());
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", Phone, "two", now, now.AddMinutes(1)));
+        Assert.Equal(0, calls); Assert.Equal(WhatsAppOutboxDispatcher.Result.Accepted, await dispatcher.Dispatch("a", "one", 0)); Assert.Equal(1, calls);
+        Assert.Equal("Accepted", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "a", Phone, "two", now, now.AddMinutes(1)));
+    }
+
+    [LocalFirestoreFact]
     public async Task RejectParticipantRejectsNullCapabilitySynchronously()
     {
         var (_, offers) = await Setup();
