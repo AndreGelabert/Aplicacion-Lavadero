@@ -716,13 +716,59 @@ internal sealed class TurnoService(FirestoreDb db)
 
     internal Task CancelarWhatsApp(string id, string owner, string phone, string incarnation, long revision, string selection)
     {
-        if (!ValidDocumentId(owner) || !ValidDocumentId(phone) || string.IsNullOrWhiteSpace(incarnation) ||
-            string.IsNullOrWhiteSpace(selection) || revision < 0 || revision == long.MaxValue)
-            throw new ArgumentException("Autorización inválida.");
-        return CancelarInterno(id, owner, (phone, incarnation, revision, selection));
+        WhatsAppCancellationOperation.Validate(owner, phone, incarnation, revision, selection);
+        return ExecuteWhatsAppCancellation(id, owner, phone, incarnation, revision, selection);
+    }
+
+    private async Task ExecuteWhatsAppCancellation(string id, string owner, string phone, string incarnation, long revision, string selection)
+    {
+        var operation = WhatsAppCancellationOperation.Prepare(this, id, owner, phone, incarnation, revision, selection);
+        await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.ReadAsync(tx);
+            read.Stage(tx);
+            return true;
+        }));
+    }
+
+    internal sealed class WhatsAppCancellationOperation
+    {
+        private readonly CancellationOperation operation;
+        private WhatsAppCancellationOperation(CancellationOperation operation) => this.operation = operation;
+        internal static void Validate(string owner, string phone, string incarnation, long revision, string selection)
+        {
+            if (!ValidDocumentId(owner) || !ValidDocumentId(phone) || string.IsNullOrWhiteSpace(incarnation) ||
+                string.IsNullOrWhiteSpace(selection) || revision < 0 || revision == long.MaxValue)
+                throw new ArgumentException("Autorización inválida.");
+        }
+        internal static WhatsAppCancellationOperation Prepare(TurnoService service, string id, string owner, string phone, string incarnation, long revision, string selection)
+        {
+            Validate(owner, phone, incarnation, revision, selection);
+            return new(service.PrepareCancellation(id, owner, (phone, incarnation, revision, selection)));
+        }
+        public Task<WhatsAppCancellationRead> ReadAsync(Transaction tx) => WhatsAppCancellationRead.ReadAsync(tx, this);
+        internal sealed class WhatsAppCancellationRead
+        {
+            private readonly CancellationRead read;
+            private WhatsAppCancellationRead(CancellationRead read) => this.read = read;
+            internal static async Task<WhatsAppCancellationRead> ReadAsync(Transaction tx, WhatsAppCancellationOperation operation) =>
+                new(await operation.operation.Read(tx));
+            public void Stage(Transaction tx) => read.Stage(tx);
+        }
     }
 
     private async Task CancelarInterno(string id, string? owner, (string Phone, string Incarnation, long Revision, string Selection)? authorization = null, string? motivo = null)
+    {
+        var operation = PrepareCancellation(id, owner, authorization, motivo);
+        await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.Read(tx);
+            read.Stage(tx);
+            return true;
+        }));
+    }
+
+    private CancellationOperation PrepareCancellation(string id, string? owner, (string Phone, string Incarnation, long Revision, string Selection)? authorization = null, string? motivo = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         var turnoRef = db.Collection("turnos").Document(id);
@@ -731,12 +777,7 @@ internal sealed class TurnoService(FirestoreDb db)
         var cascadeRef = db.Collection("turno_cascadas").Document(cascadeId);
         var couponRef = db.Collection("turno_cupones").Document(CancellationCouponId(id));
         var now = CancellationUtcNow();
-        await RetryAborted(() => db.RunTransactionAsync(async tx =>
-        {
-            var plan = await Read(tx);
-            plan?.Stage(tx);
-            return true;
-        }));
+        return new CancellationOperation(async tx => new CancellationRead(tx, await Read(tx)));
 
         async Task<PreparedCancellation?> Read(Transaction tx)
         {
@@ -802,6 +843,27 @@ internal sealed class TurnoService(FirestoreDb db)
             tx.Update(turnoRef, cancellation);
             tx.Set(lockRef, new Dictionary<string, object> { ["Version"] = checked(version + 1) });
             });
+        }
+    }
+
+    private sealed class CancellationOperation
+    {
+        private readonly Func<Transaction, Task<CancellationRead>> read;
+        public CancellationOperation(Func<Transaction, Task<CancellationRead>> read) => this.read = read;
+        public Task<CancellationRead> Read(Transaction tx) => read(tx);
+    }
+
+    private sealed class CancellationRead
+    {
+        private readonly Transaction transaction;
+        private readonly PreparedCancellation? plan;
+        private bool used;
+        public CancellationRead(Transaction transaction, PreparedCancellation? plan) { this.transaction = transaction; this.plan = plan; }
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de cancelación inválida.");
+            used = true;
+            plan?.Stage(tx);
         }
     }
 
