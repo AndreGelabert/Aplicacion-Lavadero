@@ -160,6 +160,67 @@ public class WhatsAppOutboxIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task LoadInteractiveReadsFrozenPendingRecordsAndRejectsCorruptionWithoutWrites()
+    {
+        foreach (var buttons in new[] { true, false })
+        {
+            var db = Setup();
+            Assert.Null(await WhatsAppOutboxPersistence.LoadInteractive(db, "a", "missing", 0));
+            var message = Interactive(buttons);
+            var payload = Prepare(message, buttons);
+            await db.RunTransactionAsync(async tx =>
+            {
+                var plan = await WhatsAppOutboxPersistence.ReadInteractive(db, tx, "a", "event", 0, "sender", payload, Now);
+                WhatsAppOutboxPersistence.StageInteractive(tx, plan);
+                return true;
+            });
+            message.Interactive.Body.Text = "changed";
+            var document = Assert.Single((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents).Reference;
+            var original = (await document.GetSnapshotAsync()).ToDictionary();
+            var loaded = (await WhatsAppOutboxPersistence.LoadInteractive(Setup(db.ProjectId), "a", "event", 0))!;
+            Assert.Equal("sender", loaded.Sender);
+            Assert.Equal(payload.Json, loaded.InteractivePayloadJson);
+            var calls = 0;
+            var dispatcher = new WhatsAppOutboxDispatcher(db, "a", (to, text, ct) => { calls++; return Task.FromResult(true); }, TimeSpan.FromMinutes(1));
+            var invalidBody = Interactive(buttons);
+            invalidBody.Interactive.Body.Text = " ";
+            var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+            var corruptions = new List<Action<Dictionary<string, object>>>
+            {
+                d => { d.Remove("InteractivePayloadJson"); d["Text"] = "text"; },
+                d => d["Extra"] = "x",
+                d => d.Remove("CreatedAt"),
+                d => d["CreatedAt"] = "wrong",
+                d => d["Ordinal"] = "0",
+                d => d["Account"] = "other",
+                d => d["EventId"] = "other",
+                d => d["Ordinal"] = 1L,
+                d => d["Sender"] = " ",
+                d => d["State"] = "Claimed",
+                d => d["InteractivePayloadJson"] = 42L,
+                d => d["InteractivePayloadJson"] = "not json",
+                d => d["InteractivePayloadJson"] = payload.Json + " ",
+                d => d["InteractivePayloadJson"] = payload.Json.Insert(1, "\"unknown\":1,"),
+                d => d["InteractivePayloadJson"] = payload.Json.Replace("\"interactive\"", "\"text\""),
+                d => d["InteractivePayloadJson"] = JsonSerializer.Serialize(invalidBody, options)
+            };
+            foreach (var corrupt in corruptions)
+            {
+                var data = new Dictionary<string, object>(original);
+                corrupt(data);
+                await document.SetAsync(data);
+                var before = await document.GetSnapshotAsync();
+                await Assert.ThrowsAsync<InvalidOperationException>(() => WhatsAppOutboxPersistence.LoadInteractive(db, "a", "event", 0));
+                var after = await document.GetSnapshotAsync();
+                Assert.Equal(before.ToDictionary(), after.ToDictionary());
+                Assert.Equal(before.UpdateTime, after.UpdateTime);
+                Assert.Equal(0, calls);
+            }
+            Assert.Equal(payload.Json, loaded.InteractivePayloadJson);
+        }
+    }
+
+    [LocalFirestoreFact]
     public async Task InteractivePlanIsTransactionBoundAndSingleUseEvenForDuplicates()
     {
         var db = Setup();

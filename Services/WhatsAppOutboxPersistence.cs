@@ -159,6 +159,39 @@ internal static class WhatsAppOutboxPersistence
         plan.Stage(tx);
     }
 
+    internal sealed record InteractiveReadback(string Sender, string InteractivePayloadJson);
+
+    internal static async Task<InteractiveReadback?> LoadInteractive(FirestoreDb db, string account, string eventId, int ordinal)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var snapshot = await Document(db, account, eventId, ordinal).GetSnapshotAsync();
+        if (!snapshot.Exists) return null;
+        var data = snapshot.ToDictionary();
+        if (data.Count != 7 || !data.TryGetValue("Account", out var a) || !Equals(a, account) ||
+            !data.TryGetValue("EventId", out var e) || !Equals(e, eventId) ||
+            !data.TryGetValue("Ordinal", out var o) || !Equals(o, (long)ordinal) ||
+            !data.TryGetValue("Sender", out var s) || s is not string sender ||
+            !data.TryGetValue("InteractivePayloadJson", out var p) || p is not string json ||
+            !data.TryGetValue("State", out var state) || !Equals(state, "Pending") ||
+            !data.TryGetValue("CreatedAt", out var time) || time is not Timestamp timestamp)
+            throw new InvalidOperationException("Corrupt outbox intent.");
+        try
+        {
+            Validate(sender, "x", timestamp.ToDateTime());
+            var message = JsonSerializer.Deserialize<WhatsAppInteractiveMessage>(json, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            var prepared = message?.Interactive?.Type switch
+            {
+                "button" => PreparedInteractivePayload.Buttons(message),
+                "list" => PreparedInteractivePayload.List(message),
+                _ => throw new InvalidOperationException("Corrupt outbox intent.")
+            };
+            if (prepared.Json != json) throw new InvalidOperationException("Corrupt outbox intent.");
+            return new InteractiveReadback(sender, json);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or NotSupportedException)
+        { throw new InvalidOperationException("Corrupt outbox intent."); }
+    }
+
     internal sealed record Lease(string Token, long Generation);
     internal enum Failure { Temporary, Permanent }
 

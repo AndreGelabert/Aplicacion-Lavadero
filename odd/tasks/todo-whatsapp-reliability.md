@@ -133,6 +133,10 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L158. T5 S3/S5 parcial: job 63 del padre exit 0, 98/98 aprobadas, 0 fallidas y 0 omitidas, 16 s de pruebas y 37 s totales; incluye pruebas dedicadas de corrupción en lectura Pending. Verificación independiente: ítem estructural 2 cumplido, 0 probes runtime, sin bug de implementación identificado; advertencia de cobertura para tipos incorrectos de `Account`, `EventId`, `Sender` y `State` y conjunto exacto de claves, sin ampliación automática. Revisión `f1ca6c92db434c1a` aprobada y consumida sin hallazgos; forecast de 2 ejecuciones `pi_host_relay`, lentes review-risk y reliability, `mutation=false`. T5 `in_progress`, T4/T6 `pending`, WhatsApp inactivo; próxima unidad: ciclo de vida tipado, sin activar transporte.
+
+L157. T5 S3/S5 parcial: job 62 del padre RED de compilación exit 1, CS0117 por `LoadInteractive` ausente; 0 pruebas runtime, no RED de comportamiento. Lectura interactiva Pending dedicada implementada; GREEN pendiente del padre. T4/T6 pendientes; WhatsApp inactivo.
+
 L156. T5 S3/S5 parcial: job 61 del padre exit 0, 97/97 aprobadas, 0 fallidas y 0 omitidas; 18 s de pruebas y 47 s totales. Verificación independiente: 2/4 ítems estructurales cumplidos, 0 probes runtime, sin bloqueos. Revisión nativa `45c5ac8e86315f88` aprobada y consumida; forecast de 3 ejecuciones `pi_host_relay`, lentes review-risk, resilience y reliability, `mutation=false`. Informativo R1-001: el revisor afirma que la limpieza de lease no es visible en `Services/WhatsAppWebhookInbox.cs:274-278` y podría bloquear; no confirmado, sin corrección ni reapertura. T5 `in_progress`, T4/T6 `pending`, WhatsApp inactivo; pendientes lectura de retorno e integración del transporte tipado.
 
 L155. T5 S3/S5 parcial: job 60 RED de compilación exit 1, CS0117 por `ReadScopedInteractiveResponseCompletion` ausente; 0 pruebas runtime, no RED de comportamiento. Composición interactiva implementada; GREEN pendiente del padre. T4/T6 pendientes; WhatsApp inactivo.
