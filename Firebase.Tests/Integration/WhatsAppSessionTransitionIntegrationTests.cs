@@ -77,6 +77,89 @@ public class WhatsAppSessionTransitionIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task PreparedTurnosMenuComposesStateInboxAndOutboxAtomically()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-menu-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        const string phone = "5491112345678";
+        var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        var session = await sessions.GetOrCreateSession(phone); // No ClienteId is required by the state-update participant.
+        var handler = new MenuCaptureHandler(db.Collection("whatsapp_sessions").Document(phone));
+        var meta = new MetaWhatsAppService(new HttpClient(handler), Options.Create(new WhatsAppSettings { AccessToken = "test", VerifyToken = "test", PhoneNumberId = "123" }), NullLogger<MetaWhatsAppService>.Instance);
+        var flow = new WhatsAppFlowService(sessions, meta, null!, null!, null!, null!, null!, null!, NullLogger<WhatsAppFlowService>.Instance, null!, db);
+        var now = DateTime.UtcNow;
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, "two", "p2");
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "one", now, now.AddMinutes(1)))!;
+        var operation = flow.PrepareTurnosMenu(phone, session.IncarnationId!, session.Revision, "a", "one", lease.Token, lease.Generation, now);
+        var collections = new[] { "whatsapp_sessions", "whatsapp_inbox_scoped", "whatsapp_inbox_conversations", "whatsapp_outbox" };
+        async Task<List<DocumentSnapshot>> Snapshots()
+        {
+            var result = new List<DocumentSnapshot>();
+            foreach (var name in collections) result.AddRange((await db.Collection(name).GetSnapshotAsync()).Documents);
+            return result.OrderBy(x => x.Reference.Path).ToList();
+        }
+        async Task Unchanged(List<DocumentSnapshot> before)
+        {
+            var after = await Snapshots();
+            Assert.Equal(before.Select(x => x.Reference.Path), after.Select(x => x.Reference.Path));
+            for (var i = 0; i < before.Count; i++)
+            {
+                Assert.Equal(before[i].UpdateTime, after[i].UpdateTime);
+                Assert.Equal(before[i].ToDictionary(), after[i].ToDictionary());
+            }
+        }
+        var before = await Snapshots();
+        var wrongLease = flow.PrepareTurnosMenu(phone, session.IncarnationId!, session.Revision, "a", "one", new string('0', 64), lease.Generation, now);
+        var stale = flow.PrepareTurnosMenu(phone, session.IncarnationId!, session.Revision + 1, "a", "one", lease.Token, lease.Generation, now);
+        foreach (var rejected in new[] { wrongLease, stale })
+            await db.RunTransactionAsync(async tx => { Assert.Null(await rejected.Read(tx)); return true; });
+        await Unchanged(before);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync<bool>(async tx =>
+        {
+            var plan = (await operation.Read(tx))!;
+            Assert.NotNull(plan);
+            plan.Stage(tx);
+            throw new InvalidOperationException("rollback");
+        }));
+        await Unchanged(before);
+        await db.RunTransactionAsync(async tx =>
+        {
+            var plan = (await operation.Read(tx))!;
+            Assert.NotNull(plan);
+            await db.RunTransactionAsync(inner => { Assert.ThrowsAny<Exception>(() => plan.Stage(inner)); return Task.FromResult(true); });
+            plan.Stage(tx);
+            Assert.ThrowsAny<Exception>(() => plan.Stage(tx));
+            return true;
+        });
+        var after = await Snapshots();
+        var updated = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_sessions");
+        Assert.Equal(WhatsAppFlowStates.MENU_TURNOS, updated.GetValue<string>("CurrentState"));
+        Assert.Equal(session.Revision + 1, updated.GetValue<long>("Revision"));
+        Assert.Null(updated.GetValue<string>("ClienteId"));
+        var conversation = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_conversations");
+        Assert.Equal("one", conversation.GetValue<string>("Barrier"));
+        Assert.Equal(2L, conversation.GetValue<long>("Head"));
+        Assert.Equal("Completed", Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped" && x.GetValue<string>("Id") == "one").GetValue<string>("State"));
+        var outbox = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_outbox");
+        Assert.Equal("Pending", outbox.GetValue<string>("State"));
+        var expected = JsonNode.Parse("""
+            {"messaging_product":"whatsapp","to":"541112345678","type":"interactive","interactive":{
+              "type":"list","header":null,"body":{"text":"📅 *Gestión de Turnos*\n\n¿Qué deseas hacer?"},"footer":null,
+              "action":{"buttons":null,"button":"📋 Ver opciones","sections":[{"title":"Opciones de turnos","rows":[
+                {"id":"reservar_turno","title":"📅 Pedir turno","description":"Reservar un nuevo turno"},
+                {"id":"mis_turnos","title":"📋 Mis turnos","description":"Consultar próximos turnos agendados"},
+                {"id":"cancelar_turno","title":"❌ Cancelar turno","description":"Cancelar un turno pendiente"},
+                {"id":"ofertas_turno","title":"⚡ Ofertas de adelanto","description":"Consultar turnos más tempranos"},
+                {"id":"menu_principal","title":"🏠 Menú principal","description":"Volver al menú anterior"}
+              ]}]}}}
+            """);
+        var json = outbox.GetValue<string>("InteractivePayloadJson");
+        Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(json)), json);
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "two", now, now.AddMinutes(1)));
+        Assert.Empty(handler.Sends);
+    }
+
+    [LocalFirestoreFact]
     public async Task IncarnationCasWritesDeleteAndLegacyFailClosed()
     {
         var db = new FirestoreDbBuilder { ProjectId = "demo-session-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
