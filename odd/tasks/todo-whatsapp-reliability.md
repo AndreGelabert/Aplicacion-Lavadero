@@ -133,6 +133,12 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L197. Job 98 GREEN del padre: exit 0, 131/131 aprobadas, 0 fallidas/omitidas, 30 s pruebas y 77 s total. La cadena batch → claim → menú → dispatcher falso verificó Unknown durable y barrera, Accepted y siguiente claim FIFO; enlaza componentes, no el worker productivo completo.
+
+L198. Evaluación nativa: riesgo medio, 77 líneas, 2 rutas, reviewDue=false (under_budget), independentVerifier=false; sin START ni aprobación afirmada. Persiste la brecha histórica de verificación independiente ítems 2/4; no se reintentó el verificador no disponible. T5 parcial, T4/T6 pendientes, sin activación.
+
+L196. T4/T5 S2/S3/S5 parcial: baseline `95a7f1d`, unidad previa 22+7 líneas, GREEN 132/132; evaluación nativa riesgo medio, under_budget, sin revisión requerida. Persiste brecha histórica de verificación independiente ítems 2/4, sin reintentar verificador no disponible. Prueba aditiva enlaza batch sintético, registro scoped, claim, menú y dispatcher con callback controlado; no prueba worker productivo completo ni activa WhatsApp. Ejecución de prueba pendiente del padre; T5 parcial, T4/T6 pendientes.
+
 L194. T5 S3 parcial: baseline `8422a25`, límite previo 7244 líneas y 70 commits; unidad anterior 100 líneas, 95/95 y revisión `7584bb55a2bda31c` consumida. Job 96 RED conductual exit 1, 1 fallida, 131 aprobadas, 0 omitidas, 32 s pruebas y 53 s total: `ScopedTurnosConsumesOnlyMatchingStoredMessagesAtomically` línea 124 esperaba true y obtuvo false para mensaje no textual reconocido. Job 97 GREEN exit 0, 132/132, 0 fallidas/omitidas, 25 s pruebas y 43 s total. Eliminada restricción opt-in solo texto reutilizando Extract intacto, sin cambiar contrato legacy.
 
 L195. Evaluación nativa: riesgo medio, 27 líneas, 3 rutas, reviewDue=false (under_budget), independentVerifier=false; run con request context devolvió `request-context-requires-fresh-review`, pero revisión no exigida y sin START ni aprobación afirmada. Riesgo de unidad ninguno; brecha independiente previa ítems 2/4 permanece sin resolver. Solo menú, sin integración completa; T5 parcial, T4/T6 pendientes, WhatsApp inactivo.

@@ -77,6 +77,81 @@ public class WhatsAppSessionTransitionIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task BatchToTurnosMenuDispatchReleasesNextFifoMessage()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-menu-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        const string phone = "5491112345678", account = "a";
+        const string first = "{ \"id\":\"one\", \"from\":\"5491112345678\", \"timestamp\":\"1\", \"type\":\"text\", \"text\":{\"body\":\"turnos\"}, \"unknown\":{\"x\":1} }";
+        const string second = "{ \"id\":\"two\", \"from\":\"5491112345678\", \"timestamp\":\"2\", \"type\":\"text\", \"text\":{\"body\":\"turnos\"}, \"unknown\":[1,2] }";
+        using var batch = System.Text.Json.JsonDocument.Parse("{\"entry\":[{\"changes\":[{\"field\":\"messages\",\"value\":{\"messages\":[" + first + "," + second + "]}}]}]}");
+        var adapter = new WhatsAppInboxBatchAdapter(async (id, payload) => (await WhatsAppWebhookInbox.RegisterScoped(db, account, phone, id, payload)).Result);
+        Assert.True(await adapter.Register(batch.RootElement));
+        var messages = (await db.Collection("whatsapp_inbox_scoped").GetSnapshotAsync()).Documents;
+        var one = Assert.Single(messages, x => x.GetValue<string>("Id") == "one");
+        var two = Assert.Single(messages, x => x.GetValue<string>("Id") == "two");
+        Assert.Equal(first, one.GetValue<string>("Payload"));
+        Assert.Equal(second, two.GetValue<string>("Payload"));
+        Assert.Equal(1L, one.GetValue<long>("Sequence"));
+        Assert.Equal(2L, two.GetValue<long>("Sequence"));
+        var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        await sessions.GetOrCreateSession(phone);
+        await sessions.UpdateSessionState(phone, WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO);
+        var session = await sessions.GetOrCreateSession(phone);
+        var handler = new MenuCaptureHandler(db.Collection("whatsapp_sessions").Document(phone));
+        var meta = new MetaWhatsAppService(new HttpClient(handler), Options.Create(new WhatsAppSettings { AccessToken = "test", VerifyToken = "test", PhoneNumberId = "123" }), NullLogger<MetaWhatsAppService>.Instance);
+        var flow = new WhatsAppFlowService(sessions, meta, null!, null!, null!, null!, null!, null!, NullLogger<WhatsAppFlowService>.Instance, null!, db);
+        var now = DateTime.UtcNow;
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, account, phone, "two", now, now.AddMinutes(1)));
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, account, phone, "one", now, now.AddMinutes(1)))!;
+        Assert.NotNull(lease);
+        Assert.True(await flow.TryCompleteScopedTurnosMenu(account, phone, "one", lease.Token, lease.Generation, now, session.IncarnationId!, session.Revision));
+        var updated = await sessions.GetOrCreateSession(phone);
+        Assert.Equal(WhatsAppFlowStates.MENU_TURNOS, updated.CurrentState);
+        Assert.Equal(session.Revision + 1, updated.Revision);
+        Assert.Equal("Completed", (await one.Reference.GetSnapshotAsync()).GetValue<string>("State"));
+        var conversation = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents);
+        Assert.Equal("one", conversation.GetValue<string>("Barrier"));
+        Assert.Equal(2L, conversation.GetValue<long>("Head"));
+        var outbox = Assert.Single((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents);
+        Assert.Equal("Pending", outbox.GetValue<string>("State"));
+        var expected = JsonNode.Parse("""
+            {"messaging_product":"whatsapp","to":"541112345678","type":"interactive","interactive":{
+              "type":"list","header":null,"body":{"text":"📅 *Gestión de Turnos*\n\n¿Qué deseas hacer?"},"footer":null,
+              "action":{"buttons":null,"button":"📋 Ver opciones","sections":[{"title":"Opciones de turnos","rows":[
+                {"id":"reservar_turno","title":"📅 Pedir turno","description":"Reservar un nuevo turno"},
+                {"id":"mis_turnos","title":"📋 Mis turnos","description":"Consultar próximos turnos agendados"},
+                {"id":"cancelar_turno","title":"❌ Cancelar turno","description":"Cancelar un turno pendiente"},
+                {"id":"ofertas_turno","title":"⚡ Ofertas de adelanto","description":"Consultar turnos más tempranos"},
+                {"id":"menu_principal","title":"🏠 Menú principal","description":"Volver al menú anterior"}
+              ]}]}}}
+            """);
+        var json = outbox.GetValue<string>("InteractivePayloadJson");
+        Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(json)), json);
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, account, phone, "two", now, now.AddMinutes(1)));
+        Assert.Empty(handler.Sends);
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<bool> Send(string sender, string payload, CancellationToken token)
+        {
+            try
+            {
+                Assert.Equal(phone, sender);
+                Assert.Equal(json, payload);
+                Assert.Equal("Unknown", (await WhatsAppOutboxPersistence.LoadInteractiveForDispatch(db, account, "one", 0))!.State);
+                Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, account, phone, "two", now, now.AddMinutes(1)));
+                entered.SetResult(true);
+                return true;
+            }
+            catch (Exception ex) { entered.TrySetException(ex); throw; }
+        }
+        var dispatcher = new WhatsAppInteractiveOutboxDispatcher(db, account, Send, TimeSpan.FromMinutes(1));
+        var dispatch = dispatcher.Dispatch(account, "one", 0);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(WhatsAppOutboxDispatcher.Result.Accepted, await dispatch);
+        Assert.Equal("Accepted", (await WhatsAppOutboxPersistence.LoadInteractiveForDispatch(db, account, "one", 0))!.State);
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, account, phone, "two", now, now.AddMinutes(1)));
+    }
+
+    [LocalFirestoreFact]
     public async Task ScopedTurnosConsumesOnlyMatchingStoredMessagesAtomically()
     {
         var cases = new[] { "turnos", " GESTIONAR_TURNOS ", " Gestionar Turnos ", "reply-button", "reply-list", "legacy-payload", "legacy-text", "unsupported", "state", "lease", "revision", "from", "id", "malformed", "button", "list", "empty-button", "empty-list", "empty-payload", "unknown-interactive" };
