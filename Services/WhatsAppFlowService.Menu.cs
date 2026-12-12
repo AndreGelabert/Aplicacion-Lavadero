@@ -304,6 +304,33 @@ public partial class WhatsAppFlowService
         }
     }
 
+    internal async Task<bool> TryCompleteScopedTurnosMenu(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var operation = PrepareTurnosMenu(sender, incarnation, revision, account, eventId, token, generation, now);
+        return await _firestore!.RunTransactionAsync(async tx =>
+        {
+            var raw = await WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (raw == null) return false;
+            WhatsAppIncomingMessage? message;
+            try
+            {
+                message = System.Text.Json.JsonSerializer.Deserialize<WhatsAppIncomingMessage>(raw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
+            if (message == null || message.From != sender || message.Id != eventId)
+                throw new InvalidOperationException("Corrupt inbox message.");
+            if (message.Type != "text") return false;
+            var input = WhatsAppIncomingMessageText.Extract(message)?.Trim().ToLowerInvariant();
+            if (input != "turnos" && input != "gestionar_turnos" && input != "gestionar turnos") return false;
+            var plan = await operation.Read(tx);
+            if (plan == null || plan.OriginalState != WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO) return false;
+            plan.Stage(tx);
+            return true;
+        });
+    }
+
     internal PreparedTurnosMenu PrepareTurnosMenu(string phone, string incarnation, long revision,
         string account, string eventId, string token, long generation, DateTime now)
         => PreparedTurnosMenu.Create(_firestore!, _sessionService, phone, incarnation, revision, account, eventId, token, generation, now);
@@ -358,6 +385,7 @@ public partial class WhatsAppFlowService
             private readonly WhatsAppSessionService.StateUpdate state;
             private readonly WhatsAppWebhookInbox.ScopedInteractiveResponseCompletion completion;
             private bool staged;
+            internal string OriginalState => state.OriginalState;
 
             private Plan(Google.Cloud.Firestore.Transaction transaction, WhatsAppSessionService sessions,
                 WhatsAppSessionService.StateUpdate state, WhatsAppWebhookInbox.ScopedInteractiveResponseCompletion completion)

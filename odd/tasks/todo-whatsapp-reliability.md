@@ -133,6 +133,10 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L192. T5 S3 parcial: baseline `8337881`, límite previo 7144 líneas y 69 commits. Job 94 del padre exit 1, CS1061 por `TryCompleteScopedTurnosMenu` ausente en prueba línea 109, 0 runtime, 19 s: RED de compilación. Job 95 GREEN exit 0, 95/95, 0 fallidas/omitidas, 27 s pruebas y 51 s total, log 16488. Consumidor inactivo solo texto; guardas nuevas opt-in, legacy intacto. Revisión `7584bb55a2bda31c` aprobada y consumida sin hallazgos; forecast `pi_host_relay` 2 ejecuciones risk/reliability, mutation=false.
+
+L193. Verificador independiente mxkjsrho UNAVAILABLE: preparación exigió binding exacto de candidato y comandos verbatim; sin probes ni scratch, no MET ni PASS runtime, sin reintento. Persisten brechas independientes ítems 2/4; GREEN del padre y revisión no las sustituyen. Botones/listas próximos; T5 parcial, T4/T6 pendientes, WhatsApp inactivo.
+
 L191. T5 S3 parcial: job 92 del padre exit 1, CS1061 por `OriginalState` ausente en líneas 649/657, 0 pruebas runtime, 19 s: RED de compilación. Job 93 GREEN exit 0, 94/94, 0 fallidas/omitidas, 24 s pruebas y 45 s total. `OriginalState` inmutable expone solo el estado original; guardas, lecturas y Stage existentes preservados. Independiente mxkjdmtk: ítem 3 estructural cumplido, 0 runtime, sin defectos. Revisión `a04df953c65868c7` aprobada y consumida sin hallazgos; forecast `pi_host_relay` 1 ejecución, review-reliability, mutation=false. Ruta nueva pendiente; T5 parcial, T4/T6 pendientes y WhatsApp inactivo.
 
 L190. T4/T5 S2/S3 parcial: job 91 exit 0, 92/92, 0 fallidas/omitidas, 28 s pruebas y 46 s total, incluyendo snapshots de outbox en lectura exitosa y rechazos. Revisión `0bebfec789274844` aprobada y consumida sin hallazgos; forecast `pi_host_relay` 2 ejecuciones, risk/reliability, mutation=false. Independiente mxkivru9: ítems 2/3/4 estructurales, 0 runtime; brecha previa de outbox abordada mediante aserción. T4/T6 pendientes, T5 parcial, WhatsApp inactivo; próximo: mensaje almacenado real hacia composición del menú.

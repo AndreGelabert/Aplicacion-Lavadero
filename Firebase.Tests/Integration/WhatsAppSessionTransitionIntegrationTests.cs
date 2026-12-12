@@ -77,6 +77,74 @@ public class WhatsAppSessionTransitionIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task ScopedTextTurnosConsumesOnlyMatchingStoredMessagesAtomically()
+    {
+        var cases = new[] { "turnos", " GESTIONAR_TURNOS ", " Gestionar Turnos ", "unsupported", "state", "lease", "revision", "from", "id", "malformed", "button", "list" };
+        foreach (var scenario in cases)
+        {
+            var db = new FirestoreDbBuilder { ProjectId = "demo-menu-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+            const string phone = "5491112345678", eventId = "one";
+            var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+            var session = await sessions.GetOrCreateSession(phone);
+            await sessions.UpdateSessionState(phone, scenario == "state" ? "INICIO" : WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO);
+            session = await sessions.GetOrCreateSession(phone);
+            var handler = new MenuCaptureHandler(db.Collection("whatsapp_sessions").Document(phone));
+            var meta = new MetaWhatsAppService(new HttpClient(handler), Options.Create(new WhatsAppSettings { AccessToken = "test", VerifyToken = "test", PhoneNumberId = "123" }), NullLogger<MetaWhatsAppService>.Instance);
+            var flow = new WhatsAppFlowService(sessions, meta, null!, null!, null!, null!, null!, null!, NullLogger<WhatsAppFlowService>.Instance, null!, db);
+            var message = new JsonObject { ["from"] = scenario == "from" ? "other" : phone, ["id"] = scenario == "id" ? "other" : eventId,
+                ["timestamp"] = "1", ["type"] = "text", ["text"] = new JsonObject { ["body"] = scenario == "unsupported" ? "ayuda" : Array.IndexOf(cases, scenario) < 3 ? scenario : "turnos" } };
+            if (scenario == "button") { message["type"] = "button"; message["button"] = new JsonObject { ["id"] = "turnos", ["title"] = "Turnos", ["payload"] = "turnos" }; }
+            if (scenario == "list") { message["type"] = "interactive"; message["interactive"] = new JsonObject { ["type"] = "list_reply", ["list_reply"] = new JsonObject { ["id"] = "turnos", ["title"] = "Turnos" } }; }
+            var now = DateTime.UtcNow;
+            await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, eventId, scenario == "malformed" ? "{" : message.ToJsonString());
+            var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, eventId, now, now.AddMinutes(1)))!;
+            var collections = new[] { "whatsapp_sessions", "whatsapp_inbox_scoped", "whatsapp_inbox_conversations", "whatsapp_outbox" };
+            async Task<List<DocumentSnapshot>> Snapshots()
+            {
+                var snapshots = new List<DocumentSnapshot>();
+                foreach (var name in collections) snapshots.AddRange((await db.Collection(name).GetSnapshotAsync()).Documents);
+                return snapshots.OrderBy(x => x.Reference.Path).ToList();
+            }
+            var before = await Snapshots();
+            Task<bool> Consume() => flow.TryCompleteScopedTurnosMenu("a", phone, eventId, scenario == "lease" ? "wrong" : lease.Token,
+                lease.Generation, now, session.IncarnationId!, session.Revision + (scenario == "revision" ? 1 : 0));
+            if (scenario is "from" or "id" or "malformed") await Assert.ThrowsAsync<InvalidOperationException>(Consume);
+            else Assert.Equal(Array.IndexOf(cases, scenario) < 3, await Consume());
+            var after = await Snapshots();
+            if (Array.IndexOf(cases, scenario) >= 3)
+            {
+                Assert.Equal(before.Select(x => x.Reference.Path), after.Select(x => x.Reference.Path));
+                for (var i = 0; i < before.Count; i++) { Assert.Equal(before[i].UpdateTime, after[i].UpdateTime); Assert.Equal(before[i].ToDictionary(), after[i].ToDictionary()); }
+            }
+            else
+            {
+                var updated = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_sessions");
+                Assert.Equal(WhatsAppFlowStates.MENU_TURNOS, updated.GetValue<string>("CurrentState"));
+                Assert.Equal(session.Revision + 1, updated.GetValue<long>("Revision"));
+                Assert.Equal("Completed", Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped").GetValue<string>("State"));
+                var conversation = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_conversations");
+                Assert.Equal(eventId, conversation.GetValue<string>("Barrier"));
+                Assert.Equal(2L, conversation.GetValue<long>("Head"));
+                var outbox = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_outbox");
+                Assert.Equal("Pending", outbox.GetValue<string>("State"));
+                var expected = JsonNode.Parse("""
+                    {"messaging_product":"whatsapp","to":"541112345678","type":"interactive","interactive":{
+                      "type":"list","header":null,"body":{"text":"📅 *Gestión de Turnos*\n\n¿Qué deseas hacer?"},"footer":null,
+                      "action":{"buttons":null,"button":"📋 Ver opciones","sections":[{"title":"Opciones de turnos","rows":[
+                        {"id":"reservar_turno","title":"📅 Pedir turno","description":"Reservar un nuevo turno"},
+                        {"id":"mis_turnos","title":"📋 Mis turnos","description":"Consultar próximos turnos agendados"},
+                        {"id":"cancelar_turno","title":"❌ Cancelar turno","description":"Cancelar un turno pendiente"},
+                        {"id":"ofertas_turno","title":"⚡ Ofertas de adelanto","description":"Consultar turnos más tempranos"},
+                        {"id":"menu_principal","title":"🏠 Menú principal","description":"Volver al menú anterior"}
+                      ]}]}}}
+                    """);
+                Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(outbox.GetValue<string>("InteractivePayloadJson"))));
+            }
+            Assert.Empty(handler.Sends);
+        }
+    }
+
+    [LocalFirestoreFact]
     public async Task PreparedTurnosMenuComposesStateInboxAndOutboxAtomically()
     {
         var db = new FirestoreDbBuilder { ProjectId = "demo-menu-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
