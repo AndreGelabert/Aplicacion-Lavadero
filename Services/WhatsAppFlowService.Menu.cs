@@ -294,20 +294,8 @@ public partial class WhatsAppFlowService
         {
             await _sessionService.UpdateSessionState(phoneNumber, WhatsAppFlowStates.MENU_TURNOS);
 
-            var options = new List<(string id, string title, string description)>
-            {
-                ("reservar_turno", "📅 Pedir turno", "Reservar un nuevo turno"),
-                ("mis_turnos", "📋 Mis turnos", "Consultar próximos turnos agendados"),
-                ("cancelar_turno", "❌ Cancelar turno", "Cancelar un turno pendiente"),
-                ("ofertas_turno", "⚡ Ofertas de adelanto", "Consultar turnos más tempranos"),
-                ("menu_principal", "🏠 Menú principal", "Volver al menú anterior")
-            };
-
-            await _whatsAppService.SendListMessage(phoneNumber,
-                "📅 *Gestión de Turnos*\n\n¿Qué deseas hacer?",
-                "📋 Ver opciones",
-                "Opciones de turnos",
-                options);
+            var menu = CrearMenuTurnos();
+            await _whatsAppService.SendListMessage(phoneNumber, menu.body, menu.button, menu.section, menu.options);
         }
         catch (Exception ex) when (ex is not WhatsAppOperationException)
         {
@@ -315,6 +303,16 @@ public partial class WhatsAppFlowService
             throw;
         }
     }
+
+    private static (string body, string button, string section, List<(string id, string title, string description)> options) CrearMenuTurnos() =>
+        ("📅 *Gestión de Turnos*\n\n¿Qué deseas hacer?", "📋 Ver opciones", "Opciones de turnos", new()
+        {
+            ("reservar_turno", "📅 Pedir turno", "Reservar un nuevo turno"),
+            ("mis_turnos", "📋 Mis turnos", "Consultar próximos turnos agendados"),
+            ("cancelar_turno", "❌ Cancelar turno", "Cancelar un turno pendiente"),
+            ("ofertas_turno", "⚡ Ofertas de adelanto", "Consultar turnos más tempranos"),
+            ("menu_principal", "🏠 Menú principal", "Volver al menú anterior")
+        });
 
     /// <summary>
     /// Maneja las opciones del submenú de turnos

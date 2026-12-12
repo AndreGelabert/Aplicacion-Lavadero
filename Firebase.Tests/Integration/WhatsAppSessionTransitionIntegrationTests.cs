@@ -1,4 +1,8 @@
+using System.Net;
+using System.Text.Json.Nodes;
+using Firebase.Models;
 using Firebase.Models.WhatsApp;
+using Microsoft.Extensions.Options;
 using Firebase.Services;
 using Google.Api.Gax;
 using Google.Cloud.Firestore;
@@ -8,6 +12,70 @@ namespace Firebase.Tests.Integration;
 
 public class WhatsAppSessionTransitionIntegrationTests
 {
+    private sealed class MenuCaptureHandler(DocumentReference session) : HttpMessageHandler
+    {
+        public List<(string Body, DocumentSnapshot Session)> Sends { get; } = new();
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Sends.Add((await request.Content!.ReadAsStringAsync(cancellationToken), await session.GetSnapshotAsync()));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
+    [LocalFirestoreFact]
+    public async Task TurnosMenuCallersPreservePayloadAndStateBeforeSend()
+    {
+        var db = new FirestoreDbBuilder { ProjectId = "demo-menu-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+        const string phone = "5491112345678";
+        var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        await sessions.GetOrCreateSession(phone);
+        await sessions.AssociateClienteToSession(phone, "owner");
+        await sessions.SaveTemporaryData(phone, "key", "value");
+        var doc = db.Collection("whatsapp_sessions").Document(phone);
+        var handler = new MenuCaptureHandler(doc);
+        var meta = new MetaWhatsAppService(new HttpClient(handler), Options.Create(new WhatsAppSettings { AccessToken = "test", VerifyToken = "test", PhoneNumberId = "123" }), NullLogger<MetaWhatsAppService>.Instance);
+        var flow = new WhatsAppFlowService(sessions, meta, null!, null!, null!, null!, null!, null!, NullLogger<WhatsAppFlowService>.Instance, new TurnoConsultaService(db), db);
+        var expected = JsonNode.Parse("""
+            {"messaging_product":"whatsapp","to":"541112345678","type":"interactive","interactive":{
+              "type":"list","header":null,"body":{"text":"📅 *Gestión de Turnos*\n\n¿Qué deseas hacer?"},"footer":null,
+              "action":{"buttons":null,"button":"📋 Ver opciones","sections":[{"title":"Opciones de turnos","rows":[
+                {"id":"reservar_turno","title":"📅 Pedir turno","description":"Reservar un nuevo turno"},
+                {"id":"mis_turnos","title":"📋 Mis turnos","description":"Consultar próximos turnos agendados"},
+                {"id":"cancelar_turno","title":"❌ Cancelar turno","description":"Cancelar un turno pendiente"},
+                {"id":"ofertas_turno","title":"⚡ Ofertas de adelanto","description":"Consultar turnos más tempranos"},
+                {"id":"menu_principal","title":"🏠 Menú principal","description":"Volver al menú anterior"}
+              ]}]}}}
+            """);
+        foreach (var input in new[] { "turnos", "mis_turnos" })
+        {
+            await sessions.UpdateSessionState(phone, WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO);
+            var before = await doc.GetSnapshotAsync();
+            handler.Sends.Clear();
+            await flow.ProcessMessage(phone, input);
+            Assert.Equal(input == "turnos" ? 1 : 2, handler.Sends.Count);
+            if (input == "mis_turnos")
+            {
+                var emptyMessage = JsonNode.Parse("""
+                    {"messaging_product":"whatsapp","recipient_type":"individual","to":"541112345678","type":"text",
+                     "text":{"body":"📭 No tienes próximos turnos.","preview_url":null}}
+                    """);
+                Assert.True(JsonNode.DeepEquals(emptyMessage, JsonNode.Parse(handler.Sends[0].Body)), handler.Sends[0].Body);
+                Assert.Equal(before.UpdateTime, handler.Sends[0].Session.UpdateTime);
+            }
+            var send = handler.Sends.Last();
+            Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(send.Body)), send.Body);
+            var sent = send.Session.ToDictionary();
+            var original = before.ToDictionary();
+            Assert.Equal(WhatsAppFlowStates.MENU_TURNOS, sent["CurrentState"]);
+            Assert.Equal((long)original["Revision"] + 1, sent["Revision"]);
+            Assert.Equal(send.Session.UpdateTime, (await doc.GetSnapshotAsync()).UpdateTime);
+            foreach (var key in new[] { "CurrentState", "Revision", "LastInteraction" }) { sent.Remove(key); original.Remove(key); }
+            Assert.Equal(original.Keys.OrderBy(x => x), sent.Keys.OrderBy(x => x));
+            foreach (var key in original.Keys.Where(x => x != "TemporaryData")) Assert.Equal(original[key], sent[key]);
+            Assert.Equal((Dictionary<string, object>)original["TemporaryData"], (Dictionary<string, object>)sent["TemporaryData"]);
+        }
+    }
+
     [LocalFirestoreFact]
     public async Task IncarnationCasWritesDeleteAndLegacyFailClosed()
     {
