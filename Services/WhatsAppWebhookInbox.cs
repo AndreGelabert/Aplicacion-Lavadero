@@ -262,6 +262,40 @@ internal static class WhatsAppWebhookInbox
         response.Stage(tx);
     }
 
+    internal sealed class ScopedInteractiveResponseCompletion
+    {
+        private readonly ScopedCompletion completion;
+        private readonly WhatsAppOutboxPersistence.InteractivePlan intent;
+        private readonly string id;
+        private ScopedInteractiveResponseCompletion(ScopedCompletion completion, WhatsAppOutboxPersistence.InteractivePlan intent, string id) =>
+            (this.completion, this.intent, this.id) = (completion, intent, id);
+
+        internal static async Task<ScopedInteractiveResponseCompletion?> Read(FirestoreDb db, Transaction tx, string account, string sender, string id, string token, long generation, DateTime now, WhatsAppOutboxPersistence.PreparedInteractivePayload payload)
+        {
+            var completion = await ReadScopedCompletion(db, tx, account, sender, id, token, generation, now);
+            if (completion == null) return null;
+            var intent = await WhatsAppOutboxPersistence.ReadInteractive(db, tx, account, id, 0, sender, payload, now);
+            return new ScopedInteractiveResponseCompletion(completion, intent, id);
+        }
+
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, completion.Transaction)) throw new ArgumentException("Completion belongs to another transaction.");
+            WhatsAppOutboxPersistence.StageInteractive(tx, intent);
+            tx.Update(completion.Message, new Dictionary<string, object> { ["State"] = "Completed" });
+            tx.Update(completion.Conversation, new Dictionary<string, object> { ["Head"] = completion.NextHead, ["Barrier"] = id });
+        }
+    }
+
+    internal static Task<ScopedInteractiveResponseCompletion?> ReadScopedInteractiveResponseCompletion(FirestoreDb db, Transaction tx, string account, string sender, string id, string token, long generation, DateTime now, WhatsAppOutboxPersistence.PreparedInteractivePayload payload) =>
+        ScopedInteractiveResponseCompletion.Read(db, tx, account, sender, id, token, generation, now, payload);
+
+    internal static void StageScopedInteractiveResponseCompletion(Transaction tx, ScopedInteractiveResponseCompletion response)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        response.Stage(tx);
+    }
+
     internal static Task<Result> Register(FirestoreDb db, string id, string payload)
     {
         ArgumentNullException.ThrowIfNull(db);

@@ -133,6 +133,12 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L156. T5 S3/S5 parcial: job 61 del padre exit 0, 97/97 aprobadas, 0 fallidas y 0 omitidas; 18 s de pruebas y 47 s totales. Verificación independiente: 2/4 ítems estructurales cumplidos, 0 probes runtime, sin bloqueos. Revisión nativa `45c5ac8e86315f88` aprobada y consumida; forecast de 3 ejecuciones `pi_host_relay`, lentes review-risk, resilience y reliability, `mutation=false`. Informativo R1-001: el revisor afirma que la limpieza de lease no es visible en `Services/WhatsAppWebhookInbox.cs:274-278` y podría bloquear; no confirmado, sin corrección ni reapertura. T5 `in_progress`, T4/T6 `pending`, WhatsApp inactivo; pendientes lectura de retorno e integración del transporte tipado.
+
+L155. T5 S3/S5 parcial: job 60 RED de compilación exit 1, CS0117 por `ReadScopedInteractiveResponseCompletion` ausente; 0 pruebas runtime, no RED de comportamiento. Composición interactiva implementada; GREEN pendiente del padre. T4/T6 pendientes; WhatsApp inactivo.
+
+L154. T5 S3/S5 parcial: baseline `1d8ed22`, unidad de persistencia interactiva de 138 líneas; job del padre 96/96, exit 0, y revisión `cf9d8ec1545414de` consumida. La prueba compuesta de barrera queda pendiente: la composición existente de inbox crea solamente intención de texto y no permite asociar legítimamente la intención interactiva real a la barrera. Propuesta para próxima unidad: sobrecarga `ReadScopedInteractiveResponseCompletion` con las mismas barreras y composición transaccional de negocio, sin avance de sesión implícito. Sin cambios de producción ni runtime en esta unidad; WhatsApp inactivo.
+
 L153. T5 S3 parcial: job 59 del padre exit 0, 96/96 aprobadas, 0 fallidas y 0 omitidas; 21 s de pruebas y 44 s totales. Verificación independiente: entrada faltante de setup corregida una vez, archivo UTF-16 y no UTF-8; 2/4 ítems estructurales cumplidos, 0 probes runtime y sin bloqueo identificado. Revisión `cf9d8ec1545414de` aprobada y consumida sin hallazgos; forecast de 3 ejecuciones de modelo `pi_host_relay`, lentes review-risk, resilience y reliability, `mutation=false`. T5 `in_progress`, S3/S5 parciales, WhatsApp inactivo; lectura dedicada de retorno y barrera de registro real pendientes para la próxima unidad.
 
 L152. T5 S3 parcial: job 58 RED de compilación exit 1, CS0117 por `ReadInteractive` y `StageInteractive` ausentes; 0 pruebas runtime. Implementada persistencia interactiva interna inactiva; GREEN pendiente del padre. S3/S5 parciales, T4/T6 pendientes, WhatsApp sin activar.

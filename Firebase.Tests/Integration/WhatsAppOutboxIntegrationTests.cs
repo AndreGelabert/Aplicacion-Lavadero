@@ -184,6 +184,89 @@ public class WhatsAppOutboxIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task ScopedInteractiveCompletionIsAtomicFencedAndFailsClosed()
+    {
+        foreach (var buttons in new[] { true, false })
+        foreach (var duplicate in new[] { false, true })
+        {
+            var db = Setup();
+            var payload = Prepare(Interactive(buttons), buttons);
+            await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", "p1");
+            await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "two", "p2");
+            var stale = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", Now, Now.AddMinutes(1)))!;
+            var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", Now.AddMinutes(1), Now.AddMinutes(2)))!;
+            var now = Now.AddMinutes(1);
+            if (duplicate)
+                await db.RunTransactionAsync(async tx =>
+                {
+                    var intent = await WhatsAppOutboxPersistence.ReadInteractive(db, tx, "a", "one", 0, "s", payload, now);
+                    WhatsAppOutboxPersistence.StageInteractive(tx, intent);
+                    return true;
+                });
+            async Task<List<DocumentSnapshot>> Snapshots()
+            {
+                var snapshots = new List<DocumentSnapshot>();
+                foreach (var name in new[] { "whatsapp_inbox_scoped", "whatsapp_inbox_conversations", "whatsapp_outbox", "whatsapp_sessions" })
+                    snapshots.AddRange((await db.Collection(name).GetSnapshotAsync()).Documents);
+                return snapshots;
+            }
+            async Task Unchanged(List<DocumentSnapshot> before)
+            {
+                var after = await Snapshots();
+                Assert.Equal(before.Count, after.Count);
+                foreach (var item in before)
+                {
+                    var current = Assert.Single(after, x => x.Reference.Path == item.Reference.Path);
+                    Assert.Equal(item.UpdateTime, current.UpdateTime);
+                    Assert.Equal(item.ToDictionary(), current.ToDictionary());
+                }
+            }
+            var before = await Snapshots();
+            await db.RunTransactionAsync(async tx =>
+            {
+                Assert.Null(await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(db, tx, "a", "s", "one", stale.Token, stale.Generation, now, payload));
+                Assert.Null(await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(db, tx, "a", "s", "one", new string('0', 64), lease.Generation, now, payload));
+                Assert.Null(await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(db, tx, "a", "other", "one", lease.Token, lease.Generation, now, payload));
+                return true;
+            });
+            await Unchanged(before);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync<bool>(async tx =>
+            {
+                var plan = (await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(db, tx, "a", "s", "one", lease.Token, lease.Generation, now, payload))!;
+                WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, plan);
+                throw new InvalidOperationException("rollback");
+            }));
+            await Unchanged(before);
+            await db.RunTransactionAsync(async tx =>
+            {
+                var plan = (await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(db, tx, "a", "s", "one", lease.Token, lease.Generation, now, payload))!;
+                await db.RunTransactionAsync(inner =>
+                {
+                    Assert.Throws<ArgumentException>(() => WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(inner, plan));
+                    return Task.FromResult(true);
+                });
+                WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, plan);
+                Assert.Throws<InvalidOperationException>(() => WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, plan));
+                return true;
+            });
+            var completed = await Snapshots();
+            var outbox = Assert.Single(completed, x => x.Reference.Parent.Id == "whatsapp_outbox");
+            Assert.Equal(payload.Json, outbox.GetValue<string>("InteractivePayloadJson"));
+            Assert.Equal("Pending", outbox.GetValue<string>("State"));
+            var conversation = Assert.Single(completed, x => x.Reference.Parent.Id == "whatsapp_inbox_conversations");
+            Assert.Equal("one", conversation.GetValue<string>("Barrier"));
+            Assert.Equal(2L, conversation.GetValue<long>("Head"));
+            Assert.Equal("Completed", Assert.Single(completed, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped" && x.GetValue<string>("Id") == "one").GetValue<string>("State"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "two", now, now.AddMinutes(1)));
+            var calls = 0;
+            var dispatcher = new WhatsAppOutboxDispatcher(db, "a", (to, text, ct) => { calls++; return Task.FromResult(true); }, TimeSpan.FromMinutes(1));
+            Assert.Equal(WhatsAppOutboxDispatcher.Result.PendingNotClaimed, await dispatcher.Dispatch("a", "one", 0));
+            Assert.Equal(0, calls);
+            await Unchanged(completed);
+        }
+    }
+
+    [LocalFirestoreFact]
     public async Task InteractiveFieldNeverDispatchesAsTextOrChangesTheBarrier()
     {
         foreach (var payload in new object?[] { "{\"type\":\"button\"}", "", null, "not json", 42L })
