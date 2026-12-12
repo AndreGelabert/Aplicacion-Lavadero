@@ -148,6 +148,75 @@ public class WhatsAppBookingFlowIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task PreparedBookingAndScopedResponseCommitOrRollBackTogether()
+    {
+        var (db, service, request, auth) = await Setup();
+        var now = DateTime.UtcNow;
+        await db.Collection("coordinacion").Document("empleados").SetAsync(new { Version = 7L });
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", auth.Phone, "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", auth.Phone, "two", "p2");
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", auth.Phone, "one", now, now.AddMinutes(1)))!;
+        var message = Assert.Single((await db.Collection("whatsapp_inbox_scoped").GetSnapshotAsync()).Documents, x => x.GetValue<string>("Id") == "one");
+        var conversation = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents);
+        var before = new[] { await db.Collection("whatsapp_sessions").Document(auth.Phone).GetSnapshotAsync(), await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync(), await db.Collection("coordinacion").Document("empleados").GetSnapshotAsync(), message, conversation };
+        var operation = TurnoService.WhatsAppBookingOperation.Prepare(service, request, auth);
+        var calls = 0; var stages = 0;
+        var dispatcher = new WhatsAppOutboxDispatcher(db, "a", (to, text, ct) => { Assert.Equal(auth.Phone, to); Assert.Equal("reply", text); calls++; return Task.FromResult(true); }, TimeSpan.FromMinutes(1));
+        async Task<bool> Run(TurnoService.WhatsAppBookingOperation booking, bool abort) => await db.RunTransactionAsync(async tx =>
+        {
+            var read = await booking.ReadAsync(tx);
+            var response = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(db, tx, "a", auth.Phone, "one", lease.Token, lease.Generation, now, "reply");
+            if (!read.Result.Success || response == null) return false;
+            Assert.Equal(0, calls); stages++; read.Stage(tx);
+            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, response);
+            if (abort) throw new InvalidOperationException("rollback");
+            return true;
+        });
+        async Task Unchanged()
+        {
+            foreach (var snapshot in before)
+            {
+                var after = await snapshot.Reference.GetSnapshotAsync();
+                Assert.Equal(snapshot.Exists, after.Exists); Assert.Equal(snapshot.UpdateTime, after.UpdateTime);
+                if (snapshot.Exists) Assert.Equal(snapshot.ToDictionary(), after.ToDictionary());
+            }
+            Assert.Empty((await db.Collection("turnos").GetSnapshotAsync()).Documents);
+            Assert.Empty((await db.Collection("turno_solicitudes").GetSnapshotAsync()).Documents);
+            Assert.Empty((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents);
+        }
+        var stale = TurnoService.WhatsAppBookingOperation.Prepare(service, request, auth with { Revision = auth.Revision - 1 });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(stale, false));
+        await Unchanged(); Assert.Equal(0, stages);
+        await db.Collection("vehiculos").Document("v").UpdateAsync("ClienteId", "other");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(operation, false));
+        await Unchanged(); Assert.Equal(0, stages);
+        await db.Collection("vehiculos").Document("v").UpdateAsync("ClienteId", "c");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(operation, true));
+        await Unchanged(); Assert.Equal(1, stages);
+        Assert.True(await Run(operation, false));
+        var saved = (await db.Collection("turnos").Document(request.Id).GetSnapshotAsync()).ConvertTo<Turno>();
+        Assert.Equal((request.Id, request.ClienteId, request.Origen, request.ClaveIdempotencia, request.InicioUtc, "Pendiente"), (saved.Id, saved.ClienteId, saved.Origen, saved.ClaveIdempotencia, saved.InicioUtc, saved.Estado));
+        Assert.Equal(request.VehiculoId, saved.Vehiculos.Single().VehiculoId);
+        Assert.Equal(new[] { "s" }, saved.Vehiculos.Single().Servicios.Select(s => s.ServicioId));
+        var marker = Assert.Single((await db.Collection("turno_solicitudes").GetSnapshotAsync()).Documents);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(request.ClaveIdempotencia))), marker.Id);
+        Assert.Equal("ids-v2", marker.GetValue<string>("Esquema")); Assert.Equal(JsonSerializer.Serialize(request), marker.GetValue<string>("Solicitud"));
+        var session = await before[0].Reference.GetSnapshotAsync();
+        Assert.Equal("MENU_CLIENTE_AUTENTICADO", session.GetValue<string>("CurrentState")); Assert.Equal(auth.Revision + 1, session.GetValue<long>("Revision"));
+        Assert.False(session.ContainsField("SelectionId")); Assert.False(session.ContainsField("BookingRequest")); Assert.False(session.ContainsField("BookingTolerance"));
+        Assert.Equal(1L, (await before[1].Reference.GetSnapshotAsync()).GetValue<long>("Version"));
+        Assert.Equal(8L, (await before[2].Reference.GetSnapshotAsync()).GetValue<long>("Version"));
+        Assert.Equal("Completed", (await message.Reference.GetSnapshotAsync()).GetValue<string>("State"));
+        Assert.Equal("one", (await conversation.Reference.GetSnapshotAsync()).GetValue<string>("Barrier"));
+        Assert.Equal("Pending", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        Assert.False(await Run(operation, false)); Assert.Equal(2, stages);
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", auth.Phone, "two", now, now.AddMinutes(1)));
+        Assert.Equal(0, calls); Assert.Equal(WhatsAppOutboxDispatcher.Result.Accepted, await dispatcher.Dispatch("a", "one", 0)); Assert.Equal(1, calls);
+        Assert.Equal("Accepted", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "a", auth.Phone, "two", now, now.AddMinutes(1)));
+    }
+
+    [LocalFirestoreFact]
     public async Task ExistingWebReservationRemainsSupported()
     {
         var (db, service, request, _) = await Setup();
