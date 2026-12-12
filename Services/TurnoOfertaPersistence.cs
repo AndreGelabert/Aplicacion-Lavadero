@@ -690,11 +690,28 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
         }
     }
 
+    private sealed record OfferTransitionOperation(Func<Transaction, Task<PreparedOfferTransition?>> ReadAsync);
+
     private async Task Transition(string cascadeId, string offerId, DateTime time, bool expire, WhatsAppCapability? capability = null, EmailCapability? email = null, CancellationToken cancellationToken = default)
+    {
+        var operation = PrepareOfferTransition(cascadeId, offerId, time, expire, capability, email);
+        Task<bool> Operation() => db.RunTransactionAsync(async tx =>
+        {
+            var plan = await operation.ReadAsync(tx);
+            plan?.Stage(tx);
+            return true;
+        }, cancellationToken: cancellationToken);
+        if (email != null) await TurnoService.RetryAborted(Operation, cancellationToken);
+        else await TurnoService.RetryAborted(Operation);
+    }
+
+    private OfferTransitionOperation PrepareOfferTransition(string cascadeId, string offerId, DateTime time, bool expire, WhatsAppCapability? capability, EmailCapability? email)
     {
         if (!ValidId(cascadeId) || !ValidId(offerId) || !Utc(time)) throw new ArgumentException("Transición inválida.");
         var cascadeRef = db.Collection("turno_cascadas").Document(cascadeId);
         var offerRef = db.Collection("turno_ofertas").Document(offerId);
+        return new OfferTransitionOperation(Read);
+
         async Task<PreparedOfferTransition?> Read(Transaction tx)
         {
             var cascade = await tx.GetSnapshotAsync(cascadeRef);
@@ -758,13 +775,5 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
                 tx.Update(cascadeRef, "PendingId", "");
             });
         }
-        Task<bool> Operation() => db.RunTransactionAsync(async tx =>
-        {
-            var plan = await Read(tx);
-            plan?.Stage(tx);
-            return true;
-        }, cancellationToken: cancellationToken);
-        if (email != null) await TurnoService.RetryAborted(Operation, cancellationToken);
-        else await TurnoService.RetryAborted(Operation);
     }
 }
