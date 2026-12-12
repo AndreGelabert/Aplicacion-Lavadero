@@ -554,6 +554,15 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
         var offerRef = db.Collection("turno_ofertas").Document(offerId);
         Task<bool> Operation() => db.RunTransactionAsync(async tx =>
         {
+            var plan = await Read(tx);
+            plan?.Stage(tx);
+            return true;
+        }, cancellationToken: cancellationToken);
+        if (email != null) await TurnoService.RetryAborted(Operation, cancellationToken);
+        else await TurnoService.RetryAborted(Operation);
+
+        async Task<PreparedOfferAcceptance?> Read(Transaction tx)
+        {
             var capacity = await tx.GetSnapshotAsync(lockRef);
             var cascade = await tx.GetSnapshotAsync(cascadeRef);
             var offer = await tx.GetSnapshotAsync(offerRef);
@@ -600,7 +609,7 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
                     !receipt.TryGetValue<DateTime>("ProposedUtc", out var proofProposed) || proofProposed != item.ProposedUtc ||
                     !receipt.TryGetValue<DateTime>("AnchorUtc", out var proofAnchor) || proofAnchor != item.AnchorUtc)
                     throw new InvalidOperationException("Aceptación incompatible.");
-                return true;
+                return null;
             }
             if (email?.HttpErrors == true && (!claim.Exists || !claim.TryGetValue<string>("CascadeId", out var claimCascade) || claimCascade != cascadeId ||
                 !claim.TryGetValue<string>("OfferId", out var claimedOffer) || claimedOffer != offerId))
@@ -642,6 +651,8 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
                 TurnoAdelantoEligibilityPolicy.OtherReservations(item.AppointmentId, intervals), time, gridAnchor, config.IntervaloInicioTurnosMinutos))
                 throw new InvalidOperationException("Capacidad no disponible.");
             var end = item.ProposedUtc.AddTicks(turno.FinUtc.Ticks - turno.InicioUtc.Ticks);
+            return PreparedOfferAcceptance.Create(tx, () =>
+            {
             if (session != null) ConsumeWhatsApp(tx, session, capability!);
             if (emailAuth != null) ConsumeEmail(tx, emailAuth.Value.Reference, "Accept", offerId, item.AppointmentId);
             tx.Delete(claim.Reference);
@@ -664,10 +675,23 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
             var version = capacity.Exists ? capacity.GetValue<long>("Version") : 0;
             tx.Set(lockRef, new Dictionary<string, object> { ["Version"] = checked(version + 1) });
             EmployeeMembershipVersion.Advance(tx, membership);
-            return true;
-        }, cancellationToken: cancellationToken);
-        if (email != null) await TurnoService.RetryAborted(Operation, cancellationToken);
-        else await TurnoService.RetryAborted(Operation);
+            });
+        }
+    }
+
+    private sealed class PreparedOfferAcceptance
+    {
+        private readonly Transaction transaction;
+        private readonly Action stage;
+        private bool used;
+        private PreparedOfferAcceptance(Transaction transaction, Action stage) { this.transaction = transaction; this.stage = stage; }
+        public static PreparedOfferAcceptance Create(Transaction transaction, Action stage) => new(transaction, stage);
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de oferta inválida.");
+            used = true;
+            stage();
+        }
     }
 
     internal Task Reject(string cascadeId, string offerId, DateTime time) => Transition(cascadeId, offerId, time, false);
