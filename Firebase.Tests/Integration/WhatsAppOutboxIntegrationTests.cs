@@ -1,4 +1,6 @@
 using Firebase.Services;
+using Firebase.Models.WhatsApp;
+using System.Text.Json;
 using Google.Api.Gax;
 using Google.Cloud.Firestore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -17,6 +19,89 @@ public class WhatsAppOutboxIntegrationTests
             WhatsAppOutboxPersistence.Stage(tx, intent);
             return true;
         });
+
+    private static WhatsAppInteractiveMessage Interactive(bool buttons) => new()
+    {
+        To = "recipient",
+        Interactive = new WhatsAppInteractive
+        {
+            Type = buttons ? "button" : "list",
+            Body = new WhatsAppInteractiveBody { Text = "body" },
+            Action = buttons
+                ? new WhatsAppInteractiveAction { Buttons = new() { new WhatsAppButton { Reply = new WhatsAppReply { Id = "id", Title = new string('b', 20) } } } }
+                : new WhatsAppInteractiveAction { Button = "choose", Sections = new() { new WhatsAppSection { Title = "section", Rows = new() { new WhatsAppRow { Id = "id", Title = new string('r', 24), Description = new string('d', 72) } } } } }
+        }
+    };
+
+    private static WhatsAppOutboxPersistence.PreparedInteractivePayload Prepare(WhatsAppInteractiveMessage message, bool buttons) =>
+        buttons ? WhatsAppOutboxPersistence.PreparedInteractivePayload.Buttons(message) : WhatsAppOutboxPersistence.PreparedInteractivePayload.List(message);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InteractivePayloadFreezesCompleteBoundaryValues(bool buttons)
+    {
+        var message = Interactive(buttons);
+        if (buttons)
+            for (var i = 1; i < 3; i++) message.Interactive.Action!.Buttons!.Add(new WhatsAppButton { Reply = new WhatsAppReply { Id = $"id{i}", Title = new string('b', 20) } });
+        else
+            for (var i = 1; i < 10; i++) message.Interactive.Action!.Sections![0].Rows.Add(new WhatsAppRow { Id = $"id{i}", Title = new string('r', 24), Description = new string('d', 72) });
+        var expected = JsonSerializer.Serialize(message, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        var prepared = Prepare(message, buttons);
+        message.To = "changed";
+        message.Interactive.Body.Text = "changed";
+        if (buttons) message.Interactive.Action!.Buttons!.Clear();
+        else message.Interactive.Action!.Sections![0].Rows.Clear();
+        Assert.Equal(expected, prepared.Json);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InteractivePayloadRejectsInvalidFieldsAndExceededLimits(bool buttons)
+    {
+        void Reject(Action<WhatsAppInteractiveMessage> mutate)
+        {
+            var message = Interactive(buttons);
+            mutate(message);
+            Assert.Throws<ArgumentException>(() => Prepare(message, buttons));
+        }
+        foreach (var invalid in new[] { "", " ", "\ud800" })
+        {
+            Reject(m => m.To = invalid);
+            Reject(m => m.Interactive.Body.Text = invalid);
+            if (buttons)
+            {
+                Reject(m => m.Interactive.Action!.Buttons![0].Reply.Id = invalid);
+                Reject(m => m.Interactive.Action!.Buttons![0].Reply.Title = invalid);
+            }
+            else
+            {
+                Reject(m => m.Interactive.Action!.Button = invalid);
+                Reject(m => m.Interactive.Action!.Sections![0].Rows[0].Id = invalid);
+                Reject(m => m.Interactive.Action!.Sections![0].Rows[0].Title = invalid);
+                Reject(m => m.Interactive.Action!.Sections![0].Rows[0].Description = invalid);
+            }
+        }
+        Reject(m => m.Interactive.Type = "unsupported");
+        Reject(m => m.Interactive.Action = null);
+        Reject(m => m.Interactive.Header = new WhatsAppInteractiveHeader { Type = "text", Text = "header" });
+        Reject(m => m.Interactive.Footer = new WhatsAppInteractiveFooter { Text = "footer" });
+        if (buttons)
+        {
+            Reject(m => m.Interactive.Action!.Buttons!.Clear());
+            Reject(m => m.Interactive.Action!.Buttons![0].Reply.Title = new string('b', 21));
+            Reject(m => { while (m.Interactive.Action!.Buttons!.Count < 4) m.Interactive.Action.Buttons.Add(m.Interactive.Action.Buttons[0]); });
+        }
+        else
+        {
+            Reject(m => m.Interactive.Action!.Sections!.Clear());
+            Reject(m => m.Interactive.Action!.Sections![0].Rows.Clear());
+            Reject(m => m.Interactive.Action!.Sections![0].Rows[0].Title = new string('r', 25));
+            Reject(m => m.Interactive.Action!.Sections![0].Rows[0].Description = new string('d', 73));
+            Reject(m => { while (m.Interactive.Action!.Sections![0].Rows.Count < 11) m.Interactive.Action.Sections[0].Rows.Add(m.Interactive.Action.Sections[0].Rows[0]); });
+        }
+    }
 
     [LocalFirestoreFact]
     public async Task DispatchersCompeteAndAcceptedNeverResendsAcrossFreshInstances()

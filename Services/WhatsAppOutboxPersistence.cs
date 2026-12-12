@@ -1,4 +1,6 @@
 using Google.Cloud.Firestore;
+using Firebase.Models.WhatsApp;
+using System.Text.Json;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,6 +10,64 @@ namespace Firebase.Services;
 internal static class WhatsAppOutboxPersistence
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    internal sealed class PreparedInteractivePayload
+    {
+        internal string Json { get; }
+        private PreparedInteractivePayload(string json) => Json = json;
+        internal static PreparedInteractivePayload Buttons(WhatsAppInteractiveMessage message) => Prepare(message, true);
+        internal static PreparedInteractivePayload List(WhatsAppInteractiveMessage message) => Prepare(message, false);
+
+        private static void Field(string? value, int max = int.MaxValue)
+        {
+            if (!Valid(value, max)) throw new ArgumentException("Invalid interactive payload.");
+            try { Utf8.GetByteCount(value!); }
+            catch (EncoderFallbackException) { throw new ArgumentException("Invalid interactive payload."); }
+        }
+
+        private static PreparedInteractivePayload Prepare(WhatsAppInteractiveMessage message, bool buttons)
+        {
+            if (message == null || message.MessagingProduct != "whatsapp" || message.Type != "interactive" ||
+                message.Interactive == null || message.Interactive.Type != (buttons ? "button" : "list") ||
+                message.Interactive.Header != null || message.Interactive.Footer != null ||
+                message.Interactive.Body == null || message.Interactive.Action == null)
+                throw new ArgumentException("Invalid interactive payload.");
+            Field(message.To, 512);
+            Field(message.Interactive.Body.Text, 4096);
+            var action = message.Interactive.Action;
+            if (buttons)
+            {
+                if (action.Button != null || action.Sections != null || action.Buttons == null || action.Buttons.Count is < 1 or > 3)
+                    throw new ArgumentException("Invalid interactive payload.");
+                foreach (var button in action.Buttons)
+                {
+                    if (button == null || button.Type != "reply" || button.Reply == null) throw new ArgumentException("Invalid interactive payload.");
+                    Field(button.Reply.Id);
+                    Field(button.Reply.Title, 20);
+                }
+            }
+            else
+            {
+                if (action.Buttons != null || action.Sections == null || action.Sections.Count == 0) throw new ArgumentException("Invalid interactive payload.");
+                Field(action.Button);
+                var count = 0;
+                foreach (var section in action.Sections)
+                {
+                    if (section == null || section.Rows == null || section.Rows.Count == 0) throw new ArgumentException("Invalid interactive payload.");
+                    Field(section.Title);
+                    count += section.Rows.Count;
+                    if (count > 10) throw new ArgumentException("Invalid interactive payload.");
+                    foreach (var row in section.Rows)
+                    {
+                        if (row == null) throw new ArgumentException("Invalid interactive payload.");
+                        Field(row.Id);
+                        Field(row.Title, 24);
+                        if (row.Description != null) Field(row.Description, 72);
+                    }
+                }
+            }
+            return new PreparedInteractivePayload(JsonSerializer.Serialize(message, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+        }
+    }
     internal sealed record Intent(string Account, string EventId, int Ordinal, string Sender, string Text, string State, DateTime CreatedAt);
     internal sealed class Prepared
     {
