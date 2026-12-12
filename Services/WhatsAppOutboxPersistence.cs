@@ -409,6 +409,22 @@ internal static class WhatsAppOutboxPersistence
         return (intent, intent.State == "Pending" ? 0 : snapshot.GetValue<long>("Generation"));
     }
 
+    internal static async Task<(string Sender, string State, long Generation)?> TransactionLoadResolutionState(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal)
+    {
+        var snapshot = await tx.GetSnapshotAsync(Document(db, account, eventId, ordinal));
+        if (!snapshot.Exists) return null;
+        var data = snapshot.ToDictionary();
+        if (data.ContainsKey("Text") && data.ContainsKey("InteractivePayloadJson")) throw new InvalidOperationException("Corrupt outbox intent.");
+        if (data.ContainsKey("InteractivePayloadJson"))
+        {
+            var interactive = ParseInteractiveClaim(snapshot, account, eventId, ordinal);
+            return (interactive.Sender, interactive.State, interactive.Generation);
+        }
+        var intent = Parse(snapshot);
+        if (intent.Account != account || intent.EventId != eventId || intent.Ordinal != ordinal) return null;
+        return (intent.Sender, intent.State, intent.State == "Pending" ? 0 : snapshot.GetValue<long>("Generation"));
+    }
+
     internal static async Task<(string Sender, string State)?> TransactionLoadBarrierState(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal)
     {
         var snapshot = await tx.GetSnapshotAsync(Document(db, account, eventId, ordinal));

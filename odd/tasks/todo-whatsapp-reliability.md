@@ -133,6 +133,10 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L203. Job 102 GREEN del padre: exit 0, 179/179 aprobadas, 0 fallidas/omitidas, 37 s pruebas y 66 s total. Independiente `mxknwx2p`: 2/4 ítems MET estructural, 0 runtime. Revisión `4031d0a8ef2537d4` aprobada y consumida; forecast `pi_host_relay` 2 ejecuciones risk/reliability, mutation=false. R1-001 risk WARNING informativo no confirmado: `WhatsAppOutboxPersistence.cs:419-420`, `Generation` malformada podría causar excepción de conversión en `GetValue<long>` en vez de corrupción controlada; solo disponibilidad, sin reenvío ni mutación de outbox; sin corrección ni reapertura. T5/S5 parcial, permiso y endpoint administrativos no implementados; T4/T6 pendientes, WhatsApp inactivo.
+
+L202. T5 S5 parcial: job 101 del padre RED conductual exit 1, 1 fallida, 57 aprobadas, 0 omitidas, 58 pruebas, 38 s de pruebas y 83 s total. `InteractiveAdministrativeResolutionClosesWithoutResending` confirmó `Corrupt outbox intent` en `Parse` → `TransactionLoadWithGeneration` → `ResolveScopedResponse` para respuesta interactiva real. Proyección dedicada para resolución y pruebas ampliadas; GREEN pendiente del padre. Sin endpoint ni autorización administrativa implementados, reenvío ni activación; T5 parcial.
+
 L201. Job 100 GREEN del padre tras corregir fixture del job 99: exit 0, 132/132 aprobadas, 0 fallidas/omitidas, 27 s pruebas y 46 s total. Probados Unknown durable, dispatcher nuevo sin reenvío, bloqueo de conversación y progreso de otra, y aislamiento de mensaje no soportado. Evaluación nativa riesgo medio, 82 líneas, 2 rutas, reviewDue=false (under_budget), independentVerifier=false; sin aprobación de revisión afirmada. Brecha histórica independiente ítems 2/4 permanece; T5 parcial, T4/T6 pendientes.
 
 L200. Job 99 del padre: exit 1, 1 fallida, 131 aprobadas, 0 omitidas, 27 s pruebas y 55 s total. `ScopedTurnosConsumesOnlyMatchingStoredMessagesAtomically` falló por fixture sin `timestamp` requerido (log 10512–10515), no RED de producto. Se completaron campos requeridos de fixtures nuevos; rerun pendiente del padre.

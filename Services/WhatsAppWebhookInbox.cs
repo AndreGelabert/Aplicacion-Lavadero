@@ -159,10 +159,10 @@ internal static class WhatsAppWebhookInbox
         {
             var counter = await tx.GetSnapshotAsync(conversation);
             var existing = await tx.GetSnapshotAsync(audit);
-            var outgoing = await WhatsAppOutboxPersistence.TransactionLoadWithGeneration(db, tx, account, eventId, 0);
+            var outgoing = await WhatsAppOutboxPersistence.TransactionLoadResolutionState(db, tx, account, eventId, 0);
             if (!counter.Exists || existing.Exists || !ValidConversation(counter.ToDictionary(), account, sender) ||
                 !counter.ToDictionary().TryGetValue("Barrier", out var barrier) || !Equals(barrier, eventId) ||
-                outgoing == null || outgoing.Value.Intent.Sender != sender || outgoing.Value.Intent.State is not ("Unknown" or "Failed") || outgoing.Value.Generation != expectedGeneration) return false;
+                outgoing == null || outgoing.Value.Sender != sender || outgoing.Value.State is not ("Unknown" or "Failed") || outgoing.Value.Generation != expectedGeneration) return false;
             tx.Create(audit, new Dictionary<string, object> { ["Account"] = account, ["EventId"] = eventId, ["Generation"] = expectedGeneration,
                 ["ActorId"] = actorId, ["EvidenceReference"] = evidenceReference, ["ResolvedAt"] = Timestamp.FromDateTime(now), ["Disposition"] = "ClosedWithoutResend" });
             tx.Update(conversation, new Dictionary<string, object> { ["Barrier"] = FieldValue.Delete });
