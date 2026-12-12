@@ -548,18 +548,26 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
 
     private async Task AcceptCore(string cascadeId, string offerId, DateTime time, WhatsAppCapability? capability, EmailCapability? email = null, CancellationToken cancellationToken = default)
     {
-        if (!ValidId(cascadeId) || !ValidId(offerId) || !Utc(time)) throw new ArgumentException("Transición inválida.");
-        var lockRef = db.Collection("coordinacion").Document("turnos");
-        var cascadeRef = db.Collection("turno_cascadas").Document(cascadeId);
-        var offerRef = db.Collection("turno_ofertas").Document(offerId);
+        var operation = PrepareOfferAcceptance(cascadeId, offerId, time, capability, email);
         Task<bool> Operation() => db.RunTransactionAsync(async tx =>
         {
-            var plan = await Read(tx);
+            var plan = await operation.ReadAsync(tx);
             plan?.Stage(tx);
             return true;
         }, cancellationToken: cancellationToken);
         if (email != null) await TurnoService.RetryAborted(Operation, cancellationToken);
         else await TurnoService.RetryAborted(Operation);
+    }
+
+    private sealed record OfferAcceptanceOperation(Func<Transaction, Task<PreparedOfferAcceptance?>> ReadAsync);
+
+    private OfferAcceptanceOperation PrepareOfferAcceptance(string cascadeId, string offerId, DateTime time, WhatsAppCapability? capability, EmailCapability? email)
+    {
+        if (!ValidId(cascadeId) || !ValidId(offerId) || !Utc(time)) throw new ArgumentException("Transición inválida.");
+        var lockRef = db.Collection("coordinacion").Document("turnos");
+        var cascadeRef = db.Collection("turno_cascadas").Document(cascadeId);
+        var offerRef = db.Collection("turno_ofertas").Document(offerId);
+        return new OfferAcceptanceOperation(Read);
 
         async Task<PreparedOfferAcceptance?> Read(Transaction tx)
         {
