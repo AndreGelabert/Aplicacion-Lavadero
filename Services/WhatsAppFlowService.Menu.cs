@@ -172,12 +172,10 @@ public partial class WhatsAppFlowService
             await new TurnoService(_firestore).CancelarWhatsApp(session.CancellationAppointmentId, session.ClienteId, phone,
                 session.IncarnationId, session.Revision, session.SelectionId);
             await _whatsAppService.SendTextMessage(phone, "✅ Tu turno fue cancelado.");
-            await FinalizarConMenuTurnos(phone, session);
         }
         catch (InvalidOperationException)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ No se pudo cancelar el turno. Intenta nuevamente.");
-            await FinalizarConMenuTurnos(phone, session);
         }
     }
 

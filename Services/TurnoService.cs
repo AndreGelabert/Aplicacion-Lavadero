@@ -733,6 +733,13 @@ internal sealed class TurnoService(FirestoreDb db)
         var now = CancellationUtcNow();
         await RetryAborted(() => db.RunTransactionAsync(async tx =>
         {
+            var plan = await Read(tx);
+            plan?.Stage(tx);
+            return true;
+        }));
+
+        async Task<PreparedCancellation?> Read(Transaction tx)
+        {
             // Match booking's capacity-before-reservations read order to avoid lock inversion.
             var capacityLock = await tx.GetSnapshotAsync(lockRef);
             DocumentSnapshot? session = null;
@@ -757,7 +764,7 @@ internal sealed class TurnoService(FirestoreDb db)
                 !string.Equals(owner, persistedOwner, StringComparison.Ordinal)))
                 throw new InvalidOperationException("Turno no autorizado.");
             var estado = turno.GetValue<string>("Estado");
-            if (estado == "Cancelado" && authorization == null) return true;
+            if (estado == "Cancelado" && authorization == null) return null;
             if (estado != "Pendiente") throw new InvalidOperationException("El turno no está pendiente.");
             var cascade = await tx.GetSnapshotAsync(cascadeRef);
             if (cascade.Exists) throw new InvalidOperationException("Cascada de cancelación incompatible.");
@@ -777,6 +784,8 @@ internal sealed class TurnoService(FirestoreDb db)
                 coupon = TurnoCuponPolicy.Crear(turno.GetValue<string>("ClienteId"), terms.Porcentaje, now, terms.ValidezDias, false);
             }
             var version = capacityLock.Exists ? capacityLock.GetValue<long>("Version") : 0;
+            return PreparedCancellation.Create(tx, () =>
+            {
             if (authorization is { } valid && session != null)
                 tx.Update(session.Reference, new Dictionary<string, object> {
                     ["Revision"] = checked(valid.Revision + 1), ["CurrentState"] = "MENU_CLIENTE_AUTENTICADO",
@@ -792,8 +801,23 @@ internal sealed class TurnoService(FirestoreDb db)
             if (motivo != null) cancellation["MotivoCancelacion"] = motivo;
             tx.Update(turnoRef, cancellation);
             tx.Set(lockRef, new Dictionary<string, object> { ["Version"] = checked(version + 1) });
-            return true;
-        }));
+            });
+        }
+    }
+
+    private sealed class PreparedCancellation
+    {
+        private readonly Transaction transaction;
+        private readonly Action stage;
+        private bool used;
+        private PreparedCancellation(Transaction transaction, Action stage) { this.transaction = transaction; this.stage = stage; }
+        public static PreparedCancellation Create(Transaction transaction, Action stage) => new(transaction, stage);
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de cancelación inválida.");
+            used = true;
+            stage();
+        }
     }
 
     internal async Task<bool> Crear(Turno turno, int slots, IReadOnlyList<TurnoOpening> openings, DateTime now, DateTime gridAnchor)
