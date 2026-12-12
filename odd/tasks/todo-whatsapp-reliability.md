@@ -39,6 +39,10 @@ Las afirmaciones históricas de TODO.md deben validarse: ya existe una inbox par
 
 ### S3 — WA-02 (texto literal de TODO.md)
 
+Cambio de requisito autorizado: "Sí: corregir también OfferId corrupto (recomendado)". Efecto: "Rechazar con InvalidOperationException y sin escrituras; mantener la prueba, el resto de las guardas y los mensajes."
+
+Cambio de requisito autorizado: "Sí: rechazar el tipo corrupto sin escrituras (recomendado)". Efecto: "Comprobar el tipo del campo antes de compararlo, conservar la prueba y no cambiar la autorización ni el mapeo HTTP general."
+
 Cambio de requisito autorizado: "Corregir el rechazo de servicios duplicados (recomendado)". Efecto: "Agregar la validación antes de la transacción, conservar la prueba y verificar que el rechazo no modifica cupón, capacidad ni reservas." Cada `ServicioId` debe ser distinto, independientemente de `PaqueteId`.
 
 ## [ ] WA-02 — Cambios de negocio consistentes y respuestas pendientes mediante outbox
@@ -126,6 +130,16 @@ T4 y T5 se intercalan: T4.3 depende de implementación completa de T5, pero T5 n
 Estimación provisional: más de 400 líneas entre diseño, implementación y pruebas; siete unidades revisables, tamaño real por determinar. Commits locales por unidad sujetos al padre; sin publicación.
 
 ## Log
+
+L126. T5.4 S3 parcial: revisión `review-e07d6a1579ece63f` aprobada y consumida, sin hallazgos; 3 ejecuciones de modelo `pi_host_relay` con lentes review-risk, resilience y reliability, `forecastmutation=false`. Job 40 del padre: exit 0, 63/63, pruebas sin cambios. Verificador independiente 503 `auth_unavailable`, 0 pruebas runtime, UNAVAILABLE y sin reintento: permanece la brecha de verificación independiente, no sustituida por la revisión; no se declara cumplimiento completo. Unidad de aproximadamente 45 líneas, commit pendiente del padre. T5 `in_progress`, T4 y T6 `pending`; sin activación.
+
+L125. T5.4 S3 parcial: job 40 del padre exit 0, 63 aprobadas, 0 fallidas y 0 omitidas; 11 s de pruebas y 43 s totales, tras las correcciones autorizadas de tipos corruptos de `CascadeId` y `OfferId`, con pruebas existentes sin cambios. Los RED de los jobs 38 y 39, 62/63 cada uno, se preservan en L123 y L124. Verificador independiente: 503 `auth_unavailable`, 0 pruebas runtime, UNAVAILABLE, sin reintento; no es verificación completa. Evaluación nativa de riesgo alto: escalación ítem 3 por transición compartida Email/Expire, revisión pendiente. Baseline `f3884e8`: composición de cancelación 134/134; límite de la unidad previa, 77 líneas de diff. Commit pendiente; T5 `in_progress`, T4 y T6 `pending`, WhatsApp inactivo; S3 no completado.
+
+L124. T5.4 S3 parcial: job 39 del padre exit 1, 62/63; `EmailResponseReplayTests.MissingOrMismatchedDurableEvidenceFailsWithoutWrites` en rechazo expuso una nueva causa raíz: `OfferId` entero 42 en el marcador provoca `ArgumentException` en la lectura tipada de `TransitionRead` antes de `InvalidOperationException` con "Marcador incompatible.". Se comprueba únicamente el tipo de `OfferId`, preservando las demás guardas, mensajes y prueba. Decisión autorizada: "Sí: corregir también OfferId corrupto (recomendado)". Efecto: "Rechazar con InvalidOperationException y sin escrituras; mantener la prueba, el resto de las guardas y los mensajes." Sin GREEN actual; verificador independiente 503 `auth_unavailable`, sin reintentos, evidencia incompleta.
+
+L123. T5.4 S3 parcial: job 38 del padre RED exit 1, 62/63; `EmailResponseReplayTests.MissingOrMismatchedDurableEvidenceFailsWithoutWrites` esperaba `InvalidOperationException` y recibió `ArgumentException` al convertir entero 42 a string en `CascadeId` del recibo. Baseline `f3884e8` inspeccionado por el padre: ya usaba `TryGetValue` tipado; no se afirma ejecución de baseline. Se comprueba solo el tipo de ese campo en el diccionario y se rechaza recibo ausente antes de accederlo; prueba existente intacta, sin cambiar autorización ni mapeo HTTP. Verificador independiente: 503 `auth_unavailable`, 0 pruebas, evidencia no disponible y sin reintentos por límite; unidad incompleta, GREEN y prueba independiente pendientes.
+
+L122. T5.4 S3 parcial: extracción privada Read/Stage de transición de ofertas; replay terminal sin escritura y plan de un solo uso ligado a la transacción. Baseline `f3884e8`, composición de cancelación 134/134 del padre; runtime y revisión actuales pendientes del padre. Riesgos de revisión: 2 seguridad/autorización, 3 rutas compartidas Email/Expire, 4 concurrencia. T5 `in_progress`, T4 `pending`, S3/S5 parciales; sin activación.
 
 L121. Spot check del padre, job 37, T5.4 S3 parcial: exit 0, 134/134 aprobadas, 0 fallidas y 0 omitidas; 20 s de pruebas y 42 s totales, con advertencias `Connection reset`. Pasó la composición de cancelación real con inbox/outbox para éxito, rollback, dueño obsoleto, duplicado y despacho simulado, sin avance adicional de sesión ni llamadas reales a Meta. Evaluación de la unidad solo de pruebas: riesgo medio, 75 líneas, `reviewDue=false`; no se requiere verificación independiente. Baseline `74beef9`, revisión previa aprobada y consumida `review-6da28843e01e1922`, unidad previa de 155 líneas y padre 95/95. Commit de la unidad actual pendiente a cargo del padre; próxima unidad: participante privado de oferta. T5 `in_progress`, T4 `pending`, S3/S5 parciales; sin activación ni publicación.
 
