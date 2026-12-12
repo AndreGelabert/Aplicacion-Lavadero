@@ -133,6 +133,14 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L164. T5 S3/S5 parcial: job 68 del padre exit 0, 101/101 aprobadas, 0 fallidas y 0 omitidas; 22 s de pruebas y 40 s totales. Incluye carrera real de dos callers de `BeginSend` con ambos payloads: un único ganador y `Unknown` nunca reclamado nuevamente. Verificación independiente: 2/4 ítems estructurales cumplidos, 0 probes runtime; la brecha anterior de concurrencia fue probada ahora por el padre, no independientemente. Revisión `review-f4ab5a484fcb4661` aprobada y consumida sin hallazgos; forecast de 3 ejecuciones `pi_host_relay`, lentes risk, resilience y reliability, `mutation=false`. T5 `in_progress`, T4/T6 `pending`, WhatsApp inactivo; próxima unidad: transiciones terminales interactivas, sin transporte.
+
+L163. T5 S3/S5 parcial: job 67 del padre exit 0, 100/100 aprobadas, 0 fallidas y 0 omitidas; 18 s de pruebas y 39 s totales. Verificación independiente: 2/4 ítems estructurales cumplidos, 0 probes runtime; brecha de concurrencia interactiva cubierta por prueba agregada, ejecución pendiente. T4/T6 pendientes, WhatsApp inactivo.
+
+L162. T5 S3/S5 parcial: job 66 del padre exit 1, CS0117 por `BeginSendInteractive` ausente, 0 pruebas runtime; RED de compilación, no de comportamiento. Transición interactiva implementada; GREEN pendiente del padre. R3-001 informativo no confirmado, sin corrección ni reapertura; T4/T6 pendientes, WhatsApp inactivo.
+
+L161. T5 S3/S5 parcial: baseline `c5cbc62`, slice de 120 líneas, job del padre 99/99 y revisión `review-fef4a2e61f82a0ab` consumida; R3-001 informativo sin corrección ni reapertura. Pruebas primero para BeginSendInteractive; RED de compilación pendiente del padre. T4/T6 pendientes, WhatsApp inactivo.
+
 L160. T5 S3/S5 parcial: job 65 del padre exit 0, 99/99 aprobadas, 0 fallidas y 0 omitidas; 22 s de pruebas y 51 s totales. Verificación independiente: 2/4 ítems estructurales cumplidos, 0 probes runtime, sin bug de implementación identificado; el fixture Unknown no demuestra transiciones. Revisión `review-fef4a2e61f82a0ab` aprobada y consumida; forecast de 3 ejecuciones `pi_host_relay`, lentes risk, resilience y reliability, `mutation=false`. R3-001 reliability WARNING: afirmación informativa del revisor en `Services/WhatsAppOutboxPersistence.cs:213-215`: el conteo no comprueba el conjunto exacto de claves y una sustitución podría permitir un terminal malformado; no confirmado, sin corrección automática ni reapertura. T5 `in_progress`, T4/T6 `pending`, WhatsApp inactivo; próxima unidad dedicada a `BeginSend` y transiciones terminales, sin transporte real.
 
 L159. T5 S3/S5 parcial: job 64 del padre exit 1, CS0117 por `ClaimInteractive` ausente, 0 pruebas runtime; RED de compilación, no de comportamiento. Claim interactivo dedicado implementado; GREEN pendiente del padre. T4/T6 pendientes; WhatsApp inactivo.

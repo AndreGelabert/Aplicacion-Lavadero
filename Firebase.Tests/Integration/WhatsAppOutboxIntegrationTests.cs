@@ -285,6 +285,84 @@ public class WhatsAppOutboxIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task BeginSendInteractiveFencesAndPersistsUnknownWithoutReclaim()
+    {
+        foreach (var buttons in new[] { true, false })
+        {
+            var db = Setup();
+            var payload = Prepare(Interactive(buttons), buttons);
+            await db.RunTransactionAsync(async tx =>
+            {
+                var plan = await WhatsAppOutboxPersistence.ReadInteractive(db, tx, "a", "event", 0, "sender", payload, Now);
+                WhatsAppOutboxPersistence.StageInteractive(tx, plan);
+                return true;
+            });
+            var lease = (await WhatsAppOutboxPersistence.ClaimInteractive(db, "a", "event", 0, Now, Now.AddMinutes(1)))!;
+            var doc = Assert.Single((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents).Reference;
+            async Task Unchanged(Func<Task> action)
+            {
+                var before = await doc.GetSnapshotAsync();
+                await action();
+                var after = await doc.GetSnapshotAsync();
+                Assert.Equal(before.ToDictionary(), after.ToDictionary());
+                Assert.Equal(before.UpdateTime, after.UpdateTime);
+            }
+            Task<bool> Begin(string token, long generation, DateTime now) =>
+                WhatsAppOutboxPersistence.BeginSendInteractive(db, "a", "event", 0, token, generation, now);
+            await Unchanged(async () => Assert.False(await Begin((lease.Token[0] == 'A' ? "B" : "A") + lease.Token[1..], lease.Generation, Now)));
+            await Unchanged(async () => Assert.False(await Begin(lease.Token, lease.Generation + 1, Now)));
+            await Unchanged(async () => Assert.False(await Begin(lease.Token, lease.Generation, Now.AddMinutes(1))));
+            var original = (await doc.GetSnapshotAsync()).ToDictionary();
+            foreach (var corrupt in new Action<Dictionary<string, object>>[] {
+                d => d["InteractivePayloadJson"] = "not json", d => d["InteractivePayloadJson"] = payload.Json + " ",
+                d => d.Remove("Token"), d => d["Token"] = "bad", d => d["Generation"] = 0L,
+                d => d["Generation"] = "wrong", d => d.Remove("LeaseExpiry"), d => d["LeaseExpiry"] = "wrong" })
+            {
+                var data = new Dictionary<string, object>(original); corrupt(data); await doc.SetAsync(data);
+                await Unchanged(async () => await Assert.ThrowsAsync<InvalidOperationException>(() => Begin(lease.Token, lease.Generation, Now)));
+            }
+            await doc.SetAsync(original);
+            Assert.True(await Begin(lease.Token, lease.Generation, Now));
+            var unknown = await doc.GetSnapshotAsync();
+            original["State"] = "Unknown";
+            Assert.Equal(original, unknown.ToDictionary());
+            await Unchanged(async () => Assert.Null(await WhatsAppOutboxPersistence.ClaimInteractive(Setup(db.ProjectId), "a", "event", 0, Now.AddMinutes(2), Now.AddMinutes(3))));
+            await Unchanged(async () => Assert.False(await Begin(lease.Token, lease.Generation, Now)));
+        }
+    }
+
+    [LocalFirestoreFact]
+    public async Task ConcurrentBeginSendInteractiveHasOneWinner()
+    {
+        foreach (var buttons in new[] { true, false })
+        {
+            var db = Setup();
+            var payload = Prepare(Interactive(buttons), buttons);
+            await db.RunTransactionAsync(async tx =>
+            {
+                var plan = await WhatsAppOutboxPersistence.ReadInteractive(db, tx, "a", "event", 0, "sender", payload, Now);
+                WhatsAppOutboxPersistence.StageInteractive(tx, plan);
+                return true;
+            });
+            var lease = (await WhatsAppOutboxPersistence.ClaimInteractive(db, "a", "event", 0, Now, Now.AddMinutes(1)))!;
+            var doc = Assert.Single((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents).Reference;
+            var expected = (await doc.GetSnapshotAsync()).ToDictionary();
+            var results = await Task.WhenAll(
+                WhatsAppOutboxPersistence.BeginSendInteractive(db, "a", "event", 0, lease.Token, lease.Generation, Now),
+                WhatsAppOutboxPersistence.BeginSendInteractive(db, "a", "event", 0, lease.Token, lease.Generation, Now));
+            Assert.Single(results, x => x);
+            Assert.Single(results, x => !x);
+            expected["State"] = "Unknown";
+            var unknown = await doc.GetSnapshotAsync();
+            Assert.Equal(expected, unknown.ToDictionary());
+            Assert.Null(await WhatsAppOutboxPersistence.ClaimInteractive(Setup(db.ProjectId), "a", "event", 0, Now.AddMinutes(2), Now.AddMinutes(3)));
+            var after = await doc.GetSnapshotAsync();
+            Assert.Equal(expected, after.ToDictionary());
+            Assert.Equal(unknown.UpdateTime, after.UpdateTime);
+        }
+    }
+
+    [LocalFirestoreFact]
     public async Task InteractivePlanIsTransactionBoundAndSingleUseEvenForDuplicates()
     {
         var db = Setup();

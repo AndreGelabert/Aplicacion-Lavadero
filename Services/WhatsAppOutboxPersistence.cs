@@ -192,7 +192,7 @@ internal static class WhatsAppOutboxPersistence
         { throw new InvalidOperationException("Corrupt outbox intent."); }
     }
 
-    private static (string State, long Generation, DateTime Expiry) ParseInteractiveClaim(DocumentSnapshot snapshot, string account, string eventId, int ordinal)
+    private static (string State, string? Token, long Generation, DateTime Expiry) ParseInteractiveClaim(DocumentSnapshot snapshot, string account, string eventId, int ordinal)
     {
         var data = snapshot.ToDictionary();
         try
@@ -213,14 +213,14 @@ internal static class WhatsAppOutboxPersistence
             if (state == "Pending")
             {
                 if (data.Count != 7) throw new InvalidOperationException();
-                return (state, 0, default);
+                return (state, null, 0, default);
             }
             if (state is not ("Claimed" or "Unknown" or "Accepted" or "Failed") || data.Count != (state == "Failed" ? 11 : 10) ||
                 data["Token"] is not string token || token.Length != 64 || !token.All(Uri.IsHexDigit) ||
                 data["Generation"] is not long generation || generation <= 0 || data["LeaseExpiry"] is not Timestamp expiry ||
                 (state == "Failed" && (data["Failure"] is not string failure || failure is not ("Temporary" or "Permanent"))))
                 throw new InvalidOperationException();
-            return (state, generation, expiry.ToDateTime());
+            return (state, token, generation, expiry.ToDateTime());
         }
         catch (Exception ex) when (ex is KeyNotFoundException or JsonException or ArgumentException or NotSupportedException or InvalidOperationException)
         { throw new InvalidOperationException("Corrupt outbox intent."); }
@@ -241,6 +241,22 @@ internal static class WhatsAppOutboxPersistence
             var generation = checked(intent.Generation + 1);
             tx.Update(doc, new Dictionary<string, object> { ["State"] = "Claimed", ["Token"] = token, ["Generation"] = generation, ["LeaseExpiry"] = Timestamp.FromDateTime(expiry) });
             return new Lease(token, generation);
+        });
+    }
+
+    internal static Task<bool> BeginSendInteractive(FirestoreDb db, string account, string eventId, int ordinal, string token, long generation, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (string.IsNullOrEmpty(token) || generation <= 0 || now.Kind != DateTimeKind.Utc) throw new ArgumentException("Invalid outbox transition.");
+        var doc = Document(db, account, eventId, ordinal);
+        return db.RunTransactionAsync(async tx =>
+        {
+            var snapshot = await tx.GetSnapshotAsync(doc);
+            if (!snapshot.Exists) return false;
+            var intent = ParseInteractiveClaim(snapshot, account, eventId, ordinal);
+            if (intent.State != "Claimed" || intent.Token != token || intent.Generation != generation || intent.Expiry <= now) return false;
+            tx.Update(doc, new Dictionary<string, object> { ["State"] = "Unknown" });
+            return true;
         });
     }
 
