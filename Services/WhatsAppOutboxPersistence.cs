@@ -192,6 +192,58 @@ internal static class WhatsAppOutboxPersistence
         { throw new InvalidOperationException("Corrupt outbox intent."); }
     }
 
+    private static (string State, long Generation, DateTime Expiry) ParseInteractiveClaim(DocumentSnapshot snapshot, string account, string eventId, int ordinal)
+    {
+        var data = snapshot.ToDictionary();
+        try
+        {
+            if (!Equals(data["Account"], account) || !Equals(data["EventId"], eventId) || !Equals(data["Ordinal"], (long)ordinal) ||
+                data["Sender"] is not string sender || data["InteractivePayloadJson"] is not string json ||
+                data["CreatedAt"] is not Timestamp created || data["State"] is not string state)
+                throw new InvalidOperationException();
+            Validate(sender, "x", created.ToDateTime());
+            var message = JsonSerializer.Deserialize<WhatsAppInteractiveMessage>(json, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            var payload = message?.Interactive?.Type switch
+            {
+                "button" => PreparedInteractivePayload.Buttons(message),
+                "list" => PreparedInteractivePayload.List(message),
+                _ => throw new InvalidOperationException()
+            };
+            if (payload.Json != json) throw new InvalidOperationException();
+            if (state == "Pending")
+            {
+                if (data.Count != 7) throw new InvalidOperationException();
+                return (state, 0, default);
+            }
+            if (state is not ("Claimed" or "Unknown" or "Accepted" or "Failed") || data.Count != (state == "Failed" ? 11 : 10) ||
+                data["Token"] is not string token || token.Length != 64 || !token.All(Uri.IsHexDigit) ||
+                data["Generation"] is not long generation || generation <= 0 || data["LeaseExpiry"] is not Timestamp expiry ||
+                (state == "Failed" && (data["Failure"] is not string failure || failure is not ("Temporary" or "Permanent"))))
+                throw new InvalidOperationException();
+            return (state, generation, expiry.ToDateTime());
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or JsonException or ArgumentException or NotSupportedException or InvalidOperationException)
+        { throw new InvalidOperationException("Corrupt outbox intent."); }
+    }
+
+    internal static Task<Lease?> ClaimInteractive(FirestoreDb db, string account, string eventId, int ordinal, DateTime now, DateTime expiry)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (now.Kind != DateTimeKind.Utc || expiry.Kind != DateTimeKind.Utc || expiry <= now) throw new ArgumentException("Invalid outbox claim.");
+        var doc = Document(db, account, eventId, ordinal);
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        return db.RunTransactionAsync<Lease?>(async tx =>
+        {
+            var snapshot = await tx.GetSnapshotAsync(doc);
+            if (!snapshot.Exists) return null;
+            var intent = ParseInteractiveClaim(snapshot, account, eventId, ordinal);
+            if (intent.State != "Pending" && (intent.State != "Claimed" || intent.Expiry > now)) return null;
+            var generation = checked(intent.Generation + 1);
+            tx.Update(doc, new Dictionary<string, object> { ["State"] = "Claimed", ["Token"] = token, ["Generation"] = generation, ["LeaseExpiry"] = Timestamp.FromDateTime(expiry) });
+            return new Lease(token, generation);
+        });
+    }
+
     internal sealed record Lease(string Token, long Generation);
     internal enum Failure { Temporary, Permanent }
 

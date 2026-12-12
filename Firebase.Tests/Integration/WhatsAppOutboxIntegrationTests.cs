@@ -221,6 +221,70 @@ public class WhatsAppOutboxIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task ClaimInteractiveFencesLeasesAndRejectsCorruptionWithoutWrites()
+    {
+        foreach (var buttons in new[] { true, false })
+        {
+            var db = Setup();
+            var payload = Prepare(Interactive(buttons), buttons);
+            await db.RunTransactionAsync(async tx =>
+            {
+                var plan = await WhatsAppOutboxPersistence.ReadInteractive(db, tx, "a", "event", 0, "sender", payload, Now);
+                WhatsAppOutboxPersistence.StageInteractive(tx, plan);
+                return true;
+            });
+            var doc = Assert.Single((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents).Reference;
+            var pending = (await doc.GetSnapshotAsync()).ToDictionary();
+            async Task Unchanged(Func<Task> action)
+            {
+                var before = await doc.GetSnapshotAsync();
+                await action();
+                var after = await doc.GetSnapshotAsync();
+                Assert.Equal(before.ToDictionary(), after.ToDictionary());
+                Assert.Equal(before.UpdateTime, after.UpdateTime);
+            }
+            Task<WhatsAppOutboxPersistence.Lease?> Claim(DateTime now, DateTime expiry) =>
+                WhatsAppOutboxPersistence.ClaimInteractive(db, "a", "event", 0, now, expiry);
+            foreach (var corrupt in new Action<Dictionary<string, object>>[] {
+                d => d["InteractivePayloadJson"] = payload.Json + " ", d => d["Extra"] = "x",
+                d => d["InteractivePayloadJson"] = "not json", d => d["State"] = "Unknown" })
+            {
+                var data = new Dictionary<string, object>(pending); corrupt(data); await doc.SetAsync(data);
+                await Unchanged(async () => await Assert.ThrowsAsync<InvalidOperationException>(() => Claim(Now, Now.AddMinutes(1))));
+            }
+            await doc.SetAsync(pending);
+            var first = (await Claim(Now, Now.AddMinutes(1)))!;
+            Assert.NotNull(first); Assert.Equal(1, first.Generation);
+            var claimed = await doc.GetSnapshotAsync();
+            Assert.Equal(payload.Json, claimed.GetValue<string>("InteractivePayloadJson"));
+            Assert.Equal("Claimed", claimed.GetValue<string>("State"));
+            Assert.Equal(first.Token, claimed.GetValue<string>("Token"));
+            Assert.Equal(1L, claimed.GetValue<long>("Generation"));
+            Assert.Equal(Now.AddMinutes(1), claimed.GetValue<Timestamp>("LeaseExpiry").ToDateTime());
+            await Unchanged(async () => Assert.Null(await Claim(Now, Now.AddMinutes(1))));
+            var original = claimed.ToDictionary();
+            foreach (var corrupt in new Action<Dictionary<string, object>>[] {
+                d => d.Remove("Token"), d => d["Token"] = "bad", d => d["Generation"] = 0L,
+                d => d["Generation"] = "wrong", d => d["LeaseExpiry"] = "wrong", d => d["Extra"] = "x" })
+            {
+                var data = new Dictionary<string, object>(original); corrupt(data); await doc.SetAsync(data);
+                await Unchanged(async () => await Assert.ThrowsAsync<InvalidOperationException>(() => Claim(Now.AddMinutes(1), Now.AddMinutes(2))));
+            }
+            await doc.SetAsync(original);
+            var second = (await Claim(Now.AddMinutes(1), Now.AddMinutes(2)))!;
+            Assert.NotNull(second); Assert.Equal(2, second.Generation); Assert.NotEqual(first.Token, second.Token);
+            var reclaimed = await doc.GetSnapshotAsync();
+            Assert.Equal(payload.Json, reclaimed.GetValue<string>("InteractivePayloadJson"));
+            Assert.Equal(second.Token, reclaimed.GetValue<string>("Token"));
+            Assert.Equal(2L, reclaimed.GetValue<long>("Generation"));
+            Assert.Equal(Now.AddMinutes(2), reclaimed.GetValue<Timestamp>("LeaseExpiry").ToDateTime());
+            // Fixture models the future Claimed-to-Unknown transition; it does not exercise that transition.
+            await doc.UpdateAsync("State", "Unknown");
+            await Unchanged(async () => Assert.Null(await Claim(Now.AddMinutes(3), Now.AddMinutes(4))));
+        }
+    }
+
+    [LocalFirestoreFact]
     public async Task InteractivePlanIsTransactionBoundAndSingleUseEvenForDuplicates()
     {
         var db = Setup();
