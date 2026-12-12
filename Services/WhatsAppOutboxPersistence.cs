@@ -192,7 +192,18 @@ internal static class WhatsAppOutboxPersistence
         { throw new InvalidOperationException("Corrupt outbox intent."); }
     }
 
-    private static (string State, string? Token, long Generation, DateTime Expiry) ParseInteractiveClaim(DocumentSnapshot snapshot, string account, string eventId, int ordinal)
+    internal sealed record InteractiveDispatchReadback(string Sender, string InteractivePayloadJson, string State, string? Token, long Generation, DateTime? LeaseExpiry);
+
+    internal static async Task<InteractiveDispatchReadback?> LoadInteractiveForDispatch(FirestoreDb db, string account, string eventId, int ordinal)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var snapshot = await Document(db, account, eventId, ordinal).GetSnapshotAsync();
+        if (!snapshot.Exists) return null;
+        var intent = ParseInteractiveClaim(snapshot, account, eventId, ordinal);
+        return new(intent.Sender, intent.Json, intent.State, intent.Token, intent.Generation, intent.State == "Pending" ? null : intent.Expiry);
+    }
+
+    private static (string Sender, string Json, string State, string? Token, long Generation, DateTime Expiry) ParseInteractiveClaim(DocumentSnapshot snapshot, string account, string eventId, int ordinal)
     {
         var data = snapshot.ToDictionary();
         try
@@ -213,14 +224,14 @@ internal static class WhatsAppOutboxPersistence
             if (state == "Pending")
             {
                 if (data.Count != 7) throw new InvalidOperationException();
-                return (state, null, 0, default);
+                return (sender, json, state, null, 0, default);
             }
             if (state is not ("Claimed" or "Unknown" or "Accepted" or "Failed") || data.Count != (state == "Failed" ? 11 : 10) ||
                 data["Token"] is not string token || token.Length != 64 || !token.All(Uri.IsHexDigit) ||
                 data["Generation"] is not long generation || generation <= 0 || data["LeaseExpiry"] is not Timestamp expiry ||
                 (state == "Failed" && (data["Failure"] is not string failure || failure is not ("Temporary" or "Permanent"))))
                 throw new InvalidOperationException();
-            return (state, token, generation, expiry.ToDateTime());
+            return (sender, json, state, token, generation, expiry.ToDateTime());
         }
         catch (Exception ex) when (ex is KeyNotFoundException or JsonException or ArgumentException or NotSupportedException or InvalidOperationException)
         { throw new InvalidOperationException("Corrupt outbox intent."); }

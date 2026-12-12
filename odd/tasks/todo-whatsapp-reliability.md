@@ -133,6 +133,10 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L171. T5 S3/S5 parcial: job 74 del padre exit 0, 106/106 aprobadas, 0 fallidas y 0 omitidas; 32 s de pruebas y 52 s totales. Verificación independiente: ítem 2 estructural cumplido, 0 probes runtime, sin bugs identificados; no constituye PASS runtime independiente. Revisión `review-3fb72c8b96cff440` aprobada y consumida sin hallazgos; forecast de 2 ejecuciones `pi_host_relay`, lentes risk y reliability, `mutation=false`. T5 parcial, T4/T6 pendientes, WhatsApp inactivo; próxima unidad dedicada: dispatcher con fake únicamente, sin Meta real.
+
+L170. T5 S3/S5 parcial: baseline `5049ae5`, unidad previa 125 líneas, 105/105 aprobadas y revisión `review-ca83512d67ee1193` consumida. Job 73 del padre exit 1, CS0117 por `LoadInteractiveForDispatch` ausente, 0 pruebas runtime: RED de compilación, no conductual. Readback implementado; GREEN pendiente del padre. T4/T6 pendientes; WhatsApp inactivo.
+
 L169. T5 S3/S5 parcial: job 72 del padre exit 0, 105/105 aprobadas, 0 fallidas y 0 omitidas; 28 s de pruebas, 49 s totales. Interactivo válido: Pending, Claimed, Unknown y Failed bloquean; Accepted libera FIFO. Ciclo real con ambos tipos; texto corrupto ambiguo rechazado. Verificación independiente: 3/4 ítems estructurales cumplidos, 0 probes runtime, sin bugs identificados; no es PASS runtime independiente. Revisión `review-ca83512d67ee1193` aprobada y consumida sin hallazgos; forecast de 3 ejecuciones `pi_host_relay`, lentes risk, resilience y reliability, `mutation=false`. T5 parcial, T4/T6 pendientes, WhatsApp inactivo; próxima unidad: transporte tipado con fake inyectado únicamente, sin Meta real.
 
 L168. T5 S3/S5 parcial: baseline `265dfab`, 111 líneas, job previo 103/103 y revisión `review-f67f19622bcd0da5` consumida. Job 71 del padre RED conductual exit 1: 2 fallidas, 36 aprobadas, 0 omitidas, 38 total; 25 s pruebas, 45 s total. Ambas fallan por Parse de texto en barrera interactiva válida. Integración de barrera implementada; GREEN pendiente del padre. T4/T6 pendientes; WhatsApp inactivo.
