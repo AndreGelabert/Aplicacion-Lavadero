@@ -260,6 +260,30 @@ internal static class WhatsAppOutboxPersistence
         });
     }
 
+    internal static Task<bool> MarkAcceptedInteractive(FirestoreDb db, string account, string eventId, int ordinal, string token, long generation, DateTime now) =>
+        InteractiveTerminalTransition(db, account, eventId, ordinal, token, generation, now, null);
+
+    internal static Task<bool> MarkFailedInteractive(FirestoreDb db, string account, string eventId, int ordinal, string token, long generation, DateTime now, Failure failure) =>
+        InteractiveTerminalTransition(db, account, eventId, ordinal, token, generation, now, failure);
+
+    private static Task<bool> InteractiveTerminalTransition(FirestoreDb db, string account, string eventId, int ordinal, string token, long generation, DateTime now, Failure? failure)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (string.IsNullOrEmpty(token) || generation <= 0 || now.Kind != DateTimeKind.Utc || (failure.HasValue && !Enum.IsDefined(failure.Value))) throw new ArgumentException("Invalid outbox transition.");
+        var doc = Document(db, account, eventId, ordinal);
+        return db.RunTransactionAsync(async tx =>
+        {
+            var snapshot = await tx.GetSnapshotAsync(doc);
+            if (!snapshot.Exists) return false;
+            var intent = ParseInteractiveClaim(snapshot, account, eventId, ordinal);
+            if (intent.State != "Unknown" || intent.Token != token || intent.Generation != generation || intent.Expiry <= now) return false;
+            var update = new Dictionary<string, object> { ["State"] = failure.HasValue ? "Failed" : "Accepted" };
+            if (failure.HasValue) update["Failure"] = failure.Value.ToString();
+            tx.Update(doc, update);
+            return true;
+        });
+    }
+
     internal sealed record Lease(string Token, long Generation);
     internal enum Failure { Temporary, Permanent }
 

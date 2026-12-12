@@ -133,6 +133,12 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L167. T5 S3/S5 parcial: job 70 del padre exit 0, 103/103 aprobadas, 0 fallidas y 0 omitidas; 25 s de pruebas y 46 s totales. Carrera de transiciones terminales con ambos payloads: un único ganador; denegaciones verificadas con snapshot completo. Verificación independiente: 2/4 ítems estructurales cumplidos, 0 probes runtime, sin bugs identificados; no constituye PASS runtime independiente. Revisión `review-f67f19622bcd0da5` aprobada y consumida sin hallazgos; forecast de 3 ejecuciones `pi_host_relay`, lentes risk, resilience y reliability, `mutation=false`. T5 parcial, T4/T6 pendientes, WhatsApp inactivo; próxima unidad: readback tipado de todos los estados e integración de barrera antes del transporte.
+
+L166. T5 S3/S5 parcial: job 69 del padre exit 1, CS0117 por `MarkAcceptedInteractive` y `MarkFailedInteractive` ausentes, 0 pruebas runtime; RED de compilación, no de comportamiento. Transiciones terminales implementadas; GREEN pendiente del padre. R3-001 informativo no confirmado, sin corrección; T4/T6 pendientes, WhatsApp inactivo.
+
+L165. T5 S3/S5 parcial: baseline `ab88737`, diff previo 108 líneas, job del padre 101/101 y revisión `review-f4ab5a484fcb4661` consumida. Pruebas primero para transiciones terminales interactivas; RED de compilación pendiente del padre. R3-001 informativo no confirmado, sin corrección; T5 parcial, T4/T6 pendientes, WhatsApp inactivo.
+
 L164. T5 S3/S5 parcial: job 68 del padre exit 0, 101/101 aprobadas, 0 fallidas y 0 omitidas; 22 s de pruebas y 40 s totales. Incluye carrera real de dos callers de `BeginSend` con ambos payloads: un único ganador y `Unknown` nunca reclamado nuevamente. Verificación independiente: 2/4 ítems estructurales cumplidos, 0 probes runtime; la brecha anterior de concurrencia fue probada ahora por el padre, no independientemente. Revisión `review-f4ab5a484fcb4661` aprobada y consumida sin hallazgos; forecast de 3 ejecuciones `pi_host_relay`, lentes risk, resilience y reliability, `mutation=false`. T5 `in_progress`, T4/T6 `pending`, WhatsApp inactivo; próxima unidad: transiciones terminales interactivas, sin transporte.
 
 L163. T5 S3/S5 parcial: job 67 del padre exit 0, 100/100 aprobadas, 0 fallidas y 0 omitidas; 18 s de pruebas y 39 s totales. Verificación independiente: 2/4 ítems estructurales cumplidos, 0 probes runtime; brecha de concurrencia interactiva cubierta por prueba agregada, ejecución pendiente. T4/T6 pendientes, WhatsApp inactivo.
