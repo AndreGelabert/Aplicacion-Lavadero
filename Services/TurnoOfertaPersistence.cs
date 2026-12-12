@@ -675,6 +675,33 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
     internal Task RejectWhatsApp(string cascadeId, string offerId, DateTime time, WhatsAppCapability capability) =>
         Transition(cascadeId, offerId, time, false, capability ?? throw new ArgumentNullException(nameof(capability)));
 
+    internal sealed class WhatsAppRejectOperation
+    {
+        private readonly OfferTransitionOperation operation;
+        private WhatsAppRejectOperation(OfferTransitionOperation operation) => this.operation = operation;
+        internal static WhatsAppRejectOperation Prepare(TurnoOfertaPersistence service, string cascadeId, string offerId, DateTime time, WhatsAppCapability capability)
+        {
+            ArgumentNullException.ThrowIfNull(capability);
+            return new(service.PrepareOfferTransition(cascadeId, offerId, time, false, capability, null));
+        }
+        public Task<WhatsAppRejectRead> ReadAsync(Transaction tx) => WhatsAppRejectRead.ReadAsync(tx, this);
+        internal sealed class WhatsAppRejectRead
+        {
+            private readonly Transaction transaction;
+            private readonly PreparedOfferTransition? plan;
+            private bool staged;
+            private WhatsAppRejectRead(Transaction transaction, PreparedOfferTransition? plan) => (this.transaction, this.plan) = (transaction, plan);
+            internal static async Task<WhatsAppRejectRead> ReadAsync(Transaction tx, WhatsAppRejectOperation operation) =>
+                new(tx, await operation.operation.ReadAsync(tx));
+            public void Stage(Transaction tx)
+            {
+                if (tx != transaction || staged) throw new InvalidOperationException();
+                staged = true;
+                plan?.Stage(tx);
+            }
+        }
+    }
+
     private sealed class PreparedOfferTransition
     {
         private readonly Transaction transaction;

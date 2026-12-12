@@ -25,14 +25,25 @@ public class TurnoOfertaRespuestaWhatsAppIntegrationTests
     private static TurnoOfertaPersistence.WhatsAppCapability Capability(string incarnation = "inc", string owner = "owner") => new(Phone, owner, incarnation, 4, "offer");
     private static Task Respond(TurnoOfertaPersistence offers, bool accept, TurnoOfertaPersistence.WhatsAppCapability cap) => accept ? offers.AcceptWhatsApp("cascade", "offer", T.AddMinutes(1), cap) : offers.RejectWhatsApp("cascade", "offer", T.AddMinutes(1), cap);
     private static DocumentReference[] Refs(FirestoreDb db) => [db.Collection("whatsapp_sessions").Document(Phone), db.Collection("turnos").Document("appointment"), db.Collection("turno_ofertas").Document("offer"), db.Collection("turno_cascadas").Document("cascade"), db.Collection("turno_ofertas_pendientes").Document("appointment"), db.Collection("turno_aceptaciones").Document("offer"), db.Collection("coordinacion").Document("turnos"), db.Collection("coordinacion").Document("empleados")];
+    private static void SameSnapshots(IReadOnlyList<DocumentSnapshot> before, IReadOnlyList<DocumentSnapshot> after)
+    {
+        Assert.Equal(before.Count, after.Count);
+        for (var i = 0; i < before.Count; i++)
+        {
+            Assert.Equal(before[i].Id, after[i].Id);
+            Assert.Equal(before[i].Exists, after[i].Exists);
+            Assert.Equal(before[i].UpdateTime, after[i].UpdateTime);
+            if (before[i].Exists) Assert.Equal(before[i].ToDictionary(), after[i].ToDictionary());
+        }
+    }
     private static async Task Unchanged(FirestoreDb db, Func<Task> action)
     {
         var refs = Refs(db); var before = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
         var ledger = await db.Collection("turno_ofertas_terminales").GetSnapshotAsync();
         await Assert.ThrowsAsync<InvalidOperationException>(action);
         var after = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
-        for (int i = 0; i < refs.Length; i++) { Assert.Equal(before[i].Exists, after[i].Exists); Assert.Equal(before[i].UpdateTime, after[i].UpdateTime); }
-        Assert.Equal(ledger.Count, (await db.Collection("turno_ofertas_terminales").GetSnapshotAsync()).Count);
+        SameSnapshots(before, after);
+        SameSnapshots(ledger.Documents.OrderBy(d => d.Id).ToArray(), (await db.Collection("turno_ofertas_terminales").GetSnapshotAsync()).Documents.OrderBy(d => d.Id).ToArray());
     }
     [LocalFirestoreFact]
     public async Task AuthorizedResponsesConsumeCapabilityAndReplayFailsClosed()
@@ -59,6 +70,72 @@ public class TurnoOfertaRespuestaWhatsAppIntegrationTests
             await Unchanged(db, () => Respond(offers, accept, scenario == "forged" ? Capability(owner: "other") : Capability()));
         }
     }
+    [LocalFirestoreFact]
+    public async Task RejectParticipantReadsWithoutWritingAndStagesOnce()
+    {
+        var (db, offers) = await Setup();
+        var operation = TurnoOfertaPersistence.WhatsAppRejectOperation.Prepare(offers, "cascade", "offer", T.AddMinutes(1), Capability());
+        var refs = Refs(db);
+        var before = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
+        var ledger = await db.Collection("turno_ofertas_terminales").GetSnapshotAsync();
+        TurnoOfertaPersistence.WhatsAppRejectOperation.WhatsAppRejectRead? read = null;
+        await db.RunTransactionAsync(async tx => { read = await operation.ReadAsync(tx); return true; });
+        await db.RunTransactionAsync(tx => { Assert.Throws<InvalidOperationException>(() => read!.Stage(tx)); return Task.FromResult(true); });
+        var after = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
+        SameSnapshots(before, after);
+        SameSnapshots(ledger.Documents.OrderBy(d => d.Id).ToArray(), (await db.Collection("turno_ofertas_terminales").GetSnapshotAsync()).Documents.OrderBy(d => d.Id).ToArray());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync<bool>(async tx =>
+        {
+            var aborted = await operation.ReadAsync(tx);
+            aborted.Stage(tx);
+            throw new InvalidOperationException("abort");
+        }));
+        SameSnapshots(before, await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync())));
+        SameSnapshots(ledger.Documents.OrderBy(d => d.Id).ToArray(), (await db.Collection("turno_ofertas_terminales").GetSnapshotAsync()).Documents.OrderBy(d => d.Id).ToArray());
+        await db.RunTransactionAsync(async tx =>
+        {
+            var current = await operation.ReadAsync(tx);
+            current.Stage(tx);
+            Assert.Throws<InvalidOperationException>(() => current.Stage(tx));
+            return true;
+        });
+        var committed = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
+        var session = committed[0].ToDictionary();
+        Assert.Equal("MENU_CLIENTE_AUTENTICADO", session["CurrentState"]);
+        Assert.False(session.ContainsKey("SelectionId"));
+        Assert.IsType<Timestamp>(session["LastInteraction"]);
+        var expectedSession = before[0].ToDictionary();
+        expectedSession["Revision"] = 5L;
+        expectedSession["CurrentState"] = "MENU_CLIENTE_AUTENTICADO";
+        expectedSession.Remove("SelectionId");
+        expectedSession["LastInteraction"] = session["LastInteraction"];
+        Assert.Equal(expectedSession, session);
+        var expectedOffer = before[2].ToDictionary(); expectedOffer["Estado"] = "Rechazada";
+        Assert.Equal(expectedOffer, committed[2].ToDictionary());
+        var expectedCascade = before[3].ToDictionary(); expectedCascade["PendingId"] = "";
+        Assert.Equal(expectedCascade, committed[3].ToDictionary());
+        Assert.False(committed[4].Exists);
+        foreach (var i in new[] { 1, 5, 6, 7 }) SameSnapshots(new[] { before[i] }, new[] { committed[i] });
+        var terminal = Assert.Single((await db.Collection("turno_ofertas_terminales").GetSnapshotAsync()).Documents);
+        Assert.Equal(new Dictionary<string, object> { ["OfferId"] = "offer", ["Estado"] = "Rechazada" }, terminal.ToDictionary());
+        await Unchanged(db, () => db.RunTransactionAsync(async tx => { await operation.ReadAsync(tx); return true; }));
+    }
+
+    [LocalFirestoreFact]
+    public async Task RejectParticipantRejectsNullCapabilitySynchronously()
+    {
+        var (_, offers) = await Setup();
+        Assert.Throws<ArgumentNullException>(() => TurnoOfertaPersistence.WhatsAppRejectOperation.Prepare(offers, "cascade", "offer", T, null!));
+        Assert.Throws<ArgumentNullException>(() => { _ = offers.RejectWhatsApp("cascade", "offer", T, null!); });
+    }
+
+    [Fact]
+    public void CapabilityPropertiesAreInitOnly()
+    {
+        foreach (var property in typeof(TurnoOfertaPersistence.WhatsAppCapability).GetProperties())
+            Assert.Contains(typeof(System.Runtime.CompilerServices.IsExternalInit), property.SetMethod!.ReturnParameter.GetRequiredCustomModifiers());
+    }
+
     [LocalFirestoreFact]
     public async Task ExistingNonWhatsAppRejectAndReplayStillWork()
     {
