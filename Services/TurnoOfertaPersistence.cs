@@ -559,6 +559,33 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
         else await TurnoService.RetryAborted(Operation);
     }
 
+    internal sealed class WhatsAppAcceptOperation
+    {
+        private readonly OfferAcceptanceOperation operation;
+        private WhatsAppAcceptOperation(OfferAcceptanceOperation operation) => this.operation = operation;
+        internal static WhatsAppAcceptOperation Prepare(TurnoOfertaPersistence service, string cascadeId, string offerId, DateTime time, WhatsAppCapability capability)
+        {
+            ArgumentNullException.ThrowIfNull(capability);
+            return new(service.PrepareOfferAcceptance(cascadeId, offerId, time, capability, null));
+        }
+        public Task<WhatsAppAcceptRead> ReadAsync(Transaction tx) => WhatsAppAcceptRead.ReadAsync(tx, this);
+        internal sealed class WhatsAppAcceptRead
+        {
+            private readonly Transaction transaction;
+            private readonly PreparedOfferAcceptance? plan;
+            private bool staged;
+            private WhatsAppAcceptRead(Transaction transaction, PreparedOfferAcceptance? plan) => (this.transaction, this.plan) = (transaction, plan);
+            internal static async Task<WhatsAppAcceptRead> ReadAsync(Transaction tx, WhatsAppAcceptOperation operation) =>
+                new(tx, await operation.operation.ReadAsync(tx));
+            public void Stage(Transaction tx)
+            {
+                if (tx != transaction || staged) throw new InvalidOperationException();
+                staged = true;
+                plan?.Stage(tx);
+            }
+        }
+    }
+
     private sealed record OfferAcceptanceOperation(Func<Transaction, Task<PreparedOfferAcceptance?>> ReadAsync);
 
     private OfferAcceptanceOperation PrepareOfferAcceptance(string cascadeId, string offerId, DateTime time, WhatsAppCapability? capability, EmailCapability? email)
