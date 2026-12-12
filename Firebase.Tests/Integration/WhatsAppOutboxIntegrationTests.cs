@@ -104,6 +104,86 @@ public class WhatsAppOutboxIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task InteractivePersistenceFreezesCommitsAndRejectsConflicts()
+    {
+        foreach (var buttons in new[] { true, false })
+        {
+            var db = Setup();
+            var message = Interactive(buttons);
+            var payload = Prepare(message, buttons);
+            var json = payload.Json;
+            message.To = "changed";
+            message.Interactive.Body.Text = "changed";
+            if (buttons) message.Interactive.Action!.Buttons!.Clear();
+            else message.Interactive.Action!.Sections![0].Rows.Clear();
+            async Task Write(string id, string sender, WhatsAppOutboxPersistence.PreparedInteractivePayload value, bool rollback = false) =>
+                await db.RunTransactionAsync(async tx =>
+                {
+                    var plan = await WhatsAppOutboxPersistence.ReadInteractive(db, tx, "a", id, 0, sender, value, Now);
+                    WhatsAppOutboxPersistence.StageInteractive(tx, plan);
+                    if (rollback) throw new InvalidOperationException("rollback");
+                    return true;
+                });
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Write("event", "sender", payload, true));
+            Assert.Empty((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents);
+            await Write("event", "sender", payload);
+            var before = Assert.Single((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents);
+            Assert.Equal("a", before.GetValue<string>("Account"));
+            Assert.Equal("event", before.GetValue<string>("EventId"));
+            Assert.Equal(0L, before.GetValue<long>("Ordinal"));
+            Assert.Equal("sender", before.GetValue<string>("Sender"));
+            Assert.Equal("Pending", before.GetValue<string>("State"));
+            Assert.Equal(Now, before.GetValue<Timestamp>("CreatedAt").ToDateTime());
+            Assert.Equal(json, before.GetValue<string>("InteractivePayloadJson"));
+            await Write("event", "sender", Prepare(Interactive(buttons), buttons));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Write("event", "other", payload));
+            var other = Interactive(buttons);
+            other.Interactive.Body.Text = "other";
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Write("event", "sender", Prepare(other, buttons)));
+            var after = await before.Reference.GetSnapshotAsync();
+            Assert.Equal(before.UpdateTime, after.UpdateTime);
+            Assert.Equal(before.ToDictionary(), after.ToDictionary());
+            var calls = 0;
+            var dispatcher = new WhatsAppOutboxDispatcher(db, "a", (to, text, ct) => { calls++; return Task.FromResult(true); }, TimeSpan.FromMinutes(1));
+            Assert.Equal(WhatsAppOutboxDispatcher.Result.PendingNotClaimed, await dispatcher.Dispatch("a", "event", 0));
+            Assert.Equal(0, calls);
+            after = await before.Reference.GetSnapshotAsync();
+            Assert.Equal(before.UpdateTime, after.UpdateTime);
+            Assert.Equal(before.ToDictionary(), after.ToDictionary());
+            await Create(db, "a", "text", 0, "sender", "reply");
+            var text = (await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents.Single(x => x.GetValue<string>("EventId") == "text");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Write("text", "sender", payload));
+            after = await text.Reference.GetSnapshotAsync();
+            Assert.Equal(text.UpdateTime, after.UpdateTime);
+            Assert.Equal(text.ToDictionary(), after.ToDictionary());
+        }
+    }
+
+    [LocalFirestoreFact]
+    public async Task InteractivePlanIsTransactionBoundAndSingleUseEvenForDuplicates()
+    {
+        var db = Setup();
+        var payload = Prepare(Interactive(true), true);
+        foreach (var exists in new[] { false, true })
+        {
+            await db.RunTransactionAsync(async tx =>
+            {
+                var plan = await WhatsAppOutboxPersistence.ReadInteractive(db, tx, "a", "event", 0, "s", payload, Now);
+                await db.RunTransactionAsync(inner =>
+                {
+                    Assert.Throws<ArgumentException>(() => WhatsAppOutboxPersistence.StageInteractive(inner, plan));
+                    return Task.FromResult(true);
+                });
+                WhatsAppOutboxPersistence.StageInteractive(tx, plan);
+                Assert.Throws<InvalidOperationException>(() => WhatsAppOutboxPersistence.StageInteractive(tx, plan));
+                return true;
+            });
+            var snapshot = Assert.Single((await db.Collection("whatsapp_outbox").GetSnapshotAsync()).Documents);
+            Assert.Equal(payload.Json, snapshot.GetValue<string>("InteractivePayloadJson"));
+        }
+    }
+
+    [LocalFirestoreFact]
     public async Task InteractiveFieldNeverDispatchesAsTextOrChangesTheBarrier()
     {
         foreach (var payload in new object?[] { "{\"type\":\"button\"}", "", null, "not json", 42L })

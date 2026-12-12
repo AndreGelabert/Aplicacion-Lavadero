@@ -105,6 +105,60 @@ internal static class WhatsAppOutboxPersistence
                 ["Ordinal"] = intent.Ordinal, ["Sender"] = intent.Sender, ["Text"] = intent.Text, ["State"] = intent.State, ["CreatedAt"] = Timestamp.FromDateTime(intent.CreatedAt) });
         }
     }
+    internal sealed class InteractivePlan
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference document;
+        private readonly Dictionary<string, object> data;
+        private readonly bool exists;
+        private bool staged;
+        private InteractivePlan(Transaction tx, DocumentReference doc, Dictionary<string, object> data, bool exists) =>
+            (transaction, document, this.data, this.exists) = (tx, doc, data, exists);
+
+        internal static async Task<InteractivePlan> Read(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal, string sender, PreparedInteractivePayload payload, DateTime createdAt)
+        {
+            ArgumentNullException.ThrowIfNull(db);
+            ArgumentNullException.ThrowIfNull(tx);
+            ArgumentNullException.ThrowIfNull(payload);
+            Validate(sender, "x", createdAt);
+            var doc = Document(db, account, eventId, ordinal);
+            var snapshot = await tx.GetSnapshotAsync(doc);
+            var data = new Dictionary<string, object> { ["Account"] = account, ["EventId"] = eventId, ["Ordinal"] = ordinal,
+                ["Sender"] = sender, ["InteractivePayloadJson"] = payload.Json, ["State"] = "Pending", ["CreatedAt"] = Timestamp.FromDateTime(createdAt) };
+            if (snapshot.Exists)
+            {
+                var existing = snapshot.ToDictionary();
+                if (existing.Count != 7 || !existing.TryGetValue("Account", out var a) || !Equals(a, account) ||
+                    !existing.TryGetValue("EventId", out var e) || !Equals(e, eventId) ||
+                    !existing.TryGetValue("Ordinal", out var o) || !Equals(o, (long)ordinal) ||
+                    !existing.TryGetValue("Sender", out var s) || !Equals(s, sender) ||
+                    !existing.TryGetValue("InteractivePayloadJson", out var p) || !Equals(p, payload.Json) ||
+                    !existing.TryGetValue("State", out var state) || !Equals(state, "Pending") ||
+                    !existing.TryGetValue("CreatedAt", out var time) || time is not Timestamp)
+                    throw new InvalidOperationException("Conflicting outbox intent.");
+            }
+            return new InteractivePlan(tx, doc, data, snapshot.Exists);
+        }
+
+        internal void Stage(Transaction tx)
+        {
+            ArgumentNullException.ThrowIfNull(tx);
+            if (!ReferenceEquals(tx, transaction)) throw new ArgumentException("Intent belongs to another transaction.");
+            if (staged) throw new InvalidOperationException("Intent already staged.");
+            staged = true;
+            if (!exists) tx.Create(document, data);
+        }
+    }
+
+    internal static Task<InteractivePlan> ReadInteractive(FirestoreDb db, Transaction tx, string account, string eventId, int ordinal, string sender, PreparedInteractivePayload payload, DateTime createdAt) =>
+        InteractivePlan.Read(db, tx, account, eventId, ordinal, sender, payload, createdAt);
+
+    internal static void StageInteractive(Transaction tx, InteractivePlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        plan.Stage(tx);
+    }
+
     internal sealed record Lease(string Token, long Generation);
     internal enum Failure { Temporary, Permanent }
 
