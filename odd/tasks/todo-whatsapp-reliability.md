@@ -133,6 +133,10 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L194. T5 S3 parcial: baseline `8422a25`, límite previo 7244 líneas y 70 commits; unidad anterior 100 líneas, 95/95 y revisión `7584bb55a2bda31c` consumida. Job 96 RED conductual exit 1, 1 fallida, 131 aprobadas, 0 omitidas, 32 s pruebas y 53 s total: `ScopedTurnosConsumesOnlyMatchingStoredMessagesAtomically` línea 124 esperaba true y obtuvo false para mensaje no textual reconocido. Job 97 GREEN exit 0, 132/132, 0 fallidas/omitidas, 25 s pruebas y 43 s total. Eliminada restricción opt-in solo texto reutilizando Extract intacto, sin cambiar contrato legacy.
+
+L195. Evaluación nativa: riesgo medio, 27 líneas, 3 rutas, reviewDue=false (under_budget), independentVerifier=false; run con request context devolvió `request-context-requires-fresh-review`, pero revisión no exigida y sin START ni aprobación afirmada. Riesgo de unidad ninguno; brecha independiente previa ítems 2/4 permanece sin resolver. Solo menú, sin integración completa; T5 parcial, T4/T6 pendientes, WhatsApp inactivo.
+
 L192. T5 S3 parcial: baseline `8337881`, límite previo 7144 líneas y 69 commits. Job 94 del padre exit 1, CS1061 por `TryCompleteScopedTurnosMenu` ausente en prueba línea 109, 0 runtime, 19 s: RED de compilación. Job 95 GREEN exit 0, 95/95, 0 fallidas/omitidas, 27 s pruebas y 51 s total, log 16488. Consumidor inactivo solo texto; guardas nuevas opt-in, legacy intacto. Revisión `7584bb55a2bda31c` aprobada y consumida sin hallazgos; forecast `pi_host_relay` 2 ejecuciones risk/reliability, mutation=false.
 
 L193. Verificador independiente mxkjsrho UNAVAILABLE: preparación exigió binding exacto de candidato y comandos verbatim; sin probes ni scratch, no MET ni PASS runtime, sin reintento. Persisten brechas independientes ítems 2/4; GREEN del padre y revisión no las sustituyen. Botones/listas próximos; T5 parcial, T4/T6 pendientes, WhatsApp inactivo.

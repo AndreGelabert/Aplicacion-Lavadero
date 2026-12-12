@@ -77,9 +77,9 @@ public class WhatsAppSessionTransitionIntegrationTests
     }
 
     [LocalFirestoreFact]
-    public async Task ScopedTextTurnosConsumesOnlyMatchingStoredMessagesAtomically()
+    public async Task ScopedTurnosConsumesOnlyMatchingStoredMessagesAtomically()
     {
-        var cases = new[] { "turnos", " GESTIONAR_TURNOS ", " Gestionar Turnos ", "unsupported", "state", "lease", "revision", "from", "id", "malformed", "button", "list" };
+        var cases = new[] { "turnos", " GESTIONAR_TURNOS ", " Gestionar Turnos ", "reply-button", "reply-list", "legacy-payload", "legacy-text", "unsupported", "state", "lease", "revision", "from", "id", "malformed", "button", "list", "empty-button", "empty-list", "empty-payload", "unknown-interactive" };
         foreach (var scenario in cases)
         {
             var db = new FirestoreDbBuilder { ProjectId = "demo-menu-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
@@ -93,8 +93,20 @@ public class WhatsAppSessionTransitionIntegrationTests
             var flow = new WhatsAppFlowService(sessions, meta, null!, null!, null!, null!, null!, null!, NullLogger<WhatsAppFlowService>.Instance, null!, db);
             var message = new JsonObject { ["from"] = scenario == "from" ? "other" : phone, ["id"] = scenario == "id" ? "other" : eventId,
                 ["timestamp"] = "1", ["type"] = "text", ["text"] = new JsonObject { ["body"] = scenario == "unsupported" ? "ayuda" : Array.IndexOf(cases, scenario) < 3 ? scenario : "turnos" } };
-            if (scenario == "button") { message["type"] = "button"; message["button"] = new JsonObject { ["id"] = "turnos", ["title"] = "Turnos", ["payload"] = "turnos" }; }
-            if (scenario == "list") { message["type"] = "interactive"; message["interactive"] = new JsonObject { ["type"] = "list_reply", ["list_reply"] = new JsonObject { ["id"] = "turnos", ["title"] = "Turnos" } }; }
+            if (scenario is "legacy-payload" or "legacy-text" or "button" or "empty-payload")
+            {
+                message["type"] = "button";
+                message["button"] = new JsonObject { ["id"] = "id", ["title"] = "Turnos", ["text"] = " turnos ",
+                    ["payload"] = scenario switch { "legacy-payload" => " GESTIONAR_TURNOS ", "button" => "ayuda", "empty-payload" => "", _ => null } };
+            }
+            if (scenario is "reply-button" or "reply-list" or "list" or "empty-button" or "empty-list" or "unknown-interactive")
+            {
+                var reply = scenario is "reply-button" or "empty-button" ? "button_reply" : "list_reply";
+                var id = scenario switch { "reply-button" => " Turnos ", "reply-list" => " GESTIONAR TURNOS ", "list" => "ayuda", _ => "" };
+                message["type"] = "interactive";
+                message["interactive"] = new JsonObject { ["type"] = scenario == "unknown-interactive" ? "unsupported" : reply,
+                    [reply] = new JsonObject { ["id"] = id, ["title"] = "Turnos" } };
+            }
             var now = DateTime.UtcNow;
             await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, eventId, scenario == "malformed" ? "{" : message.ToJsonString());
             var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, eventId, now, now.AddMinutes(1)))!;
@@ -109,9 +121,9 @@ public class WhatsAppSessionTransitionIntegrationTests
             Task<bool> Consume() => flow.TryCompleteScopedTurnosMenu("a", phone, eventId, scenario == "lease" ? "wrong" : lease.Token,
                 lease.Generation, now, session.IncarnationId!, session.Revision + (scenario == "revision" ? 1 : 0));
             if (scenario is "from" or "id" or "malformed") await Assert.ThrowsAsync<InvalidOperationException>(Consume);
-            else Assert.Equal(Array.IndexOf(cases, scenario) < 3, await Consume());
+            else Assert.Equal(Array.IndexOf(cases, scenario) < 7, await Consume());
             var after = await Snapshots();
-            if (Array.IndexOf(cases, scenario) >= 3)
+            if (Array.IndexOf(cases, scenario) >= 7)
             {
                 Assert.Equal(before.Select(x => x.Reference.Path), after.Select(x => x.Reference.Path));
                 for (var i = 0; i < before.Count; i++) { Assert.Equal(before[i].UpdateTime, after[i].UpdateTime); Assert.Equal(before[i].ToDictionary(), after[i].ToDictionary()); }

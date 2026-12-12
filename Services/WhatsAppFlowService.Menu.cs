@@ -321,7 +321,6 @@ public partial class WhatsAppFlowService
             catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
             if (message == null || message.From != sender || message.Id != eventId)
                 throw new InvalidOperationException("Corrupt inbox message.");
-            if (message.Type != "text") return false;
             var input = WhatsAppIncomingMessageText.Extract(message)?.Trim().ToLowerInvariant();
             if (input != "turnos" && input != "gestionar_turnos" && input != "gestionar turnos") return false;
             var plan = await operation.Read(tx);
