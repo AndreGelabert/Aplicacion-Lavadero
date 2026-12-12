@@ -135,8 +135,8 @@ internal static class WhatsAppWebhookInbox
             if (sequence != head) return null;
             if (c.TryGetValue("Barrier", out var barrier))
             {
-                var intent = await WhatsAppOutboxPersistence.TransactionLoad(db, tx, account, (string)barrier, 0);
-                if (intent == null || intent.Sender != sender || intent.State != "Accepted") return null;
+                var intent = await WhatsAppOutboxPersistence.TransactionLoadBarrierState(db, tx, account, (string)barrier, 0);
+                if (intent == null || intent.Value.Sender != sender || intent.Value.State != "Accepted") return null;
             }
             var state = (string)data["State"];
             if (state == "Completed" || (state == "Claimed" && ((Timestamp)data["LeaseExpiry"]).ToDateTime() > now)) return null;
