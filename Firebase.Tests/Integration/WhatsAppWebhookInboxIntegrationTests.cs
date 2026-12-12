@@ -12,6 +12,50 @@ public class WhatsAppWebhookInboxIntegrationTests
     private static DocumentReference Doc(FirestoreDb db, string id) => db.Collection("whatsapp_inbox").Document(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))));
 
     [LocalFirestoreFact]
+    public async Task ScopedClaimedPayloadIsExactAndReadOnlyAcrossLeaseStates()
+    {
+        var db = Setup();
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        const string payload = "{ \"unknown\": [ 1, 2 ],\n  \"message\": \"hello\" }";
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "one", payload);
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", "s", "two", "{}");
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", "s", "one", now, now.AddMinutes(1)))!;
+
+        async Task<string?> Read(string account, string sender, string id, string token, long generation, DateTime at) =>
+            await db.RunTransactionAsync(tx => WhatsAppWebhookInbox.ReadScopedClaimedPayload(db, tx, account, sender, id, token, generation, at));
+        async Task AssertUnchanged(Func<Task> reads)
+        {
+            var collections = new[] { "whatsapp_inbox_scoped", "whatsapp_inbox_conversations", "whatsapp_outbox" };
+            var before = new List<DocumentSnapshot>();
+            foreach (var name in collections) before.AddRange((await db.Collection(name).GetSnapshotAsync()).Documents);
+            await reads();
+            var after = new List<DocumentSnapshot>();
+            foreach (var name in collections) after.AddRange((await db.Collection(name).GetSnapshotAsync()).Documents);
+            Assert.Equal(before.Count, after.Count);
+            foreach (var snapshot in before)
+            {
+                var current = Assert.Single(after, x => x.Reference.Path == snapshot.Reference.Path);
+                Assert.Equal(snapshot.UpdateTime, current.UpdateTime);
+                Assert.Equal(snapshot.ToDictionary(), current.ToDictionary());
+            }
+        }
+
+        await AssertUnchanged(async () =>
+        {
+            Assert.Equal(payload, await Read("a", "s", "one", lease.Token, lease.Generation, now));
+            Assert.Null(await Read("other", "s", "one", lease.Token, lease.Generation, now));
+            Assert.Null(await Read("a", "other", "one", lease.Token, lease.Generation, now));
+            Assert.Null(await Read("a", "s", "missing", lease.Token, lease.Generation, now));
+            Assert.Null(await Read("a", "s", "one", "wrong", lease.Generation, now));
+            Assert.Null(await Read("a", "s", "one", lease.Token, lease.Generation + 1, now));
+            Assert.Null(await Read("a", "s", "one", lease.Token, lease.Generation, now.AddMinutes(1)));
+            Assert.Null(await Read("a", "s", "two", lease.Token, lease.Generation, now));
+        });
+        Assert.True(await WhatsAppWebhookInbox.CompleteScoped(db, "a", "s", "one", lease.Token, lease.Generation, now));
+        await AssertUnchanged(async () => Assert.Null(await Read("a", "s", "one", lease.Token, lease.Generation, now)));
+    }
+
+    [LocalFirestoreFact]
     public async Task ScopedCompletionComposesSyntheticEffectsAndRollsBack()
     {
         var db = Setup();

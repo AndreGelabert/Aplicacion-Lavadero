@@ -194,7 +194,13 @@ internal static class WhatsAppWebhookInbox
     }
 
     // Read before any transaction writes; stage only in this same callback and transaction.
-    internal static async Task<ScopedCompletion?> ReadScopedCompletion(FirestoreDb db, Transaction tx, string account, string sender, string id, string token, long generation, DateTime now)
+    internal static async Task<ScopedCompletion?> ReadScopedCompletion(FirestoreDb db, Transaction tx, string account, string sender, string id, string token, long generation, DateTime now) =>
+        (await ReadScopedClaim(db, tx, account, sender, id, token, generation, now))?.Completion;
+
+    internal static async Task<string?> ReadScopedClaimedPayload(FirestoreDb db, Transaction tx, string account, string sender, string id, string token, long generation, DateTime now) =>
+        (await ReadScopedClaim(db, tx, account, sender, id, token, generation, now))?.Payload;
+
+    private static async Task<(ScopedCompletion Completion, string Payload)?> ReadScopedClaim(FirestoreDb db, Transaction tx, string account, string sender, string id, string token, long generation, DateTime now)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(tx);
@@ -216,7 +222,7 @@ internal static class WhatsAppWebhookInbox
             var head = c.TryGetValue("Head", out var headValue) ? (long)headValue : 1L;
             if (c.ContainsKey("Barrier") || sequence != head || (string)data["State"] != "Claimed" || (string)data["Token"] != token || (long)data["Generation"] != generation ||
                 ((Timestamp)data["LeaseExpiry"]).ToDateTime() <= now) return null;
-            return new ScopedCompletion(tx, message, conversation, checked(head + 1));
+            return (new ScopedCompletion(tx, message, conversation, checked(head + 1)), payload);
     }
 
     internal static void StageScopedCompletion(Transaction tx, ScopedCompletion completion)

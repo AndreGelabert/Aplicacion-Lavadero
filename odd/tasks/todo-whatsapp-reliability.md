@@ -133,6 +133,12 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ## Log
 
+L190. T4/T5 S2/S3 parcial: job 91 exit 0, 92/92, 0 fallidas/omitidas, 28 s pruebas y 46 s total, incluyendo snapshots de outbox en lectura exitosa y rechazos. Revisión `0bebfec789274844` aprobada y consumida sin hallazgos; forecast `pi_host_relay` 2 ejecuciones, risk/reliability, mutation=false. Independiente mxkivru9: ítems 2/3/4 estructurales, 0 runtime; brecha previa de outbox abordada mediante aserción. T4/T6 pendientes, T5 parcial, WhatsApp inactivo; próximo: mensaje almacenado real hacia composición del menú.
+
+L189. T4/T5 S2/S3 parcial: GREEN job 90 del padre exit 0, 92/92, 0 fallidas/omitidas, 26 s pruebas y 56 s total, antes de ampliar snapshots para incluir `whatsapp_outbox`; nueva ejecución pendiente del padre. Verificación independiente mxkivru9: ítems 2/3/4 estructurales, 0 runtime; cobertura de outbox ampliada. T4/T6 pendientes, T5 parcial y WhatsApp inactivo.
+
+L188. T4/T5 S2/S3 parcial: RED job 89 del padre exit 1, CS0117 por `ReadScopedClaimedPayload` ausente, 0 pruebas runtime, 36 s. Lectura de payload crudo con validación compartida de claim, sin escrituras ni transformación; GREEN de producción pendiente del padre. Límite anterior `14399d0`; T4/T6 pendientes, T5 parcial y WhatsApp inactivo.
+
 L187. T5 S2/S3 parcial: job 88 posterior exit 0, 37/37, 0 fallidas/omitidas, 7 s pruebas y 49 s total; baseline previo job 87 32/32. Verificación independiente mxkif5m3: ítem 3 estructural cumplido, runtime 0, sin defectos. Revisión d419643c894b2a78 aprobada y consumida sin hallazgos; forecast pi_host_relay 2 ejecuciones, readability/reliability, mutation=false. Evaluación inicial no disponible por helper sin seguimiento; corregida mediante inspect/select exacto, start y run con linaje, sin reintentar captura fallida. T4/T6 pendientes, WhatsApp inactivo; próximo: reutilización real del mensaje crudo.
 
 L186. T4/T5 S2/S3 parcial: PRESERVE previo a producción job 87 del padre exit 0, 32/32, 0 fallidas y 0 omitidas; 3 s pruebas, 21 s total. Extraída selección pura sin activar rutas ni modificar JSON almacenado; verificación posterior pendiente. T4/T6 pendientes, T5 parcial, WhatsApp inactivo.
