@@ -76,6 +76,47 @@ public partial class WhatsAppFlowService
         }));
     }
 
+    internal async Task<bool> TryCompleteScopedOfferAcceptance(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var offerNow = TurnoOfertaOrquestacion.NormalizeClock(now);
+        var service = new TurnoOfertaPersistence(_firestore!);
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var raw = await WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (raw == null) return false;
+            WhatsAppIncomingMessage? message;
+            try
+            {
+                message = System.Text.Json.JsonSerializer.Deserialize<WhatsAppIncomingMessage>(raw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
+            if (message == null || message.From != sender || message.Id != eventId)
+                throw new InvalidOperationException("Corrupt inbox message.");
+            var input = WhatsAppIncomingMessageText.Extract(message) ?? "";
+            const string prefix = "oferta_si_";
+            if (!input.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            var offerId = input[prefix.Length..].Trim();
+            if (string.IsNullOrWhiteSpace(offerId) || offerId.Contains('/')) return false;
+            var session = await tx.GetSnapshotAsync(_firestore.Collection("whatsapp_sessions").Document(sender));
+            if (!session.Exists || !session.TryGetValue<string>("SelectionId", out var selection) || selection != offerId ||
+                !session.TryGetValue<string>("IncarnationId", out var currentIncarnation) || currentIncarnation != incarnation ||
+                !session.TryGetValue<long>("Revision", out var currentRevision) || currentRevision != revision ||
+                !session.TryGetValue<string>("ClienteId", out var owner) || string.IsNullOrWhiteSpace(owner)) return false;
+            var offer = await tx.GetSnapshotAsync(_firestore.Collection("turno_ofertas").Document(offerId));
+            if (!offer.Exists || !offer.TryGetValue<string>("CascadeId", out var cascade) || string.IsNullOrWhiteSpace(cascade) || cascade.Contains('/')) return false;
+            var operation = TurnoOfertaPersistence.WhatsAppAcceptOperation.Prepare(service, cascade, offerId, offerNow,
+                new(sender, owner, incarnation, revision, offerId));
+            var acceptance = await operation.ReadAsync(tx);
+            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, "✅ Tu turno fue adelantado.");
+            if (completion == null) return false;
+            acceptance.Stage(tx);
+            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
     private async Task IniciarOfertasTurno(string phone, WhatsAppSession session)
     {
         if (_firestore == null || string.IsNullOrWhiteSpace(session.ClienteId) || string.IsNullOrEmpty(session.IncarnationId))

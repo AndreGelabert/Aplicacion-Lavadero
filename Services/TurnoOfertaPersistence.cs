@@ -566,7 +566,7 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
         internal static WhatsAppAcceptOperation Prepare(TurnoOfertaPersistence service, string cascadeId, string offerId, DateTime time, WhatsAppCapability capability)
         {
             ArgumentNullException.ThrowIfNull(capability);
-            return new(service.PrepareOfferAcceptance(cascadeId, offerId, time, capability, null));
+            return new(service.PrepareOfferAcceptance(cascadeId, offerId, time, capability, null, time));
         }
         public Task<WhatsAppAcceptRead> ReadAsync(Transaction tx) => WhatsAppAcceptRead.ReadAsync(tx, this);
         internal sealed class WhatsAppAcceptRead
@@ -588,7 +588,7 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
 
     private sealed record OfferAcceptanceOperation(Func<Transaction, Task<PreparedOfferAcceptance?>> ReadAsync);
 
-    private OfferAcceptanceOperation PrepareOfferAcceptance(string cascadeId, string offerId, DateTime time, WhatsAppCapability? capability, EmailCapability? email)
+    private OfferAcceptanceOperation PrepareOfferAcceptance(string cascadeId, string offerId, DateTime time, WhatsAppCapability? capability, EmailCapability? email, DateTime? frozenTime = null)
     {
         if (!ValidId(cascadeId) || !ValidId(offerId) || !Utc(time)) throw new ArgumentException("Transición inválida.");
         var lockRef = db.Collection("coordinacion").Document("turnos");
@@ -688,7 +688,7 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
             var end = item.ProposedUtc.AddTicks(turno.FinUtc.Ticks - turno.InicioUtc.Ticks);
             return PreparedOfferAcceptance.Create(tx, () =>
             {
-            if (session != null) ConsumeWhatsApp(tx, session, capability!);
+            if (session != null) ConsumeWhatsApp(tx, session, capability!, frozenTime);
             if (emailAuth != null) ConsumeEmail(tx, emailAuth.Value.Reference, "Accept", offerId, item.AppointmentId);
             tx.Delete(claim.Reference);
             tx.Create(receiptRef, new Dictionary<string, object> { ["CascadeId"] = cascadeId, ["AppointmentId"] = item.AppointmentId,
