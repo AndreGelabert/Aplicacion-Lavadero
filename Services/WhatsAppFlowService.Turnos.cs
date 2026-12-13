@@ -5,6 +5,36 @@ namespace Firebase.Services;
 
 public partial class WhatsAppFlowService
 {
+    internal async Task<bool> TryCompleteScopedCancellation(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var service = new TurnoService(_firestore!);
+        var cancellationNow = service.CancellationUtcNow();
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var raw = await WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (raw == null) return false;
+            WhatsAppIncomingMessage? message;
+            try
+            {
+                message = System.Text.Json.JsonSerializer.Deserialize<WhatsAppIncomingMessage>(raw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
+            if (message == null || message.From != sender || message.Id != eventId)
+                throw new InvalidOperationException("Corrupt inbox message.");
+            var input = WhatsAppIncomingMessageText.Extract(message)?.Trim().ToLowerInvariant() ?? "";
+            var operation = TurnoService.WhatsAppCancellationOperation.PrepareFromSession(service, sender, incarnation, revision, input, cancellationNow);
+            var cancellation = await operation.ReadAsync(tx);
+            if (!cancellation.Matched) return false;
+            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, "✅ Tu turno fue cancelado.");
+            if (completion == null) return false;
+            cancellation.Stage(tx);
+            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
     private async Task IniciarOfertasTurno(string phone, WhatsAppSession session)
     {
         if (_firestore == null || string.IsNullOrWhiteSpace(session.ClienteId) || string.IsNullOrEmpty(session.IncarnationId))

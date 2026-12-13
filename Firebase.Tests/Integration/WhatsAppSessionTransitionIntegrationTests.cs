@@ -214,6 +214,72 @@ public class WhatsAppSessionTransitionIntegrationTests
     }
 
     [LocalFirestoreFact]
+    public async Task ScopedCancellationConsumesClaimedConfirmationAtomically()
+    {
+        foreach (var scenario in new[] { "success", "mismatch", "revision", "owner", "rollback" })
+        {
+            var db = new FirestoreDbBuilder { ProjectId = "demo-cancel-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+            const string phone = "5491112345678", eventId = "one", account = "a";
+            var now = DateTime.UtcNow;
+            var appointment = db.Collection("turnos").Document("selected");
+            await appointment.SetAsync(new { Estado = "Pendiente", ClienteId = scenario == "owner" ? "other" : "owner", InicioUtc = now.AddDays(2), FinUtc = now.AddDays(2).AddMinutes(30) });
+            await db.Collection("turnos").Document("other").SetAsync(new { Estado = "Pendiente", ClienteId = "owner", InicioUtc = now.AddDays(3), FinUtc = now.AddDays(3).AddMinutes(30) });
+            await db.Collection("coordinacion").Document("turnos").SetAsync(new { Version = scenario == "rollback" ? long.MaxValue : 7L });
+            await db.Collection("configuracion").Document("system_config").SetAsync(new { CancelacionAnticipadaHorasMinimas = 24, CancelacionAnticipadaDescuento = 10d, CancelacionAnticipadaValidezDias = 30 });
+            var selected = await appointment.GetSnapshotAsync();
+            var sessionDoc = db.Collection("whatsapp_sessions").Document(phone);
+            await sessionDoc.SetAsync(new { Id = phone, ClienteId = "owner", CurrentState = "TURNO_CONFIRMAR", Revision = 4L, IncarnationId = "incarnation", SelectionId = "choice", CancellationAppointmentId = "selected", CancellationAppointmentVersion = selected.UpdateTime });
+            var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+            var handler = new MenuCaptureHandler(sessionDoc);
+            var meta = new MetaWhatsAppService(new HttpClient(handler), Options.Create(new WhatsAppSettings { AccessToken = "test", VerifyToken = "test", PhoneNumberId = "123" }), NullLogger<MetaWhatsAppService>.Instance);
+            var flow = new WhatsAppFlowService(sessions, meta, null!, null!, null!, null!, null!, null!, NullLogger<WhatsAppFlowService>.Instance, null!, db);
+            var message = new JsonObject { ["from"] = phone, ["id"] = eventId, ["timestamp"] = "1", ["type"] = "interactive",
+                ["interactive"] = new JsonObject { ["type"] = "button_reply", ["button_reply"] = new JsonObject { ["id"] = scenario == "mismatch" ? "confirmar_other" : "confirmar_choice", ["title"] = "Sí, cancelar" } } };
+            await WhatsAppWebhookInbox.RegisterScoped(db, account, phone, eventId, message.ToJsonString());
+            var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, account, phone, eventId, now, now.AddMinutes(1)))!;
+            Assert.NotNull(lease);
+            var collections = new[] { "turnos", "coordinacion", "configuracion", "turno_cascadas", "turno_cupones", "whatsapp_sessions", "whatsapp_inbox_scoped", "whatsapp_inbox_conversations", "whatsapp_outbox" };
+            async Task<List<DocumentSnapshot>> Snapshots()
+            {
+                var result = new List<DocumentSnapshot>();
+                foreach (var name in collections) result.AddRange((await db.Collection(name).GetSnapshotAsync()).Documents);
+                return result.OrderBy(x => x.Reference.Path).ToList();
+            }
+            var before = await Snapshots();
+            var method = typeof(WhatsAppFlowService).GetMethod("TryCompleteScopedCancellation", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(method);
+            Task<bool> Consume() => (Task<bool>)method.Invoke(flow, new object[] { account, phone, eventId, lease.Token, lease.Generation, now, "incarnation", scenario == "revision" ? 5L : 4L })!;
+            if (scenario == "owner") await Assert.ThrowsAsync<InvalidOperationException>(Consume);
+            else if (scenario == "rollback") await Assert.ThrowsAsync<OverflowException>(Consume);
+            else Assert.Equal(scenario == "success", await Consume());
+            var after = await Snapshots();
+            if (scenario != "success")
+            {
+                Assert.Equal(before.Select(x => x.Reference.Path), after.Select(x => x.Reference.Path));
+                for (var i = 0; i < before.Count; i++) { Assert.Equal(before[i].UpdateTime, after[i].UpdateTime); Assert.Equal(before[i].ToDictionary(), after[i].ToDictionary()); }
+            }
+            else
+            {
+                Assert.Equal("Cancelado", (await appointment.GetSnapshotAsync()).GetValue<string>("Estado"));
+                Assert.Equal("Pendiente", (await db.Collection("turnos").Document("other").GetSnapshotAsync()).GetValue<string>("Estado"));
+                var updated = await sessionDoc.GetSnapshotAsync();
+                Assert.Equal(5L, updated.GetValue<long>("Revision"));
+                Assert.Equal(WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO, updated.GetValue<string>("CurrentState"));
+                Assert.False(updated.ContainsField("SelectionId"));
+                Assert.False(updated.ContainsField("CancellationAppointmentId"));
+                Assert.Equal(8L, (await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync()).GetValue<long>("Version"));
+                Assert.Single((await db.Collection("turno_cascadas").GetSnapshotAsync()).Documents);
+                Assert.Single((await db.Collection("turno_cupones").GetSnapshotAsync()).Documents);
+                Assert.Equal("Completed", Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped").GetValue<string>("State"));
+                var outbox = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_outbox");
+                Assert.Equal("Pending", outbox.GetValue<string>("State"));
+                Assert.Equal("✅ Tu turno fue cancelado.", outbox.GetValue<string>("Text"));
+            }
+            Assert.Empty(handler.Sends);
+        }
+    }
+
+    [LocalFirestoreFact]
     public async Task ScopedTurnosConsumesOnlyMatchingStoredMessagesAtomically()
     {
         var cases = new[] { "turnos", " GESTIONAR_TURNOS ", " Gestionar Turnos ", "reply-button", "reply-list", "legacy-payload", "legacy-text", "unsupported", "state", "lease", "revision", "from", "id", "malformed", "button", "list", "empty-button", "empty-list", "empty-payload", "unknown-interactive" };

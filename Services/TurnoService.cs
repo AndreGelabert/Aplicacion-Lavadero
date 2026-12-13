@@ -746,6 +746,12 @@ internal sealed class TurnoService(FirestoreDb db)
             Validate(owner, phone, incarnation, revision, selection);
             return new(service.PrepareCancellation(id, owner, (phone, incarnation, revision, selection)));
         }
+        internal static WhatsAppCancellationOperation PrepareFromSession(TurnoService service, string phone, string incarnation, long revision, string input, DateTime now)
+        {
+            if (!ValidDocumentId(phone) || string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue)
+                throw new ArgumentException("Autorización inválida.");
+            return new(service.PrepareCancellation("", null, scoped: (phone, incarnation, revision), input: input, frozenNow: now));
+        }
         public Task<WhatsAppCancellationRead> ReadAsync(Transaction tx) => WhatsAppCancellationRead.ReadAsync(tx, this);
         internal sealed class WhatsAppCancellationRead
         {
@@ -753,6 +759,7 @@ internal sealed class TurnoService(FirestoreDb db)
             private WhatsAppCancellationRead(CancellationRead read) => this.read = read;
             internal static async Task<WhatsAppCancellationRead> ReadAsync(Transaction tx, WhatsAppCancellationOperation operation) =>
                 new(await operation.operation.Read(tx));
+            internal bool Matched => read.Matched;
             public void Stage(Transaction tx) => read.Stage(tx);
         }
     }
@@ -768,25 +775,44 @@ internal sealed class TurnoService(FirestoreDb db)
         }));
     }
 
-    private CancellationOperation PrepareCancellation(string id, string? owner, (string Phone, string Incarnation, long Revision, string Selection)? authorization = null, string? motivo = null)
+    private CancellationOperation PrepareCancellation(string initialId, string? initialOwner, (string Phone, string Incarnation, long Revision, string Selection)? initialAuthorization = null, string? motivo = null,
+        (string Phone, string Incarnation, long Revision)? scoped = null, string? input = null, DateTime? frozenNow = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        var turnoRef = db.Collection("turnos").Document(id);
+        if (scoped == null) ArgumentException.ThrowIfNullOrWhiteSpace(initialId);
         var lockRef = db.Collection("coordinacion").Document("turnos");
-        var cascadeId = CancellationCascadeId(id);
-        var cascadeRef = db.Collection("turno_cascadas").Document(cascadeId);
-        var couponRef = db.Collection("turno_cupones").Document(CancellationCouponId(id));
-        var now = CancellationUtcNow();
+        var now = frozenNow ?? CancellationUtcNow();
         return new CancellationOperation(async tx => new CancellationRead(tx, await Read(tx)));
 
         async Task<PreparedCancellation?> Read(Transaction tx)
         {
             // Match booking's capacity-before-reservations read order to avoid lock inversion.
             var capacityLock = await tx.GetSnapshotAsync(lockRef);
+            var id = initialId;
+            var owner = initialOwner;
+            var authorization = initialAuthorization;
             DocumentSnapshot? session = null;
+            if (scoped is { } requested)
+            {
+                session = await tx.GetSnapshotAsync(db.Collection("whatsapp_sessions").Document(requested.Phone));
+                var data = session.Exists ? session.ToDictionary() : null;
+                if (data == null || !data.TryGetValue("Id", out var phone) || !Equals(phone, requested.Phone) ||
+                    !data.TryGetValue("IncarnationId", out var incarnation) || !Equals(incarnation, requested.Incarnation) ||
+                    !data.TryGetValue("Revision", out var revision) || !Equals(revision, requested.Revision) ||
+                    !data.TryGetValue("CurrentState", out var state) || !Equals(state, "TURNO_CONFIRMAR")) return null;
+                if (!data.TryGetValue("SelectionId", out var selection) || selection is not string choice || string.IsNullOrWhiteSpace(choice) ||
+                    !data.TryGetValue("ClienteId", out var client) || client is not string clientId || !ValidDocumentId(clientId) ||
+                    !data.TryGetValue("CancellationAppointmentId", out var appointment) || appointment is not string appointmentId || !ValidDocumentId(appointmentId))
+                    throw new InvalidOperationException("Autorización de sesión inválida.");
+                if (input != "confirmar_" + choice) return null;
+                id = appointmentId; owner = clientId;
+                authorization = (requested.Phone, requested.Incarnation, requested.Revision, choice);
+            }
+            var turnoRef = db.Collection("turnos").Document(id);
+            var cascadeRef = db.Collection("turno_cascadas").Document(CancellationCascadeId(id));
+            var couponRef = db.Collection("turno_cupones").Document(CancellationCouponId(id));
             if (authorization is { } auth)
             {
-                session = await tx.GetSnapshotAsync(db.Collection("whatsapp_sessions").Document(auth.Phone));
+                session ??= await tx.GetSnapshotAsync(db.Collection("whatsapp_sessions").Document(auth.Phone));
                 var data = session.Exists ? session.ToDictionary() : null;
                 if (data == null || !data.TryGetValue("Id", out var phone) || !Equals(phone, auth.Phone) ||
                     !data.TryGetValue("ClienteId", out var client) || !Equals(client, owner) ||
@@ -859,6 +885,7 @@ internal sealed class TurnoService(FirestoreDb db)
         private readonly PreparedCancellation? plan;
         private bool used;
         public CancellationRead(Transaction transaction, PreparedCancellation? plan) { this.transaction = transaction; this.plan = plan; }
+        internal bool Matched => plan != null;
         public void Stage(Transaction tx)
         {
             if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de cancelación inválida.");
