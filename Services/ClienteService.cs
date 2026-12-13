@@ -215,12 +215,12 @@ public class ClienteService
         internal string ClientId => clientRef.Id;
         private AssociatedRegistrationInputs(Cliente client, DocumentReference clientRef, DocumentReference vehicleRef, string hash, bool orphan)
         { this.client = client; this.clientRef = clientRef; this.vehicleRef = vehicleRef; this.hash = hash; this.orphan = orphan; }
-        internal static AssociatedRegistrationInputs? Create(ClienteService service, Cliente client, string vehicleId, string hash, bool orphan)
+        internal static AssociatedRegistrationInputs? Create(ClienteService service, Cliente client, string vehicleId, string hash, bool orphan, RegistrationIdentity? identity = null)
         {
             client = CopiarCliente(client);
             client.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
             if (string.IsNullOrWhiteSpace(vehicleId)) return null;
-            var clientRef = service._firestore.Collection("clientes").Document();
+            var clientRef = identity?.ClientReference ?? service._firestore.Collection("clientes").Document();
             client.Id = clientRef.Id;
             client.VehiculosIds = new List<string> { vehicleId };
             return new AssociatedRegistrationInputs(client, clientRef, service._firestore.Collection("vehiculos").Document(vehicleId), hash, orphan);
@@ -270,6 +270,8 @@ public class ClienteService
     }
 
     internal AssociatedRegistrationInputs? CreateAssociatedRegistrationInputs(Cliente client, string vehicleId, string hash, bool orphan) => AssociatedRegistrationInputs.Create(this, client, vehicleId, hash, orphan);
+    internal AssociatedRegistrationInputs? BindAssociatedRegistrationIdentity(RegistrationIdentity identity, Cliente client, string vehicleId, string hash, bool orphan) =>
+        AssociatedRegistrationInputs.Create(this, client, vehicleId, hash, orphan, identity);
     internal Task<PreparedAssociatedRegistration?> ReadAssociatedRegistration(Transaction tx, AssociatedRegistrationInputs inputs) => inputs.Read(tx);
     internal void StageAssociatedRegistration(Transaction tx, PreparedAssociatedRegistration plan) => plan.Stage(tx);
 
