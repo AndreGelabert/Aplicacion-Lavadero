@@ -1,12 +1,19 @@
 # Mejoras futuras del sistema
 
-Este archivo conserva trabajo pospuesto de la integración del bot de WhatsApp y del mantenimiento técnico del sistema. Las tareas no están implementadas ni autorizadas para comenzar automáticamente. La corrección de credenciales queda pospuesta: primero se priorizan las refactorizaciones.
+Este archivo conserva mejoras de la integración del bot de WhatsApp y del mantenimiento técnico del sistema. La iteración autorizada abarca WA-01, WA-02 y el análisis preliminar PAG-01; AUTH-01, AUTH-02, SEC-01 y WA-03 siguen pospuestos. El WhatsApp actual funciona según la comprobación del usuario; los pendientes de confiabilidad no representan un incidente operativo.
+
+## Estado de la iteración actual
+
+- **WA-01: en curso.** Hay persistencia por cuenta/remitente, deduplicación, orden y leases probados, y un adaptador de lotes scoped. Falta la integración completa de webhook y procesamiento fuera de la petición; no marcar como terminado por tener primitivas internas.
+- **WA-02: en curso.** Existen participantes transaccionales de negocio/sesión, outbox de texto e interactiva, dispatchers y resolución administrativa auditada. Faltan rutas conversacionales y conexión completa con el procesamiento durable. Las unidades verificadas no prueban entrega real de Meta ni exactamente una vez.
+- **PAG-01: análisis preliminar entregado** en [el documento comparativo](Documentacion/Analisis-Paginacion-Cursores.md). Incluye consultas, índices candidatos, costos simbólicos y recomendación de navegación; no contiene mediciones ni ensayos concurrentes. La decisión final de navegación y cualquier migración siguen pendientes de una especificación y autorización independientes.
+- Evidencia y límites por unidad: [documento de trabajo](odd/tasks/todo-whatsapp-reliability.md). No se desplegó ni activó el nuevo procesamiento; no se enviaron mensajes reales para verificarlo.
 
 ## Contexto técnico
 
 Meta envía mensajes y notificaciones a `POST /api/whatsapp/webhook`, implementado en `Controllers/WhatsAppWebhookController.cs`. El controlador llama a `WhatsAppFlowService` y sus archivos parciales en `Services/` para ejecutar las conversaciones de registro de clientes y gestión de vehículos. `WhatsAppSessionService` guarda el estado de conversación en Firestore y `MetaWhatsAppService` llama a la API de Meta para enviar respuestas.
 
-Actualmente el mensaje se procesa dentro de la misma petición HTTP. Los errores detectados pueden producir una respuesta distinta de 200, y Meta puede volver a entregar el evento. No hay una bandeja durable de eventos ni una garantía general de procesamiento único. Tampoco hay una transacción que abarque los cambios de negocio y la intención de responder por WhatsApp.
+Actualmente el mensaje se procesa dentro de la misma petición HTTP. Los errores detectados pueden producir una respuesta distinta de 200, y Meta puede volver a entregar el evento. Existen primitivas de bandeja durable y composiciones transaccionales internas, pero todavía no están integradas de forma general en el recorrido activo. Por eso el flujo productivo actual no cuenta aún con las garantías completas de WA-01 y WA-02.
 
 Los resultados explícitos de los servicios y los logs correlacionados son mejoras de diagnóstico: **no sustituyen las garantías de persistencia y recuperación descritas abajo**.
 

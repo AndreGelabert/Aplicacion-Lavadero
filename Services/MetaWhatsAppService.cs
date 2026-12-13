@@ -60,11 +60,25 @@ public class MetaWhatsAppService
 
     public Task<bool> MarkMessageAsRead(string messageId) => Send("read", new { messaging_product = "whatsapp", status = "read", message_id = messageId });
 
-    private async Task<bool> Send(string operation, object payload)
+    internal Task<bool> SendPreparedInteractive(string sender, string payloadJson)
+    {
+        using var document = JsonDocument.Parse(payloadJson);
+        var payload = document.RootElement;
+        if (payload.ValueKind != JsonValueKind.Object ||
+            !payload.TryGetProperty("to", out var to) || to.ValueKind != JsonValueKind.String ||
+            to.GetString() != PhoneNumberHelper.PrepareForMetaAPI(sender) ||
+            !payload.TryGetProperty("type", out var type) || type.GetString() != "interactive")
+            throw new ArgumentException("Invalid interactive recipient or payload.");
+        return SendJson("interactive", payloadJson);
+    }
+
+    private Task<bool> Send(string operation, object payload) => SendJson(operation, JsonSerializer.Serialize(payload, JsonOptions));
+
+    private async Task<bool> SendJson(string operation, string payloadJson)
     {
         try
         {
-            using var content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json");
+            using var content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
             using var response = await _httpClient.PostAsync($"{_settings.ApiBaseUrl}/messages", content);
             if (!response.IsSuccessStatusCode)
             {
