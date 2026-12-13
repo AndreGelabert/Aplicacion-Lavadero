@@ -75,6 +75,64 @@ public partial class WhatsAppFlowService
         }));
     }
 
+    internal async Task<bool> TryCompleteScopedAssociatedRegistration(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var identity = _clienteService.AllocateRegistrationIdentity();
+        var key = VehiculoService.GenerarClaveAsociacion();
+        var hash = VehiculoService.HashClaveAsociacion(key);
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var raw = await WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (raw == null) return false;
+            WhatsAppIncomingMessage? message;
+            try
+            {
+                message = System.Text.Json.JsonSerializer.Deserialize<WhatsAppIncomingMessage>(raw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
+            if (message == null || message.From != sender || message.Id != eventId)
+                throw new InvalidOperationException("Corrupt inbox message.");
+            var answer = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim().ToUpperInvariant();
+            if (answer != "SI" && answer != "SÍ" && answer != "S") return false;
+            var session = await _sessionService.ReadRegistrationAssociation(tx, sender, incarnation, revision, identity.ClientId, now);
+            if (session == null || session.OriginalState != WhatsAppFlowStates.ASOCIAR_VEHICULO_CONFIRMACION ||
+                session.Draft.GetValueOrDefault("RegistroInicial", "") != "true") return false;
+            var draft = session.Draft;
+            var client = new Cliente
+            {
+                Id = "", TipoDocumento = draft.GetValueOrDefault("TipoDocumento", ""),
+                NumeroDocumento = draft.GetValueOrDefault("NumeroDocumento", ""),
+                Nombre = draft.GetValueOrDefault("Nombre", ""), Apellido = draft.GetValueOrDefault("Apellido", ""),
+                Telefono = PhoneNumberHelper.RemoveCountryCode(sender), Email = draft.GetValueOrDefault("Email", ""),
+                NotificarPorWhatsApp = draft.GetValueOrDefault("NotificarPorWhatsApp", "false") == "true",
+                NotificarPorEmail = draft.GetValueOrDefault("NotificarPorEmail", "true") == "true",
+                VehiculosIds = new List<string>(), Estado = "Activo"
+            };
+            var orphan = draft.GetValueOrDefault("AsociarSinDueno") == "true";
+            var vehicleId = draft.GetValueOrDefault("AsociarVehiculoId", "");
+            var inputs = _clienteService.BindAssociatedRegistrationIdentity(identity, client, vehicleId,
+                orphan ? hash : draft.GetValueOrDefault("AsociarClaveHash", ""), orphan);
+            if (inputs == null) return false;
+            var registration = await _clienteService.ReadAssociatedRegistration(tx, inputs);
+            if (registration == null) return false;
+            var vehicleSnapshot = await tx.GetSnapshotAsync(_firestore.Collection("vehiculos").Document(vehicleId));
+            var vehicle = vehicleSnapshot.ConvertTo<Vehiculo>();
+            var text = orphan ? $"🔑 *Clave de asociación:* `{key}`\nGuarda esta clave en un lugar seguro; se muestra solo esta vez.\n\n" : "";
+            text += $"✅ ¡Registro completado con éxito, {client.Nombre}!\n\n" +
+                "Bienvenido al Lavadero AutoClean 🚗✨\n\n" +
+                $"🔗 Te has vinculado al vehículo:\n   {vehicle.Marca} {vehicle.Modelo} - {vehicle.Patente}\n\n" +
+                "Ya puedes disfrutar de nuestros servicios 🎉";
+            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+            if (completion == null) return false;
+            _clienteService.StageAssociatedRegistration(tx, registration);
+            _sessionService.StageRegistrationAssociation(tx, session);
+            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
     /// <summary>
     /// Maneja la selección del tipo de documento
     /// </summary>
