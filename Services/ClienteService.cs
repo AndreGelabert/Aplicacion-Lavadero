@@ -327,6 +327,20 @@ public class ClienteService
         return guardado;
     }
 
+    internal sealed class RegistrationIdentity
+    {
+        internal DocumentReference ClientReference { get; }
+        internal string ClientId => ClientReference.Id;
+        internal string VehicleId { get; }
+        private RegistrationIdentity(DocumentReference clientReference, string vehicleId) => (ClientReference, VehicleId) = (clientReference, vehicleId);
+        internal static RegistrationIdentity Allocate(ClienteService service) => new(service._firestore.Collection("clientes").Document(), service._firestore.Collection("vehiculos").Document().Id);
+    }
+
+    internal RegistrationIdentity AllocateRegistrationIdentity() => RegistrationIdentity.Allocate(this);
+    internal RegistrationInputs? BindRegistrationIdentity(RegistrationIdentity identity, Cliente cliente, List<VinculoWeb> solicitados) =>
+        solicitados.Count == 1 && solicitados[0].Nuevo != null
+            ? RegistrationInputs.Create(this, cliente, solicitados, true, false, true, identity) : null;
+
     internal sealed class RegistrationInputs
     {
         private readonly Cliente cliente;
@@ -339,7 +353,7 @@ public class ClienteService
         private RegistrationInputs(Cliente cliente, List<VinculoWeb> solicitados, DocumentReference clienteRef, List<string> patentes, bool? whatsapp, bool? email, bool crear, bool conservar, bool reclamar)
         { this.cliente = cliente; this.solicitados = solicitados; this.clienteRef = clienteRef; this.patentes = patentes; this.whatsapp = whatsapp; this.email = email; this.crear = crear; this.conservar = conservar; this.reclamar = reclamar; }
         internal Task<PreparedRegistration?> Read(ClienteService service, Transaction tx) => PreparedRegistration.Read(service, tx, cliente, solicitados, crear, conservar, reclamar, clienteRef, patentes, whatsapp, email);
-        internal static RegistrationInputs? Create(ClienteService service, Cliente cliente, List<VinculoWeb> solicitados, bool crear, bool conservarExistentes, bool permitirReclamarHuerfano)
+        internal static RegistrationInputs? Create(ClienteService service, Cliente cliente, List<VinculoWeb> solicitados, bool crear, bool conservarExistentes, bool permitirReclamarHuerfano, RegistrationIdentity? identity = null)
         {
         var _firestore = service._firestore;
         if (solicitados.Count == 0) return null;
@@ -350,11 +364,11 @@ public class ClienteService
         var preferenciasEmail = cliente.NotificarPorEmail;
         var patentesNuevas = solicitados.Where(x => x.Nuevo != null).Select(x => x.Nuevo!.Patente.Trim().ToUpperInvariant()).ToList();
         if (patentesNuevas.Distinct().Count() != patentesNuevas.Count) return null;
-        var clienteRef = crear ? _firestore.Collection("clientes").Document() : _firestore.Collection("clientes").Document(cliente.Id);
+        var clienteRef = crear ? identity?.ClientReference ?? _firestore.Collection("clientes").Document() : _firestore.Collection("clientes").Document(cliente.Id);
         if (crear) cliente.Id = clienteRef.Id;
         foreach (var item in solicitados.Where(x => x.Nuevo != null))
         {
-            item.Nuevo!.Id = _firestore.Collection("vehiculos").Document().Id;
+            item.Nuevo!.Id = identity?.VehicleId ?? _firestore.Collection("vehiculos").Document().Id;
             item.Nuevo.ClienteId = cliente.Id;
             item.Nuevo.ClientesIds = new List<string> { cliente.Id };
         }
