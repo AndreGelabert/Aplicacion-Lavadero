@@ -141,22 +141,40 @@ public class WhatsAppSessionService
         private readonly DocumentReference reference;
         private readonly string client;
         private readonly long revision;
+        private readonly DateTime? registrationTime;
+        internal IReadOnlyDictionary<string, string> Draft { get; }
+        internal string OriginalState { get; }
+        internal string? OriginalClientId { get; }
         private bool staged;
-        private ClientAssociation(Transaction transaction, DocumentReference reference, string client, long revision)
-            => (this.transaction, this.reference, this.client, this.revision) = (transaction, reference, client, revision);
+        private ClientAssociation(Transaction transaction, DocumentReference reference, string client, long revision,
+            DateTime? registrationTime, WhatsAppSession session)
+        {
+            (this.transaction, this.reference, this.client, this.revision, this.registrationTime) = (transaction, reference, client, revision, registrationTime);
+            OriginalState = session.CurrentState;
+            OriginalClientId = session.ClienteId;
+            Draft = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(registrationTime.HasValue ? new Dictionary<string, string>(session.TemporaryData) : new());
+        }
 
         internal void Stage(Transaction tx)
         {
             if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
             if (staged) throw new InvalidOperationException("Transition already staged");
-            tx.Update(reference, new Dictionary<string, object> {
+            var changes = new Dictionary<string, object> {
                 ["ClienteId"] = client, ["CurrentState"] = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
-                ["Revision"] = revision + 1, ["LastInteraction"] = DateTime.UtcNow });
+                ["Revision"] = revision + 1, ["LastInteraction"] = registrationTime ?? DateTime.UtcNow };
+            if (registrationTime.HasValue)
+            {
+                var remaining = Draft.ToDictionary(x => x.Key, x => x.Value);
+                foreach (var key in new[] { "TipoDocumento", "NumeroDocumento", "Nombre", "Apellido", "Email", "NotificarPorWhatsApp", "NotificarPorEmail", "ClienteDatosConfirmados", "RegistroInicial", "VehiculoPatente", "VehiculoHuerfanoEsperadoId", "VehiculoTipo", "VehiculoMarca", "VehiculoMarcaId", "VehiculoModelo", "VehiculoColor", "MarcasDisponibles", "ModelosDisponibles", "ColoresDisponibles", "AsociarVehiculoId", "AsociarVehiculoPatente", "AsociarVehiculoInfo" })
+                    remaining.Remove(key);
+                changes["TemporaryData"] = remaining;
+            }
+            tx.Update(reference, changes);
             staged = true;
         }
 
         internal static async Task<ClientAssociation?> Read(WhatsAppSessionService service, Transaction tx, string phone,
-            string incarnation, long revision, string client)
+            string incarnation, long revision, string client, DateTime? registrationTime = null)
         {
             if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return null;
             var reference = service._firestore.Collection(SESSIONS_COLLECTION).Document(phone);
@@ -166,8 +184,8 @@ public class WhatsAppSessionService
             if (!data.TryGetValue("Id", out var id) || !Equals(id, phone) ||
                 !data.TryGetValue("IncarnationId", out var storedIncarnation) || !Equals(storedIncarnation, incarnation) ||
                 !data.TryGetValue("Revision", out var storedRevision) || !Equals(storedRevision, revision)) return null;
-            _ = snapshot.ConvertTo<WhatsAppSession>();
-            return new ClientAssociation(tx, reference, client, revision);
+            var session = snapshot.ConvertTo<WhatsAppSession>();
+            return new ClientAssociation(tx, reference, client, revision, registrationTime, session);
         }
     }
 
@@ -175,6 +193,11 @@ public class WhatsAppSessionService
         ClientAssociation.Read(this, tx, phone, incarnation, revision, client);
 
     internal void StageClientAssociation(Transaction tx, ClientAssociation prepared) => prepared.Stage(tx);
+
+    internal Task<ClientAssociation?> ReadRegistrationAssociation(Transaction tx, string phone, string incarnation, long revision, string client, DateTime now) =>
+        ClientAssociation.Read(this, tx, phone, incarnation, revision, client, now);
+
+    internal void StageRegistrationAssociation(Transaction tx, ClientAssociation prepared) => prepared.Stage(tx);
 
     internal Task<bool> TrySaveTemporaryData(string phone, string incarnation, long revision, string key, string value)
     {
