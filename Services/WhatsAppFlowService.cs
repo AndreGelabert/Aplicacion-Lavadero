@@ -93,10 +93,8 @@ public partial class WhatsAppFlowService
                 return;
             }
 
-            // COMANDO ESPECIAL: Si el usuario escribe "REINICIAR" o "INICIO", reiniciar la sesión
-            if (messageBody.Trim().ToUpperInvariant() == "REINICIAR" || 
-                messageBody.Trim().ToUpperInvariant() == "INICIO" ||
-                messageBody.Trim().ToUpperInvariant() == "MENU")
+            // COMANDO ESPECIAL: Si el usuario escribe "INICIO" o "MENU", reiniciar al menú inicial
+            if (IsMenuCommand(messageBody))
             {
                 _logger.LogInformation("🔄 Usuario solicitó reinicio de sesión");
                 
@@ -248,8 +246,8 @@ public partial class WhatsAppFlowService
     {
         try
         {
-            // Obtener tipos de documento disponibles
-            var tiposDocumento = await _tipoDocumentoService.ObtenerTiposDocumento();
+            // Obtener tipos de documento activos con su formato
+            var tiposDocumento = await _tipoDocumentoService.ObtenerTiposDocumentoCompletos(incluirInactivos: false);
 
             if (tiposDocumento == null || !tiposDocumento.Any())
             {
@@ -261,30 +259,17 @@ public partial class WhatsAppFlowService
 
             await _sessionService.UpdateSessionState(phoneNumber, WhatsAppFlowStates.REGISTRO_TIPO_DOCUMENTO);
 
-            // Crear lista con tipos de documento
-            var options = tiposDocumento.Select(tipo => (
-                tipo,
-                tipo,
-                "Documento de identidad"
+            var options = tiposDocumento.Take(10).Select(tipo => (
+                tipo.Nombre,
+                tipo.Nombre,
+                !string.IsNullOrWhiteSpace(tipo.Formato) ? $"Formato: {tipo.Formato}" : "Documento de identidad"
             )).ToList();
 
-            if (options.Count <= 3)
-            {
-                // Usar botones si son 3 o menos
-                var buttons = options.Select(o => (o.Item1, o.Item2)).ToList();
-                await _whatsAppService.SendButtonMessage(phoneNumber,
-                    "📄 Primero, ¿qué tipo de documento tienes?",
-                    buttons);
-            }
-            else
-            {
-                // Usar lista si son más de 3
-                await _whatsAppService.SendListMessage(phoneNumber,
-                    "📄 Primero, ¿qué tipo de documento tienes?",
-                    "Ver opciones",
-                    "Tipos de documento",
-                    options);
-            }
+            await _whatsAppService.SendListMessage(phoneNumber,
+                "📄 Primero, ¿qué tipo de documento tienes?",
+                "Ver opciones",
+                "Tipos de documento",
+                options);
         }
         catch (Exception ex) when (ex is not WhatsAppOperationException)
         {
@@ -498,9 +483,9 @@ public partial class WhatsAppFlowService
 
                 default:
                     _logger.LogWarning("Unknown WhatsApp session state");
-                    await _whatsAppService.SendTextMessage(phoneNumber,
-                        "⚠️ Parece que algo salió mal.\n\n" +
-                        "Escribe *REINICIAR* para volver al inicio.");
+                    await _sessionService.UpdateSessionState(phoneNumber, WhatsAppFlowStates.INICIO);
+                    var resetSession = await _sessionService.GetOrCreateSession(phoneNumber);
+                    await HandleInitialContact(phoneNumber, resetSession);
                     break;
             }
         }
@@ -515,31 +500,130 @@ public partial class WhatsAppFlowService
     // MÉTODOS AUXILIARES DE VALIDACIÓN
     // ========================================================================
 
-    /// <summary>
-    /// Valida que un texto solo contenga letras y espacios, con mínimo 3 caracteres
-    /// Coincide con la validación del modelo: ^[a-zA-ZáéíóúÁÉÍÓÚñÑ\s]{3,}$
-    /// </summary>
-    private bool EsTextoValido(string texto)
+    internal static bool IsCancelCommand(string? input) =>
+        (input ?? "").Trim().ToLowerInvariant() is "cancelar" or "cancelar_operacion" or "salir";
+
+    internal static bool IsMenuCommand(string? input) =>
+        (input ?? "").Trim().ToUpperInvariant() is "INICIO" or "MENU" or "MENÚ";
+
+    private static bool HasControlOrOuterWhitespace(string? texto)
     {
-        return Regex.IsMatch(texto, @"^[a-zA-ZáéíóúÁÉÍÓÚñÑ\s]{3,}$");
+        if (string.IsNullOrWhiteSpace(texto)) return true;
+        if (texto.Contains('\n') || texto.Contains('\r') || texto.Contains('\t')) return true;
+        return false;
     }
 
     /// <summary>
-    /// Valida formato de email según el modelo:
-    /// ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]{3,}\.[a-zA-Z]{2,}$
+    /// Valida nombres y apellidos: solo letras (con acentos, ñ, ü) y espacios simples entre palabras, mínimo 3 letras.
     /// </summary>
-    private bool EsEmailValido(string email)
+    internal static bool EsTextoValido(string texto)
     {
-        // Usar solo regex para validar, coincide con la validación del modelo
-        return Regex.IsMatch(email, @"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]{3,}\.[a-zA-Z]{2,}$");
+        if (HasControlOrOuterWhitespace(texto)) return false;
+        var trimmed = texto.Trim();
+        if (trimmed.Length > 80 || IsCancelCommand(trimmed) || IsMenuCommand(trimmed)) return false;
+        if (!Regex.IsMatch(trimmed, @"^[a-zA-ZáéíóúÁÉÍÓÚüÜñÑ]+(?: [a-zA-ZáéíóúÁÉÍÓÚüÜñÑ]+)*$")) return false;
+        return trimmed.Count(char.IsLetter) >= 3;
+    }
+
+    /// <summary>
+    /// Valida color de vehículo: solo letras (con acentos, ñ, ü) y espacios simples entre palabras, mínimo 3 letras.
+    /// </summary>
+    internal static bool EsColorVehiculoValido(string texto)
+    {
+        if (HasControlOrOuterWhitespace(texto)) return false;
+        var trimmed = texto.Trim();
+        if (trimmed.Length > 40 || IsCancelCommand(trimmed) || IsMenuCommand(trimmed)) return false;
+        if (!Regex.IsMatch(trimmed, @"^[a-zA-ZáéíóúÁÉÍÓÚüÜñÑ]+(?: [a-zA-ZáéíóúÁÉÍÓÚüÜñÑ]+)*$")) return false;
+        return trimmed.Count(char.IsLetter) >= 3;
+    }
+
+    /// <summary>
+    /// Valida marca de vehículo manual: alfanumérico con acentos, espacios simples o guiones; sin emojis ni símbolos raros.
+    /// </summary>
+    internal static bool EsMarcaVehiculoValida(string texto)
+    {
+        if (HasControlOrOuterWhitespace(texto)) return false;
+        var trimmed = texto.Trim();
+        if (trimmed.Length > 50 || IsCancelCommand(trimmed) || IsMenuCommand(trimmed)) return false;
+        if (!Regex.IsMatch(trimmed, @"^[a-zA-ZáéíóúÁÉÍÓÚüÜñÑ0-9]+(?:[ -][a-zA-ZáéíóúÁÉÍÓÚüÜñÑ0-9]+)*$")) return false;
+        return trimmed.Count(char.IsLetterOrDigit) >= 2;
+    }
+
+    /// <summary>
+    /// Valida modelo de vehículo (alta manual y edición): alfanumérico con acentos, espacios simples, puntos o guiones; sin emojis ni símbolos raros.
+    /// </summary>
+    internal static bool EsModeloVehiculoValido(string texto)
+    {
+        if (HasControlOrOuterWhitespace(texto)) return false;
+        var trimmed = texto.Trim();
+        if (trimmed.Length > 60 || IsCancelCommand(trimmed) || IsMenuCommand(trimmed)) return false;
+        if (!Regex.IsMatch(trimmed, @"^[a-zA-ZáéíóúÁÉÍÓÚüÜñÑ0-9]+(?:[ .-][a-zA-ZáéíóúÁÉÍÓÚüÜñÑ0-9]+)*$")) return false;
+        return trimmed.Count(char.IsLetterOrDigit) >= 2;
+    }
+
+    /// <summary>
+    /// Valida formato de email sin espacios ni emojis.
+    /// </summary>
+    internal static bool EsEmailValido(string email)
+    {
+        if (HasControlOrOuterWhitespace(email)) return false;
+        var trimmed = email.Trim();
+        if (trimmed.Any(char.IsWhiteSpace)) return false;
+        return Regex.IsMatch(trimmed, @"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]{3,}\.[a-zA-Z]{2,}$");
     }
 
     /// <summary>
     /// Valida que un texto solo contenga números
     /// </summary>
-    private bool EsNumeroValido(string texto)
+    private static bool EsNumeroValido(string texto)
     {
-        return Regex.IsMatch(texto, @"^\d+$");
+        return !string.IsNullOrEmpty(texto) && Regex.IsMatch(texto, @"^\d+$");
+    }
+
+    internal static bool EsDocumentoValido(string valor, string? formato)
+    {
+        if (string.IsNullOrWhiteSpace(valor) || valor.Any(char.IsWhiteSpace)) return false;
+        if (!string.IsNullOrWhiteSpace(formato) && Regex.IsMatch(formato.Trim(), @"^[nl.\-]{3,}$"))
+        {
+            var pattern = new TipoDocumento { Id = "", Nombre = "", Formato = formato.Trim() }.ObtenerRegexPattern();
+            return Regex.IsMatch(valor, pattern);
+        }
+        return EsNumeroValido(valor);
+    }
+
+    internal static string FormatearEjemploDocumento(string formato)
+    {
+        var sb = new System.Text.StringBuilder(formato.Length);
+        var digitIndex = 1;
+        var letterIndex = 0;
+        foreach (var ch in formato)
+        {
+            if (ch == 'n')
+            {
+                sb.Append((char)('0' + (digitIndex % 10)));
+                digitIndex++;
+            }
+            else if (ch == 'l')
+            {
+                sb.Append((char)('A' + (letterIndex % 26)));
+                letterIndex++;
+            }
+            else
+            {
+                sb.Append(ch);
+            }
+        }
+        return sb.ToString();
+    }
+
+    internal static string FormatearDescripcionFormatoDocumento(string? formato)
+    {
+        if (!string.IsNullOrWhiteSpace(formato) && Regex.IsMatch(formato.Trim(), @"^[nl.\-]{3,}$"))
+        {
+            var clean = formato.Trim();
+            return $"formato {clean} (ej: {FormatearEjemploDocumento(clean)})";
+        }
+        return "solo números";
     }
 
     /// <summary>

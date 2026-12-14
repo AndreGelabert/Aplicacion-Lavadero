@@ -104,6 +104,9 @@ public partial class WhatsAppFlowService
         });
     }
 
+    private static OutboxReply BuildCancelablePromptReply(string phone, string text) =>
+        OutboxReply.FromInteractive(BuildButtonsPayload(phone, text, [("cancelar_operacion", "❌ Cancelar")]));
+
     private static WhatsAppOutboxPersistence.PreparedInteractivePayload BuildClientMenuPayload(string phone, string bodyText)
     {
         var options = new List<(string id, string title, string description)>
@@ -190,7 +193,8 @@ public partial class WhatsAppFlowService
             }
 
             // 2. Atomic business-mutating consumers
-            if (session != null && !string.IsNullOrEmpty(incarnation))
+            if (session != null && !string.IsNullOrEmpty(incarnation) &&
+                !IsCancelCommand(messageBody) && !IsMenuCommand(messageBody))
             {
                 var upper = messageBody.Trim().ToUpperInvariant();
                 var isYes = upper is "SI" or "SÍ" or "S";
@@ -442,25 +446,30 @@ public partial class WhatsAppFlowService
         var upper = trimmed.ToUpperInvariant();
         var lower = trimmed.ToLowerInvariant();
 
-        if (session == null || session.CurrentState == WhatsAppFlowStates.INICIO ||
-            upper is "REINICIAR" or "INICIO" or "MENU")
+        if (session == null || session.CurrentState == WhatsAppFlowStates.INICIO || IsMenuCommand(trimmed))
         {
             return await BuildInitialContactPlanAsync(phone);
+        }
+
+        if (IsCancelCommand(trimmed) &&
+            session.CurrentState is not (WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO or WhatsAppFlowStates.MENU_TURNOS or WhatsAppFlowStates.MENU_VEHICULOS))
+        {
+            return await BuildCancelActiveOperationPlanAsync(phone, session);
         }
 
         switch (session.CurrentState)
         {
             // ========== REGISTRO DE CLIENTE ==========
             case WhatsAppFlowStates.REGISTRO_TIPO_DOCUMENTO:
-                return await BuildRegistroTipoDocumentoPlanAsync(trimmed);
+                return await BuildRegistroTipoDocumentoPlanAsync(phone, trimmed);
             case WhatsAppFlowStates.REGISTRO_NUM_DOCUMENTO:
-                return await BuildRegistroNumDocumentoPlanAsync(session, trimmed);
+                return await BuildRegistroNumDocumentoPlanAsync(phone, session, trimmed);
             case WhatsAppFlowStates.REGISTRO_NOMBRE:
-                return BuildRegistroNombrePlan(trimmed);
+                return BuildRegistroNombrePlan(phone, trimmed);
             case WhatsAppFlowStates.REGISTRO_APELLIDO:
-                return BuildRegistroApellidoPlan(trimmed);
+                return BuildRegistroApellidoPlan(phone, trimmed);
             case WhatsAppFlowStates.REGISTRO_EMAIL:
-                return BuildRegistroEmailPlan(trimmed);
+                return BuildRegistroEmailPlan(phone, trimmed);
             case WhatsAppFlowStates.REGISTRO_PREFERENCIAS:
                 return BuildRegistroPreferenciasPlan(phone, session, trimmed);
             case WhatsAppFlowStates.REGISTRO_CONFIRMACION:
@@ -484,13 +493,13 @@ public partial class WhatsAppFlowService
             case WhatsAppFlowStates.EDITAR_PREFERENCIAS:
                 return new DurableStepPlan(null, OutboxReply.FromText("⚠️ Opción no válida. Elige solo email, solo WhatsApp o ambos."));
             case WhatsAppFlowStates.EDITAR_NOMBRE:
-                return await BuildEditarTextoPlanAsync(session, trimmed, "Nombre", "nuevo_nombre", "nombre_anterior",
-                    "❌ El nombre solo debe contener letras. Por favor, inténtalo nuevamente:");
+                return await BuildEditarTextoPlanAsync(phone, session, trimmed, "Nombre", "nuevo_nombre", "nombre_anterior",
+                    "❌ El nombre debe tener al menos 3 letras (solo letras y acentos, sin emojis ni símbolos raros). Intenta nuevamente:");
             case WhatsAppFlowStates.EDITAR_APELLIDO:
-                return await BuildEditarTextoPlanAsync(session, trimmed, "Apellido", "nuevo_apellido", "apellido_anterior",
-                    "❌ El apellido solo debe contener letras. Por favor, inténtalo nuevamente:");
+                return await BuildEditarTextoPlanAsync(phone, session, trimmed, "Apellido", "nuevo_apellido", "apellido_anterior",
+                    "❌ El apellido debe tener al menos 3 letras (solo letras y acentos, sin emojis ni símbolos raros). Intenta nuevamente:");
             case WhatsAppFlowStates.EDITAR_EMAIL:
-                return await BuildEditarEmailPlanAsync(session, trimmed);
+                return await BuildEditarEmailPlanAsync(phone, session, trimmed);
             case WhatsAppFlowStates.CONFIRMAR_EDICION:
                 return await BuildConfirmarEdicionFallbackPlanAsync(phone, session, upper);
 
@@ -500,9 +509,11 @@ public partial class WhatsAppFlowService
             case WhatsAppFlowStates.MODIFICAR_VEHICULO_MENU:
                 return await BuildMenuModificarVehiculoPlanAsync(phone, session, lower);
             case WhatsAppFlowStates.MODIFICAR_VEHICULO_MODELO:
-                return new DurableStepPlan(null, OutboxReply.FromText("❌ El modelo no puede estar vacío. Intenta nuevamente:"));
+                return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
+                    "❌ El modelo debe tener al menos 2 caracteres alfanuméricos, sin emojis ni símbolos raros (ej: Corolla, 208, C-HR).\n\nIntenta nuevamente:"));
             case WhatsAppFlowStates.MODIFICAR_VEHICULO_COLOR:
-                return new DurableStepPlan(null, OutboxReply.FromText("❌ El color no puede estar vacío. Intenta nuevamente:"));
+                return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
+                    "❌ El color debe tener al menos 3 letras, sin emojis, números ni caracteres especiales (ej: Rojo, Gris Plata).\n\nIntenta nuevamente:"));
             case WhatsAppFlowStates.CONFIRMAR_ELIMINAR_VEHICULO:
                 return await BuildConfirmarEliminarVehiculoFallbackPlanAsync(phone, session, upper);
             case WhatsAppFlowStates.CONFIRMAR_REGENERAR_CLAVE:
@@ -512,7 +523,7 @@ public partial class WhatsAppFlowService
 
             // ========== ALTA Y ASOCIACIÓN DE VEHÍCULOS ==========
             case WhatsAppFlowStates.VEHICULO_TIPO:
-                return await BuildVehiculoTipoPlanAsync(trimmed);
+                return await BuildVehiculoTipoPlanAsync(phone, trimmed);
             case WhatsAppFlowStates.VEHICULO_PATENTE:
                 return await BuildVehiculoPatentePlanAsync(phone, session, upper);
             case WhatsAppFlowStates.VEHICULO_MARCA:
@@ -527,7 +538,7 @@ public partial class WhatsAppFlowService
             case WhatsAppFlowStates.VEHICULO_CONFIRMACION:
                 return await BuildVehiculoConfirmacionFallbackPlanAsync(phone, session, upper);
             case WhatsAppFlowStates.ASOCIAR_VEHICULO_PATENTE:
-                return await BuildAsociarVehiculoPatentePlanAsync(session, upper);
+                return await BuildAsociarVehiculoPatentePlanAsync(phone, session, upper);
             case WhatsAppFlowStates.ASOCIAR_VEHICULO_CLAVE:
                 return await BuildAsociarVehiculoClavePlanAsync(phone, session, upper);
             case WhatsAppFlowStates.ASOCIAR_VEHICULO_CONFIRMACION:
@@ -558,8 +569,87 @@ public partial class WhatsAppFlowService
                 return await BuildReservaConfirmarFallbackPlanAsync(phone, session, messageBody);
 
             default:
-                return new DurableStepPlan(null, OutboxReply.FromText("⚠️ Parece que algo salió mal.\n\nEscribe *REINICIAR* para volver al inicio."));
+                return await BuildInitialContactPlanAsync(phone);
         }
+    }
+
+    private async Task<DurableStepPlan> BuildCancelActiveOperationPlanAsync(string phone, WhatsAppSession session)
+    {
+        var state = session.CurrentState ?? "";
+        if (state.StartsWith("REGISTRO_", StringComparison.Ordinal))
+        {
+            return new DurableStepPlan(
+                new WhatsAppSessionService.SessionMutationSpec { DeleteSession = true },
+                OutboxReply.FromText("❌ Registro cancelado.\n\nCuando quieras registrarte nuevamente, envía cualquier mensaje."));
+        }
+
+        if (EsRegistroInicial(session) &&
+            (state.StartsWith("VEHICULO_", StringComparison.Ordinal) || state.StartsWith("ASOCIAR_VEHICULO_", StringComparison.Ordinal)))
+        {
+            var nombre = session.TemporaryData.GetValueOrDefault("Nombre", "");
+            var options = new List<(string, string, string)>
+            {
+                ("crear_vehiculo", "🚗 Registrar nuevo vehículo", "Registra un vehículo propio"),
+                ("asociar_vehiculo", "🔗 Asociar vehículo existente", "Vincula un vehículo compartido"),
+                ("cancelar_operacion", "❌ Cancelar registro", "Salir sin completar el registro")
+            };
+            return new DurableStepPlan(
+                new WhatsAppSessionService.SessionMutationSpec
+                {
+                    NewState = WhatsAppFlowStates.REGISTRO_VEHICULO_OPCION,
+                    RemoveTempKeys = VehicleCreationTempKeys.Concat(VehicleAssociationTempKeys).ToArray()
+                },
+                OutboxReply.FromInteractive(BuildListPayload(phone,
+                    $"❌ Operación cancelada.\n\n{nombre}, ¿qué deseas hacer?",
+                    "📋 Ver opciones", "Opciones de vehículo", options)));
+        }
+
+        if (state.StartsWith("EDITAR_", StringComparison.Ordinal) ||
+            state is WhatsAppFlowStates.CONFIRMAR_EDICION or WhatsAppFlowStates.MOSTRAR_DATOS)
+        {
+            return new DurableStepPlan(
+                new WhatsAppSessionService.SessionMutationSpec
+                {
+                    NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
+                    RemoveTempKeys = ClientEditTempKeys
+                },
+                OutboxReply.FromInteractive(BuildClientMenuPayload(phone, "❌ Operación cancelada.\n\n¿Qué deseas hacer hoy?")));
+        }
+
+        if (state.StartsWith("VEHICULO_", StringComparison.Ordinal) ||
+            state.StartsWith("ASOCIAR_VEHICULO_", StringComparison.Ordinal) ||
+            state.StartsWith("MODIFICAR_VEHICULO_", StringComparison.Ordinal) ||
+            state is WhatsAppFlowStates.SELECCIONAR_VEHICULO_MODIFICAR or WhatsAppFlowStates.CONFIRMAR_ELIMINAR_VEHICULO or
+                WhatsAppFlowStates.CONFIRMAR_REGENERAR_CLAVE or WhatsAppFlowStates.MOSTRAR_CLAVE_VEHICULO)
+        {
+            var menuPlan = await BuildMostrarMenuVehiculosPlanAsync(phone, session, "❌ Operación cancelada.");
+            var removeKeys = VehicleCreationTempKeys
+                .Concat(VehicleAssociationTempKeys)
+                .Concat(["vehiculo_modificar_id", "total_vehiculos"])
+                .ToArray();
+            return menuPlan with
+            {
+                SessionMutation = new WhatsAppSessionService.SessionMutationSpec
+                {
+                    NewState = menuPlan.SessionMutation?.NewState ?? WhatsAppFlowStates.MENU_VEHICULOS,
+                    RemoveTempKeys = removeKeys
+                }
+            };
+        }
+
+        if (state.StartsWith("TURNO_", StringComparison.Ordinal))
+        {
+            return new DurableStepPlan(
+                new WhatsAppSessionService.SessionMutationSpec
+                {
+                    NewState = WhatsAppFlowStates.MENU_TURNOS,
+                    Booking = new(null, null, null, null),
+                    Cancellation = new(null, null, null, null)
+                },
+                OutboxReply.FromInteractive(BuildTurnosMenuPayload(phone, "❌ Operación cancelada.")));
+        }
+
+        return await BuildInitialContactPlanAsync(phone);
     }
 
     private async Task<DurableStepPlan> BuildInitialContactPlanAsync(string phone)
@@ -579,7 +669,9 @@ public partial class WhatsAppFlowService
                 OutboxReply.FromInteractive(BuildClientMenuPayload(phone, body)));
         }
 
-        var tiposDocumento = _tipoDocumentoService != null ? await _tipoDocumentoService.ObtenerTiposDocumento() : new List<string>();
+        var tiposDocumento = _tipoDocumentoService != null
+            ? await _tipoDocumentoService.ObtenerTiposDocumentoCompletos(incluirInactivos: false)
+            : new List<TipoDocumento>();
         if (tiposDocumento == null || !tiposDocumento.Any())
         {
             return new DurableStepPlan(null, OutboxReply.FromText(
@@ -589,38 +681,64 @@ public partial class WhatsAppFlowService
         var welcome = $"¡Hola! 👋 Bienvenido a {nombreLavadero} 🚗✨\n\n" +
                       "Para brindarte un mejor servicio, necesito registrarte.\n\n" +
                       "📄 Primero, ¿qué tipo de documento tienes?";
-        var payload = tiposDocumento.Count <= 3
-            ? BuildButtonsPayload(phone, welcome, tiposDocumento.Select(t => (t, t)).ToList())
-            : BuildListPayload(phone, welcome, "Ver opciones", "Tipos de documento",
-                tiposDocumento.Select(t => (t, t, "Documento de identidad")).ToList());
+        var payload = BuildListPayload(phone, welcome, "Ver opciones", "Tipos de documento",
+            tiposDocumento.Take(10).Select(t => (
+                t.Nombre,
+                t.Nombre,
+                !string.IsNullOrWhiteSpace(t.Formato) ? $"Formato: {t.Formato}" : "Documento de identidad")).ToList());
 
         return new DurableStepPlan(
             new WhatsAppSessionService.SessionMutationSpec { NewState = WhatsAppFlowStates.REGISTRO_TIPO_DOCUMENTO },
             OutboxReply.FromInteractive(payload));
     }
 
-    private async Task<DurableStepPlan> BuildRegistroTipoDocumentoPlanAsync(string tipoDocumento)
+    private async Task<DurableStepPlan> BuildRegistroTipoDocumentoPlanAsync(string phone, string tipoDocumento)
     {
-        var tipos = await _tipoDocumentoService.ObtenerTiposDocumento();
-        if (!tipos.Any(t => t.Equals(tipoDocumento, StringComparison.OrdinalIgnoreCase)))
-            return new DurableStepPlan(null, OutboxReply.FromText("❌ Tipo de documento no válido. Por favor, selecciona uno de los botones."));
+        var tipos = await _tipoDocumentoService.ObtenerTiposDocumentoCompletos(incluirInactivos: false);
+        var matched = tipos.FirstOrDefault(t =>
+            t.Nombre.Equals(tipoDocumento, StringComparison.OrdinalIgnoreCase) ||
+            Firebase.Utils.NombreCatalogoNormalizer.SonEquivalentes(t.Nombre, tipoDocumento));
+        if (matched == null)
+        {
+            var payload = BuildListPayload(phone,
+                "❌ Tipo de documento no válido. Por favor, selecciona uno de la lista:",
+                "Ver opciones", "Tipos de documento",
+                tipos.Take(10).Select(t => (
+                    t.Nombre,
+                    t.Nombre,
+                    !string.IsNullOrWhiteSpace(t.Formato) ? $"Formato: {t.Formato}" : "Documento de identidad")).ToList());
+            return new DurableStepPlan(null, OutboxReply.FromInteractive(payload));
+        }
 
         return new DurableStepPlan(
             new WhatsAppSessionService.SessionMutationSpec
             {
                 NewState = WhatsAppFlowStates.REGISTRO_NUM_DOCUMENTO,
-                SetTempData = new Dictionary<string, string> { ["TipoDocumento"] = tipoDocumento }
+                SetTempData = new Dictionary<string, string>
+                {
+                    ["TipoDocumento"] = matched.Nombre,
+                    ["TipoDocumentoFormato"] = matched.Formato ?? ""
+                }
             },
-            OutboxReply.FromText($"✅ Tipo de documento: {tipoDocumento}\n\n📝 Ahora, ingresa tu número de documento (solo números):"));
+            BuildCancelablePromptReply(phone,
+                $"✅ Tipo de documento: *{matched.Nombre}*\n\n📝 Ingresa tu número de documento ({FormatearDescripcionFormatoDocumento(matched.Formato)}):"));
     }
 
-    private async Task<DurableStepPlan> BuildRegistroNumDocumentoPlanAsync(WhatsAppSession session, string numeroDocumento)
+    private async Task<DurableStepPlan> BuildRegistroNumDocumentoPlanAsync(string phone, WhatsAppSession session, string numeroDocumento)
     {
-        if (!EsNumeroValido(numeroDocumento))
-            return new DurableStepPlan(null, OutboxReply.FromText("❌ El número de documento solo debe contener números. Por favor, inténtalo nuevamente:"));
-
         var tipoDoc = session.TemporaryData.GetValueOrDefault("TipoDocumento", "");
-        var existing = await _clienteService.ObtenerClientePorDocumento(tipoDoc, numeroDocumento);
+        var formato = session.TemporaryData.GetValueOrDefault("TipoDocumentoFormato", "");
+        if (string.IsNullOrWhiteSpace(formato) && _tipoDocumentoService != null && !string.IsNullOrWhiteSpace(tipoDoc))
+            formato = (await _tipoDocumentoService.ObtenerTipoDocumentoPorNombre(tipoDoc))?.Formato ?? "";
+        var normalized = formato.Contains('l') ? numeroDocumento.ToUpperInvariant() : numeroDocumento;
+
+        if (!EsDocumentoValido(normalized, formato))
+        {
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
+                $"❌ El número de documento no coincide con el formato de *{tipoDoc}*.\n\nDebe respetar: {FormatearDescripcionFormatoDocumento(formato)}\n\nIntenta nuevamente:"));
+        }
+
+        var existing = await _clienteService.ObtenerClientePorDocumento(tipoDoc, normalized);
         if (existing != null)
         {
             return new DurableStepPlan(
@@ -632,15 +750,18 @@ public partial class WhatsAppFlowService
             new WhatsAppSessionService.SessionMutationSpec
             {
                 NewState = WhatsAppFlowStates.REGISTRO_NOMBRE,
-                SetTempData = new Dictionary<string, string> { ["NumeroDocumento"] = numeroDocumento }
+                SetTempData = new Dictionary<string, string> { ["NumeroDocumento"] = normalized }
             },
-            OutboxReply.FromText("✅ Perfecto!\n\n👤 ¿Cuál es tu nombre? (solo letras y espacios):"));
+            BuildCancelablePromptReply(phone, "✅ Perfecto!\n\n👤 ¿Cuál es tu nombre? (mínimo 3 letras, solo letras y acentos; puedes escribir más de un nombre):"));
     }
 
-    private DurableStepPlan BuildRegistroNombrePlan(string nombre)
+    private DurableStepPlan BuildRegistroNombrePlan(string phone, string nombre)
     {
         if (!EsTextoValido(nombre))
-            return new DurableStepPlan(null, OutboxReply.FromText("❌ El nombre debe contener al menos 3 letras (solo letras y espacios permitidos). Por favor, inténtalo nuevamente:"));
+        {
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
+                "❌ El nombre debe tener al menos 3 letras (solo letras y acentos, sin emojis ni símbolos raros). Puedes ingresar más de un nombre.\n\nIntenta nuevamente:"));
+        }
 
         return new DurableStepPlan(
             new WhatsAppSessionService.SessionMutationSpec
@@ -648,13 +769,16 @@ public partial class WhatsAppFlowService
                 NewState = WhatsAppFlowStates.REGISTRO_APELLIDO,
                 SetTempData = new Dictionary<string, string> { ["Nombre"] = nombre }
             },
-            OutboxReply.FromText($"✅ Hola {nombre}! 👋\n\n👤 Ahora, ¿cuál es tu apellido?"));
+            BuildCancelablePromptReply(phone, $"✅ Hola {nombre}! 👋\n\n👤 Ahora, ¿cuál es tu apellido? (mínimo 3 letras, solo letras y acentos):"));
     }
 
-    private DurableStepPlan BuildRegistroApellidoPlan(string apellido)
+    private DurableStepPlan BuildRegistroApellidoPlan(string phone, string apellido)
     {
         if (!EsTextoValido(apellido))
-            return new DurableStepPlan(null, OutboxReply.FromText("❌ El apellido debe contener al menos 3 letras (solo letras y espacios permitidos). Por favor, inténtalo nuevamente:"));
+        {
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
+                "❌ El apellido debe tener al menos 3 letras (solo letras y acentos, sin emojis ni símbolos raros). Puedes ingresar más de un apellido.\n\nIntenta nuevamente:"));
+        }
 
         return new DurableStepPlan(
             new WhatsAppSessionService.SessionMutationSpec
@@ -662,15 +786,15 @@ public partial class WhatsAppFlowService
                 NewState = WhatsAppFlowStates.REGISTRO_EMAIL,
                 SetTempData = new Dictionary<string, string> { ["Apellido"] = apellido }
             },
-            OutboxReply.FromText("✅ Genial!\n\n📧 Por último, ingresa tu correo electrónico:"));
+            BuildCancelablePromptReply(phone, "✅ Genial!\n\n📧 Por último, ingresa tu correo electrónico:"));
     }
 
-    private DurableStepPlan BuildRegistroEmailPlan(string email)
+    private DurableStepPlan BuildRegistroEmailPlan(string phone, string email)
     {
         if (!EsEmailValido(email))
         {
-            return new DurableStepPlan(null, OutboxReply.FromText(
-                "❌ El formato del email no es válido.\n\nEl email debe tener:\n• Al menos 3 caracteres después del @\n• Un dominio válido (ej: .com, .ar)\n\nPor favor, inténtalo nuevamente:"));
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
+                "❌ El formato del email no es válido.\n\nEl email debe tener:\n• Sin espacios ni emojis\n• Al menos 3 caracteres después del @\n• Un dominio válido (ej: .com, .ar)\n\nPor favor, inténtalo nuevamente:"));
         }
 
         // Preserve phone formatting from session? Phone is passed in caller for interactive payload.
@@ -729,7 +853,8 @@ public partial class WhatsAppFlowService
             var options = new List<(string, string, string)>
             {
                 ("crear_vehiculo", "🚗 Registrar nuevo vehículo", "Registra un vehículo propio"),
-                ("asociar_vehiculo", "🔗 Asociar vehículo existente", "Vincula un vehículo compartido")
+                ("asociar_vehiculo", "🔗 Asociar vehículo existente", "Vincula un vehículo compartido"),
+                ("cancelar_operacion", "❌ Cancelar registro", "Salir sin completar el registro")
             };
             return new DurableStepPlan(
                 new WhatsAppSessionService.SessionMutationSpec
@@ -756,7 +881,7 @@ public partial class WhatsAppFlowService
             return await BuildIniciarRegistroVehiculoPlanAsync(phone, isInitialRegistration: true);
 
         if (lower == "asociar_vehiculo" || lower.Contains("asociar") || lower.Contains("existente"))
-            return BuildIniciarAsociacionVehiculoPlan(isInitialRegistration: true);
+            return BuildIniciarAsociacionVehiculoPlan(phone, isInitialRegistration: true);
 
         var nombre = session.TemporaryData.GetValueOrDefault("Nombre", "");
         var options = new List<(string, string, string)>
@@ -803,7 +928,7 @@ public partial class WhatsAppFlowService
 
         if (lower.Contains("ayuda") || lower == "ayuda")
         {
-            var msg = "❓ *Ayuda - Comandos disponibles:*\n\n• *MENÚ* - Volver al menú principal\n• *REINICIAR* - Reiniciar la conversación\n\n¿Necesitas ayuda adicional?";
+            var msg = "❓ *Ayuda - Comandos disponibles:*\n\n• *MENÚ* - Volver al menú principal\n• *CANCELAR* - Cancelar la operación actual\n\n¿Necesitas ayuda adicional?";
             return new DurableStepPlan(
                 new WhatsAppSessionService.SessionMutationSpec { NewState = WhatsAppFlowStates.MOSTRAR_DATOS },
                 OutboxReply.FromInteractive(BuildButtonsPayload(phone, msg,
@@ -881,7 +1006,7 @@ public partial class WhatsAppFlowService
         if (lower.Contains("agregar") || lower == "agregar_vehiculo")
             return await BuildIniciarRegistroVehiculoPlanAsync(phone, isInitialRegistration: false);
         if (lower.Contains("asociar") || lower == "asociar_vehiculo")
-            return BuildIniciarAsociacionVehiculoPlan(isInitialRegistration: false);
+            return BuildIniciarAsociacionVehiculoPlan(phone, isInitialRegistration: false);
         if (lower.Contains("modificar") || lower.Contains("editar") || lower == "modificar_vehiculo")
             return await BuildMostrarVehiculosParaModificarPlanAsync(phone, session);
         if (lower.Contains("menu") || lower.Contains("principal") || lower == "menu_principal")
@@ -974,13 +1099,13 @@ public partial class WhatsAppFlowService
     {
         if (lower.Contains("nombre") || lower == "editar_nombre")
             return new DurableStepPlan(new WhatsAppSessionService.SessionMutationSpec { NewState = WhatsAppFlowStates.EDITAR_NOMBRE },
-                OutboxReply.FromText("👤 *Cambiar nombre*\n\nIngresa tu nuevo nombre (solo letras):"));
+                BuildCancelablePromptReply(phone, "👤 *Cambiar nombre*\n\nIngresa tu nuevo nombre (mínimo 3 letras, solo letras y acentos):"));
         if (lower.Contains("apellido") || lower == "editar_apellido")
             return new DurableStepPlan(new WhatsAppSessionService.SessionMutationSpec { NewState = WhatsAppFlowStates.EDITAR_APELLIDO },
-                OutboxReply.FromText("👤 *Cambiar apellido*\n\nIngresa tu nuevo apellido (solo letras):"));
+                BuildCancelablePromptReply(phone, "👤 *Cambiar apellido*\n\nIngresa tu nuevo apellido (mínimo 3 letras, solo letras y acentos):"));
         if (lower.Contains("email") || lower == "editar_email")
             return new DurableStepPlan(new WhatsAppSessionService.SessionMutationSpec { NewState = WhatsAppFlowStates.EDITAR_EMAIL },
-                OutboxReply.FromText("📧 *Cambiar email*\n\nIngresa tu nuevo correo electrónico:"));
+                BuildCancelablePromptReply(phone, "📧 *Cambiar email*\n\nIngresa tu nuevo correo electrónico:"));
         if (lower.Contains("prefer") || lower.Contains("notificacion") || lower == "editar_preferencias")
         {
             var cliente = !string.IsNullOrEmpty(session.ClienteId) ? await _clienteService.ObtenerCliente(session.ClienteId) : null;
@@ -995,10 +1120,10 @@ public partial class WhatsAppFlowService
     }
 
     private async Task<DurableStepPlan> BuildEditarTextoPlanAsync(
-        WhatsAppSession session, string nuevoValor, string campo, string keyNuevo, string keyAnterior, string invalidMsg)
+        string phone, WhatsAppSession session, string nuevoValor, string campo, string keyNuevo, string keyAnterior, string invalidMsg)
     {
         if (!EsTextoValido(nuevoValor))
-            return new DurableStepPlan(null, OutboxReply.FromText(invalidMsg));
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone, invalidMsg));
         var cliente = !string.IsNullOrEmpty(session.ClienteId) ? await _clienteService.ObtenerCliente(session.ClienteId) : null;
         if (cliente == null)
             return new DurableStepPlan(null, OutboxReply.FromText("❌ Error al obtener tus datos."));
@@ -1017,10 +1142,10 @@ public partial class WhatsAppFlowService
             OutboxReply.FromText($"✅ *Confirmar cambio*\n\n{campo} actual: {anterior}\n{campo} nuevo: {nuevoValor}\n\n¿Confirmas el cambio?\n\nResponde *SÍ* para confirmar o *NO* para cancelar."));
     }
 
-    private async Task<DurableStepPlan> BuildEditarEmailPlanAsync(WhatsAppSession session, string nuevoEmail)
+    private async Task<DurableStepPlan> BuildEditarEmailPlanAsync(string phone, WhatsAppSession session, string nuevoEmail)
     {
         if (!EsEmailValido(nuevoEmail))
-            return new DurableStepPlan(null, OutboxReply.FromText("❌ El formato del email no es válido. Por favor, inténtalo nuevamente:"));
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone, "❌ El formato del email no es válido (sin espacios ni emojis). Por favor, inténtalo nuevamente:"));
         var cliente = !string.IsNullOrEmpty(session.ClienteId) ? await _clienteService.ObtenerCliente(session.ClienteId) : null;
         if (cliente == null)
             return new DurableStepPlan(null, OutboxReply.FromText("❌ Error al obtener tus datos."));
@@ -1085,16 +1210,16 @@ public partial class WhatsAppFlowService
                 NewState = WhatsAppFlowStates.SELECCIONAR_VEHICULO_MODIFICAR,
                 SetTempData = temp
             },
-            OutboxReply.FromText(mensaje));
+            BuildCancelablePromptReply(phone, mensaje));
     }
 
     private async Task<DurableStepPlan> BuildSeleccionVehiculoModificarPlanAsync(string phone, WhatsAppSession session, string trimmed)
     {
         if (!int.TryParse(trimmed, out var numero))
-            return new DurableStepPlan(null, OutboxReply.FromText("❌ Por favor, ingresa un número válido."));
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone, "❌ Por favor, ingresa un número válido:"));
         var total = int.TryParse(session.TemporaryData.GetValueOrDefault("total_vehiculos", "0"), out var t) ? t : 0;
         if (numero < 1 || numero > total)
-            return new DurableStepPlan(null, OutboxReply.FromText($"❌ Número inválido. Por favor, ingresa un número entre 1 y {total}."));
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone, $"❌ Número inválido. Por favor, ingresa un número entre 1 y {total}:"));
         var vehiculoId = session.TemporaryData.GetValueOrDefault($"vehiculo_{numero}_id", "");
         if (string.IsNullOrEmpty(vehiculoId))
             return new DurableStepPlan(null, OutboxReply.FromText("❌ Error al obtener el vehículo. Intenta nuevamente."));
@@ -1121,6 +1246,7 @@ public partial class WhatsAppFlowService
         };
         if (esDuenoPrincipal) options.Add(("generar_clave", "🔑 Nueva clave", "Reemplazar una clave perdida"));
         options.Add(("desvincular_vehiculo", "🔗 Desvincular", "Quitar de mi cuenta"));
+        options.Add(("cancelar_operacion", "⬅️ Volver", "Volver al menú de vehículos"));
 
         return new DurableStepPlan(
             new WhatsAppSessionService.SessionMutationSpec
@@ -1137,7 +1263,7 @@ public partial class WhatsAppFlowService
         {
             return new DurableStepPlan(
                 new WhatsAppSessionService.SessionMutationSpec { NewState = WhatsAppFlowStates.MODIFICAR_VEHICULO_COLOR },
-                OutboxReply.FromText("🎨 *Cambiar color*\n\nIngresa el nuevo color del vehículo:"));
+                BuildCancelablePromptReply(phone, "🎨 *Cambiar color*\n\nIngresa el nuevo color del vehículo (solo letras y acentos, mínimo 3 letras):"));
         }
         if (lower.Contains("clave") || lower == "generar_clave")
             return await BuildMostrarConfirmacionRegenerarClavePlanAsync(phone, session);
@@ -1258,7 +1384,7 @@ public partial class WhatsAppFlowService
             OutboxReply.FromInteractive(payload));
     }
 
-    private async Task<DurableStepPlan> BuildVehiculoTipoPlanAsync(string tipoVehiculo)
+    private async Task<DurableStepPlan> BuildVehiculoTipoPlanAsync(string phone, string tipoVehiculo)
     {
         var tipos = await _tipoVehiculoService.ObtenerTiposVehiculos();
         if (!tipos.Any(t => t.Equals(tipoVehiculo, StringComparison.OrdinalIgnoreCase)))
@@ -1270,20 +1396,20 @@ public partial class WhatsAppFlowService
                 NewState = WhatsAppFlowStates.VEHICULO_PATENTE,
                 SetTempData = new Dictionary<string, string> { ["VehiculoTipo"] = tipoVehiculo }
             },
-            OutboxReply.FromText($"✅ Tipo: {tipoVehiculo}\n\n🔢 Ahora, ingresa la *patente* del vehículo:"));
+            BuildCancelablePromptReply(phone, $"✅ Tipo: {tipoVehiculo}\n\n🔢 Ahora, ingresa la *patente* del vehículo:"));
     }
 
     private async Task<DurableStepPlan> BuildVehiculoPatentePlanAsync(string phone, WhatsAppSession session, string patente)
     {
         if (!EsPatenteValida(patente))
         {
-            return new DurableStepPlan(null, OutboxReply.FromText(
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
                 "❌ La patente no es válida.\n\nLa patente debe:\n• Contener letras y números\n• Tener al menos 5 caracteres\n• Solo puede incluir letras, números, espacios y guiones\n\nEjemplos válidos: ABC123, AB 123 CD, AA-123-BB\n\nPor favor, inténtalo nuevamente:"));
         }
 
         var vehiculoExistente = await _vehiculoService.ObtenerVehiculoPorPatente(patente);
         if (vehiculoExistente != null && !VehiculoService.EsHuerfanoReclamable(vehiculoExistente))
-            return await BuildAsociarVehiculoPatentePlanAsync(session, patente);
+            return await BuildAsociarVehiculoPatentePlanAsync(phone, session, patente);
 
         var tipo = session.TemporaryData.GetValueOrDefault("VehiculoTipo", "Automóvil");
         var marcas = await _carQueryService.GetMarcasPorTipoAsync(tipo);
@@ -1301,7 +1427,7 @@ public partial class WhatsAppFlowService
                     NewState = WhatsAppFlowStates.VEHICULO_MARCA,
                     SetTempData = temp
                 },
-                OutboxReply.FromText($"✅ Patente: {patente}\n\n🏷️ ¿Cuál es la *marca* del vehículo? (ej: Toyota, Ford, etc.)"));
+                BuildCancelablePromptReply(phone, $"✅ Patente: {patente}\n\n🏷️ ¿Cuál es la *marca* del vehículo? (ej: Toyota, Ford, etc.)"));
         }
 
         var populares = ObtenerMarcasPopulares(marcas);
@@ -1481,11 +1607,14 @@ public partial class WhatsAppFlowService
     private static DurableStepPlan BuildRequestManualConfirmationPlan(string phone, string candidate, bool isBrand)
     {
         var inputState = isBrand ? WhatsAppFlowStates.VEHICULO_MARCA : WhatsAppFlowStates.VEHICULO_MODELO;
-        if (string.IsNullOrWhiteSpace(candidate) || candidate.Length > 100)
+        var isValid = isBrand ? EsMarcaVehiculoValida(candidate) : EsModeloVehiculoValido(candidate);
+        if (!isValid || candidate.Length > 100)
         {
             return new DurableStepPlan(
                 new WhatsAppSessionService.SessionMutationSpec { NewState = inputState },
-                OutboxReply.FromText("Escribe un nombre de hasta 100 caracteres."));
+                BuildCancelablePromptReply(phone, isBrand
+                    ? "❌ La marca debe tener al menos 2 caracteres alfanuméricos, sin emojis ni símbolos raros (ej: Toyota, Mercedes-Benz).\n\nIntenta nuevamente:"
+                    : "❌ El modelo debe tener al menos 2 caracteres alfanuméricos, sin emojis ni símbolos raros (ej: Corolla, 208, C-HR).\n\nIntenta nuevamente:"));
         }
         return new DurableStepPlan(
             new WhatsAppSessionService.SessionMutationSpec
@@ -1538,7 +1667,10 @@ public partial class WhatsAppFlowService
         }
         else
         {
-            colorNombre = color;
+            if (!EsColorVehiculoValido(color))
+                return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
+                    "❌ El color debe tener al menos 3 letras, sin emojis, números ni caracteres especiales (ej: Rojo, Gris Plata).\n\nIntenta nuevamente:"));
+            colorNombre = color.Trim();
         }
 
         var patente = session.TemporaryData.GetValueOrDefault("VehiculoPatente", "");
@@ -1598,7 +1730,7 @@ public partial class WhatsAppFlowService
         return new DurableStepPlan(null, OutboxReply.FromText("⚠️ Por favor, responde *SÍ* para confirmar o *NO* para cancelar."));
     }
 
-    private static DurableStepPlan BuildIniciarAsociacionVehiculoPlan(bool isInitialRegistration)
+    private static DurableStepPlan BuildIniciarAsociacionVehiculoPlan(string phone, bool isInitialRegistration)
     {
         return new DurableStepPlan(
             new WhatsAppSessionService.SessionMutationSpec
@@ -1606,16 +1738,17 @@ public partial class WhatsAppFlowService
                 NewState = WhatsAppFlowStates.ASOCIAR_VEHICULO_PATENTE,
                 SetTempData = isInitialRegistration ? new Dictionary<string, string> { ["RegistroInicial"] = "true" } : null
             },
-            OutboxReply.FromText("🔗 *Asociar vehículo existente*\n\n" +
-                                 "Necesitarás:\n• La *patente* del vehículo\n• La *clave de asociación* que te proporcionó el dueño\n\n" +
-                                 "📝 Por favor, ingresa la *patente* del vehículo:"));
+            BuildCancelablePromptReply(phone,
+                "🔗 *Asociar vehículo existente*\n\n" +
+                "Necesitarás:\n• La *patente* del vehículo\n• La *clave de asociación* que te proporcionó el dueño\n\n" +
+                "📝 Por favor, ingresa la *patente* del vehículo:"));
     }
 
-    private async Task<DurableStepPlan> BuildAsociarVehiculoPatentePlanAsync(WhatsAppSession session, string patente)
+    private async Task<DurableStepPlan> BuildAsociarVehiculoPatentePlanAsync(string phone, WhatsAppSession session, string patente)
     {
         if (!EsPatenteValida(patente))
         {
-            return new DurableStepPlan(null, OutboxReply.FromText(
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
                 "❌ La patente no es válida.\n\nLa patente debe:\n• Contener letras y números\n• Tener al menos 5 caracteres\n• Solo puede incluir letras, números, espacios y guiones\n\nEjemplos válidos: ABC123, AB 123 CD, AA-123-BB\n\nPor favor, inténtalo nuevamente:"));
         }
 
@@ -1639,21 +1772,21 @@ public partial class WhatsAppFlowService
 
         if (vehiculo == null || vehiculo.Estado != "Activo")
         {
-            return new DurableStepPlan(null, OutboxReply.FromText(
-                $"❌ No se encontró un vehículo activo con la patente *{patente}*.\n\nVerifica la patente e intenta nuevamente, o escribe *MENU* para volver al menú."));
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
+                $"❌ No se encontró un vehículo activo con la patente *{patente}*.\n\nVerifica la patente e intenta nuevamente, o toca *❌ Cancelar*."));
         }
 
         if (string.IsNullOrEmpty(vehiculo.ClaveAsociacionHash))
         {
-            return new DurableStepPlan(null, OutboxReply.FromText(
-                $"⚠️ El vehículo con patente *{patente}* no tiene habilitada la asociación.\n\nEl dueño del vehículo debe solicitar una nueva clave de asociación.\n\nEscribe *MENU* para volver al menú."));
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone,
+                $"⚠️ El vehículo con patente *{patente}* no tiene habilitada la asociación.\n\nEl dueño del vehículo debe solicitar una nueva clave de asociación.\n\nIngresa otra patente o toca *❌ Cancelar*."));
         }
 
         if (!EsRegistroInicial(session) && !string.IsNullOrEmpty(session.ClienteId))
         {
             var yaAsociado = vehiculo.ClienteId == session.ClienteId || (vehiculo.ClientesIds?.Contains(session.ClienteId) ?? false);
             if (yaAsociado)
-                return new DurableStepPlan(null, OutboxReply.FromText($"⚠️ Ya estás asociado al vehículo *{patente}*.\n\nEscribe *MENU* para volver al menú."));
+                return new DurableStepPlan(null, BuildCancelablePromptReply(phone, $"⚠️ Ya estás asociado al vehículo *{patente}*.\n\nIngresa otra patente o toca *❌ Cancelar*."));
         }
 
         return new DurableStepPlan(
@@ -1668,7 +1801,8 @@ public partial class WhatsAppFlowService
                     ["AsociarVehiculoInfo"] = $"{vehiculo.Marca} {vehiculo.Modelo} - {vehiculo.Color}"
                 }
             },
-            OutboxReply.FromText($"✅ Vehículo encontrado:\n\n🚗 *{patente}*\n   {vehiculo.Marca} {vehiculo.Modelo} - {vehiculo.Color}\n\n🔑 Ahora, ingresa la *clave de asociación* (formato: XXXX-XXXX):"));
+            BuildCancelablePromptReply(phone,
+                $"✅ Vehículo encontrado:\n\n🚗 *{patente}*\n   {vehiculo.Marca} {vehiculo.Modelo} - {vehiculo.Color}\n\n🔑 Ahora, ingresa la *clave de asociación* (formato: XXXX-XXXX):"));
     }
 
     private async Task<DurableStepPlan> BuildAsociarVehiculoClavePlanAsync(string phone, WhatsAppSession session, string claveIngresada)
@@ -1693,7 +1827,7 @@ public partial class WhatsAppFlowService
         }
 
         if (!VehiculoService.ValidarClaveAsociacion(claveIngresada, vehiculo.ClaveAsociacionHash ?? ""))
-            return new DurableStepPlan(null, OutboxReply.FromText("❌ La clave de asociación es incorrecta.\n\nVerifica la clave e intenta nuevamente, o escribe *MENU* para cancelar:"));
+            return new DurableStepPlan(null, BuildCancelablePromptReply(phone, "❌ La clave de asociación es incorrecta.\n\nVerifica la clave e intenta nuevamente, o toca *❌ Cancelar*:"));
 
         return new DurableStepPlan(
             new WhatsAppSessionService.SessionMutationSpec
@@ -2017,7 +2151,7 @@ public partial class WhatsAppFlowService
                     NewState = "TURNO_RESERVA_FECHA",
                     Booking = new(null, JsonSerializer.Serialize(draft), null, null)
                 },
-                OutboxReply.FromText("Indica la fecha y hora deseadas en horario de Buenos Aires (DD/MM/AAAA HH:MM). La disponibilidad se verificará al reservar."));
+                BuildCancelablePromptReply(phone, "Indica la fecha y hora deseadas en horario de Buenos Aires (DD/MM/AAAA HH:MM). La disponibilidad se verificará al reservar."));
         }
         if (opcion is "mod_cancelar" or "cancelar")
         {

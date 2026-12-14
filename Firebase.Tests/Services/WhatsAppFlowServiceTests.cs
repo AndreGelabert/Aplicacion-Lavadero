@@ -550,24 +550,18 @@ namespace Firebase.Tests.Services
         /// Verifica el reconocimiento de comandos de reinicio.
         /// </summary>
         [Theory]
-        [InlineData("REINICIAR", true)]
-        [InlineData("reiniciar", true)]
+        [InlineData("REINICIAR", false)]
+        [InlineData("reiniciar", false)]
         [InlineData("INICIO", true)]
         [InlineData("inicio", true)]
         [InlineData("MENU", true)]
         [InlineData("menu", true)]
+        [InlineData("MENÚ", true)]
         [InlineData("Hola", false)]
         [InlineData("123", false)]
         public void SpecialCommands_ShouldBeRecognized(string input, bool isSpecialCommand)
         {
-            // Arrange
-            var specialCommands = new[] { "REINICIAR", "INICIO", "MENU" };
-
-            // Act
-            var isRecognized = specialCommands.Contains(input.Trim().ToUpperInvariant());
-
-            // Assert
-            Assert.Equal(isSpecialCommand, isRecognized);
+            Assert.Equal(isSpecialCommand, Firebase.Services.WhatsAppFlowService.IsMenuCommand(input));
         }
 
         #endregion

@@ -142,22 +142,26 @@ public partial class WhatsAppFlowService
     {
         var tipoDocumento = input.Trim();
 
-        // Validar que el tipo de documento exists
-        var tiposDocumento = await _tipoDocumentoService.ObtenerTiposDocumento();
-        if (!tiposDocumento.Any(t => t.Equals(tipoDocumento, StringComparison.OrdinalIgnoreCase)))
+        // Validar que el tipo de documento exista activo
+        var tiposDocumento = await _tipoDocumentoService.ObtenerTiposDocumentoCompletos(incluirInactivos: false);
+        var matched = tiposDocumento.FirstOrDefault(t =>
+            t.Nombre.Equals(tipoDocumento, StringComparison.OrdinalIgnoreCase) ||
+            Firebase.Utils.NombreCatalogoNormalizer.SonEquivalentes(t.Nombre, tipoDocumento));
+        if (matched == null)
         {
             await _whatsAppService.SendTextMessage(phoneNumber,
-                "❌ Tipo de documento no válido. Por favor, selecciona uno de los botones.");
+                "❌ Tipo de documento no válido. Por favor, selecciona uno de la lista.");
             return;
         }
 
-        // Guardar tipo de documento
-        await _sessionService.SaveTemporaryData(phoneNumber, "TipoDocumento", tipoDocumento);
+        // Guardar tipo de documento y su formato
+        await _sessionService.SaveTemporaryData(phoneNumber, "TipoDocumento", matched.Nombre);
+        await _sessionService.SaveTemporaryData(phoneNumber, "TipoDocumentoFormato", matched.Formato ?? "");
         await _sessionService.UpdateSessionState(phoneNumber, WhatsAppFlowStates.REGISTRO_NUM_DOCUMENTO);
 
         await _whatsAppService.SendTextMessage(phoneNumber,
-            $"✅ Tipo de documento: {tipoDocumento}\n\n" +
-            $"📝 Ahora, ingresa tu número de documento (solo números):");
+            $"✅ Tipo de documento: *{matched.Nombre}*\n\n" +
+            $"📝 Ingresa tu número de documento ({FormatearDescripcionFormatoDocumento(matched.Formato)}):");
     }
 
     /// <summary>
@@ -166,18 +170,22 @@ public partial class WhatsAppFlowService
     private async Task HandleRegistroNumDocumento(string phoneNumber, WhatsAppSession session, string input)
     {
         var numeroDocumento = input.Trim();
+        var tipoDoc = session.TemporaryData.GetValueOrDefault("TipoDocumento", "");
+        var formato = session.TemporaryData.GetValueOrDefault("TipoDocumentoFormato", "");
+        if (string.IsNullOrWhiteSpace(formato) && !string.IsNullOrWhiteSpace(tipoDoc))
+            formato = (await _tipoDocumentoService.ObtenerTipoDocumentoPorNombre(tipoDoc))?.Formato ?? "";
+        var normalized = formato.Contains('l') ? numeroDocumento.ToUpperInvariant() : numeroDocumento;
 
-        // Validar que solo contenga números
-        if (!EsNumeroValido(numeroDocumento))
+        if (!EsDocumentoValido(normalized, formato))
         {
             await _whatsAppService.SendTextMessage(phoneNumber,
-                "❌ El número de documento solo debe contener números. Por favor, inténtalo nuevamente:");
+                $"❌ El número de documento no coincide con el formato de *{tipoDoc}*.\n\n" +
+                $"Debe respetar: {FormatearDescripcionFormatoDocumento(formato)}\n\nPor favor, inténtalo nuevamente:");
             return;
         }
 
         // Verificar si ya existe un cliente con este documento
-        var tipoDoc = session.TemporaryData.GetValueOrDefault("TipoDocumento", "");
-        var clienteExistente = await _clienteService.ObtenerClientePorDocumento(tipoDoc, numeroDocumento);
+        var clienteExistente = await _clienteService.ObtenerClientePorDocumento(tipoDoc, normalized);
 
         if (clienteExistente != null)
         {
@@ -191,12 +199,12 @@ public partial class WhatsAppFlowService
         }
 
         // Guardar número de documento
-        await _sessionService.SaveTemporaryData(phoneNumber, "NumeroDocumento", numeroDocumento);
+        await _sessionService.SaveTemporaryData(phoneNumber, "NumeroDocumento", normalized);
         await _sessionService.UpdateSessionState(phoneNumber, WhatsAppFlowStates.REGISTRO_NOMBRE);
 
         await _whatsAppService.SendTextMessage(phoneNumber,
             "✅ Perfecto!\n\n" +
-            "👤 ¿Cuál es tu nombre? (solo letras y espacios):");
+            "👤 ¿Cuál es tu nombre? (mínimo 3 letras, solo letras y acentos; puedes escribir más de un nombre):");
     }
 
     /// <summary>

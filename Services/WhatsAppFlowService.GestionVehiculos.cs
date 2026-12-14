@@ -60,6 +60,7 @@ public partial class WhatsAppFlowService
             var isColor = session.OriginalState == WhatsAppFlowStates.MODIFICAR_VEHICULO_COLOR;
             var isModel = session.OriginalState == WhatsAppFlowStates.MODIFICAR_VEHICULO_MODELO;
             if (!isColor && !isModel) return false;
+            if (isColor ? !EsColorVehiculoValido(newValue) : !EsModeloVehiculoValido(newValue)) return false;
             var vehicleId = session.Draft.GetValueOrDefault("vehiculo_modificar_id", "");
             if (string.IsNullOrWhiteSpace(vehicleId) || vehicleId.Contains('/')) return false;
             var vehicleSnap = await tx.GetSnapshotAsync(_firestore.Collection("vehiculos").Document(vehicleId));
