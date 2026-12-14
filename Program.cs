@@ -378,12 +378,13 @@ internal static class TurnoHostRegistrations
         flow.BookingSchedulerEnabled = () => provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
             .OfType<Firebase.BackgroundServices.TurnoNoShowService>().Any(service => service.ExecuteTask is { IsCompleted: false });
         return flow;
-    });
+    }).AddScoped<WhatsAppDurableWorker>();
 
     internal static void AddBackgroundServices(IServiceCollection services)
     {
         services.AddHostedService<Firebase.BackgroundServices.WhatsAppSessionCleanupService>();
         services.AddHostedService<Firebase.BackgroundServices.TurnoNoShowService>();
         services.AddHostedService<Firebase.BackgroundServices.ActualizacionPrecioBackgroundService>();
+        services.AddHostedService<Firebase.BackgroundServices.WhatsAppDurableHost>();
     }
 }

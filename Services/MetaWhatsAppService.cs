@@ -14,6 +14,7 @@ public class MetaWhatsAppService
     private readonly WhatsAppSettings _settings;
     private readonly ILogger<MetaWhatsAppService> _logger;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    internal string AccountId => _settings.PhoneNumberId;
 
     public MetaWhatsAppService(HttpClient httpClient, IOptions<WhatsAppSettings> settings, ILogger<MetaWhatsAppService> logger)
     {

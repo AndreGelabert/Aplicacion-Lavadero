@@ -1,8 +1,10 @@
 ﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Firebase.Models;
 using Firebase.Models.WhatsApp;
 using Firebase.Services;
+using Google.Cloud.Firestore;
 using System.Text.Json;
 using System.Security.Cryptography;
 using System.Text;
@@ -22,17 +24,42 @@ public class WhatsAppWebhookController : ControllerBase
     private readonly WhatsAppFlowService _flowService;
     private readonly MetaWhatsAppService _whatsAppService;
     private readonly ILogger<WhatsAppWebhookController> _logger;
+    private readonly WhatsAppScopedInboxBatchAdapter? _inboxAdapter;
 
     public WhatsAppWebhookController(
         IOptions<WhatsAppSettings> settings,
         WhatsAppFlowService flowService,
         MetaWhatsAppService whatsAppService,
         ILogger<WhatsAppWebhookController> logger)
+        : this(settings, flowService, whatsAppService, logger, null)
+    {
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public WhatsAppWebhookController(
+        IOptions<WhatsAppSettings> settings,
+        WhatsAppFlowService flowService,
+        MetaWhatsAppService whatsAppService,
+        ILogger<WhatsAppWebhookController> logger,
+        FirestoreDb? firestore)
     {
         _settings = settings.Value;
         _flowService = flowService;
         _whatsAppService = whatsAppService;
         _logger = logger;
+        _inboxAdapter = firestore != null ? new WhatsAppScopedInboxBatchAdapter(firestore) : null;
+    }
+
+    internal WhatsAppWebhookController(
+        IOptions<WhatsAppSettings> settings,
+        ILogger<WhatsAppWebhookController> logger,
+        WhatsAppScopedInboxBatchAdapter inboxAdapter)
+    {
+        _settings = settings.Value;
+        _flowService = null!;
+        _whatsAppService = null!;
+        _logger = logger;
+        _inboxAdapter = inboxAdapter ?? throw new ArgumentNullException(nameof(inboxAdapter));
     }
 
     /// <summary>
@@ -180,6 +207,32 @@ public class WhatsAppWebhookController : ControllerBase
                     if (value == null) return BadRequest();
                     messageValues.Add(value);
                 }
+            }
+
+            if (_inboxAdapter != null)
+            {
+                var batchResult = await _inboxAdapter.RegisterWithResult(body);
+                if (batchResult == WhatsAppScopedInboxBatchAdapter.BatchResult.InvalidBatch)
+                {
+                    _logger.LogWarning("Invalid WhatsApp webhook batch for durable persistence");
+                    return BadRequest();
+                }
+                if (batchResult == WhatsAppScopedInboxBatchAdapter.BatchResult.StorageFailed)
+                {
+                    _logger.LogError("WhatsApp webhook durable persistence failed");
+                    return StatusCode(500);
+                }
+
+                foreach (var value in messageValues)
+                {
+                    if (value.Statuses != null && value.Statuses.Any())
+                    {
+                        foreach (var _ in value.Statuses)
+                            _logger.LogInformation("WhatsApp message status event received");
+                    }
+                }
+                _logger.LogInformation("WhatsApp webhook batch persisted");
+                return Ok();
             }
 
             foreach (var value in messageValues)

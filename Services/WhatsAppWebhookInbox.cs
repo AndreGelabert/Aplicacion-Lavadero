@@ -103,10 +103,13 @@ internal static class WhatsAppWebhookInbox
     {
         if (!data.TryGetValue("State", out var value) || value is not string state) return false;
         if (state == "Pending") return data.Count == 6;
-        return (state == "Claimed" || state == "Completed") && data.Count == 9 &&
+        if (state is not ("Claimed" or "Completed" or "Failed")) return false;
+        var expectedCount = state == "Failed" ? 10 : 9;
+        return data.Count == expectedCount &&
             data.TryGetValue("Token", out var t) && t is string token && token.Length == 64 && token.All(Uri.IsHexDigit) &&
             data.TryGetValue("Generation", out var g) && g is long generation && generation > 0 &&
-            data.TryGetValue("LeaseExpiry", out var e) && e is Timestamp;
+            data.TryGetValue("LeaseExpiry", out var e) && e is Timestamp &&
+            (state != "Failed" || (data.TryGetValue("Failure", out var f) && f is string failure && failure is ("Permanent" or "Exhausted")));
     }
 
     internal static Task<Lease?> ClaimScoped(FirestoreDb db, string account, string sender, string id, DateTime now, DateTime expiry)
@@ -139,7 +142,7 @@ internal static class WhatsAppWebhookInbox
                 if (intent == null || intent.Value.Sender != sender || intent.Value.State != "Accepted") return null;
             }
             var state = (string)data["State"];
-            if (state == "Completed" || (state == "Claimed" && ((Timestamp)data["LeaseExpiry"]).ToDateTime() > now)) return null;
+            if (state is "Completed" or "Failed" || (state == "Claimed" && ((Timestamp)data["LeaseExpiry"]).ToDateTime() > now)) return null;
             var generation = state == "Pending" ? 1 : checked((long)data["Generation"] + 1);
             tx.Update(message, new Dictionary<string, object> { ["State"] = "Claimed", ["Token"] = token, ["Generation"] = generation, ["LeaseExpiry"] = Timestamp.FromDateTime(expiry) });
             if (c.ContainsKey("Barrier")) tx.Update(conversation, new Dictionary<string, object> { ["Barrier"] = FieldValue.Delete });
@@ -180,6 +183,21 @@ internal static class WhatsAppWebhookInbox
             var completion = await ReadScopedCompletion(db, tx, account, sender, id, token, generation, now);
             if (completion == null) return false;
             StageScopedCompletion(tx, completion);
+            return true;
+        });
+    }
+
+    internal static Task<bool> FailScoped(FirestoreDb db, string account, string sender, string id, string token, long generation, DateTime now, string failure)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!ValidId(account) || !ValidId(sender) || !ValidId(id) || string.IsNullOrEmpty(token) ||
+            generation <= 0 || now.Kind != DateTimeKind.Utc || failure is not ("Permanent" or "Exhausted"))
+            throw new ArgumentException("Invalid inbox failure.");
+        return db.RunTransactionAsync(async tx =>
+        {
+            var claim = await ReadScopedClaim(db, tx, account, sender, id, token, generation, now);
+            if (claim == null) return false;
+            tx.Update(claim.Value.Completion.Message, new Dictionary<string, object> { ["State"] = "Failed", ["Failure"] = failure });
             return true;
         });
     }
@@ -335,7 +353,7 @@ internal static class WhatsAppWebhookInbox
             var data = snapshot.ToDictionary();
             if (!ValidRecord(data, id)) throw new InvalidOperationException("Corrupt inbox message.");
             var state = (string)data["State"];
-            if (state == "Completed" || (state == "Claimed" && ((Timestamp)data["LeaseExpiry"]).ToDateTime() > now)) return null;
+            if (state is "Completed" or "Failed" || (state == "Claimed" && ((Timestamp)data["LeaseExpiry"]).ToDateTime() > now)) return null;
             var generation = state == "Pending" ? 1 : checked((long)data["Generation"] + 1);
             tx.Update(doc, new Dictionary<string, object> { ["State"] = "Claimed", ["Token"] = token, ["Generation"] = generation, ["LeaseExpiry"] = Timestamp.FromDateTime(expiry) });
             return new Lease(token, generation);
