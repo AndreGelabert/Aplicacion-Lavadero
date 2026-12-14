@@ -83,29 +83,36 @@ public class WhatsAppSessionService
         });
     }
 
-    internal sealed class StateUpdate
+    internal class StateUpdate
     {
         private readonly Transaction transaction;
         private readonly DocumentReference reference;
         private readonly string state;
         private readonly long revision;
+        private readonly DateTime? interactionTime;
         internal string OriginalState { get; }
         private bool staged;
-        private StateUpdate(Transaction transaction, DocumentReference reference, string state, long revision, string originalState)
-            => (this.transaction, this.reference, this.state, this.revision, OriginalState) = (transaction, reference, state, revision, originalState);
+        protected StateUpdate(Transaction transaction, DocumentReference reference, string state, long revision,
+            DateTime? interactionTime, string originalState)
+        {
+            (this.transaction, this.reference, this.state, this.revision, this.interactionTime, OriginalState) =
+                (transaction, reference, state, revision, interactionTime, originalState);
+        }
 
         internal void Stage(Transaction tx)
         {
             if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
             if (staged) throw new InvalidOperationException("Transition already staged");
             tx.Update(reference, new Dictionary<string, object> {
-                ["CurrentState"] = state, ["Revision"] = revision + 1, ["LastInteraction"] = DateTime.UtcNow });
+                ["CurrentState"] = state, ["Revision"] = revision + 1, ["LastInteraction"] = interactionTime ?? DateTime.UtcNow });
             staged = true;
         }
 
         internal static async Task<StateUpdate?> Read(WhatsAppSessionService service, Transaction tx, string phone,
-            string incarnation, long revision, string state)
+            string incarnation, long revision, string state, DateTime? interactionTime = null, bool guarded = false)
         {
+            if (interactionTime.HasValue && interactionTime.Value.Kind != DateTimeKind.Utc)
+                throw new ArgumentException("Invalid interaction time.", nameof(interactionTime));
             if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return null;
             var reference = service._firestore.Collection(SESSIONS_COLLECTION).Document(phone);
             var snapshot = await tx.GetSnapshotAsync(reference);
@@ -115,12 +122,31 @@ public class WhatsAppSessionService
                 !data.TryGetValue("IncarnationId", out var storedIncarnation) || !Equals(storedIncarnation, incarnation) ||
                 !data.TryGetValue("Revision", out var storedRevision) || !Equals(storedRevision, revision)) return null;
             var session = snapshot.ConvertTo<WhatsAppSession>();
-            return new StateUpdate(tx, reference, state, revision, session.CurrentState);
+            return guarded
+                ? new GuardedStateUpdate(tx, reference, state, revision, interactionTime, session)
+                : new StateUpdate(tx, reference, state, revision, interactionTime, session.CurrentState);
+        }
+    }
+
+    internal sealed class GuardedStateUpdate : StateUpdate
+    {
+        internal string? OriginalClientId { get; }
+        internal IReadOnlyDictionary<string, string> Draft { get; }
+        internal GuardedStateUpdate(Transaction transaction, DocumentReference reference, string state, long revision,
+            DateTime? interactionTime, WhatsAppSession session)
+            : base(transaction, reference, state, revision, interactionTime, session.CurrentState)
+        {
+            OriginalClientId = session.ClienteId;
+            Draft = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
+                new Dictionary<string, string>(session.TemporaryData));
         }
     }
 
     internal Task<StateUpdate?> ReadStateUpdate(Transaction tx, string phone, string incarnation, long revision, string state) =>
         StateUpdate.Read(this, tx, phone, incarnation, revision, state);
+
+    internal async Task<StateUpdate?> ReadGuardedStateUpdate(Transaction tx, string phone, string incarnation, long revision, string state, DateTime now) =>
+        await StateUpdate.Read(this, tx, phone, incarnation, revision, state, now, guarded: true);
 
     internal void StageStateUpdate(Transaction tx, StateUpdate prepared) => prepared.Stage(tx);
 
