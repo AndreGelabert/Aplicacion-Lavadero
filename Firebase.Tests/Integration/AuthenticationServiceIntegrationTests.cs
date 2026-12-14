@@ -143,4 +143,56 @@ public class AuthenticationServiceIntegrationTests
         Assert.Equal("El inicio de sesión con Google no está disponible en el entorno local.", result.ErrorMessage);
         Assert.Equal(0, calls);
     }
+
+    [LocalSeedFact]
+    public async Task GoogleMigrationPreservesAllFieldsAndRejectsInactiveAccountWithoutDeletingSource()
+    {
+        var db = Database();
+        var audit = new Mock<IAuditWriter>();
+        using var client = new HttpClient();
+
+        // 1. Active account with extra fields & custom role migrates atomically, preserving fields and original name if displayName is empty.
+        await db.Collection("empleados").Document("legacy-uid").SetAsync(new Dictionary<string, object>
+        {
+            ["Uid"] = "legacy-uid",
+            ["Nombre"] = "Nombre Original",
+            ["Email"] = "admin-mig@example.invalid",
+            ["Rol"] = "Administrador",
+            ["Estado"] = "Activo",
+            ["EmailVerificado"] = true,
+            ["Telefono"] = "1122334455"
+        });
+
+        var service = new AuthenticationService(Configuration(false), db, audit.Object, client,
+            _ => Task.FromResult(("google-uid", "admin-mig@example.invalid", "")));
+        var migrated = await service.AuthenticateWithGoogleAsync("verified-token");
+        Assert.True(migrated.IsSuccess, migrated.ErrorMessage);
+        Assert.Equal("Administrador", migrated.UserInfo!.Role);
+        Assert.Equal("Nombre Original", migrated.UserInfo.Name);
+
+        Assert.False((await db.Collection("empleados").Document("legacy-uid").GetSnapshotAsync()).Exists);
+        var migratedDoc = await db.Collection("empleados").Document("google-uid").GetSnapshotAsync();
+        Assert.True(migratedDoc.Exists);
+        Assert.Equal("Administrador", migratedDoc.GetValue<string>("Rol"));
+        Assert.Equal("Nombre Original", migratedDoc.GetValue<string>("Nombre"));
+        Assert.True(migratedDoc.GetValue<bool>("EmailVerificado"));
+        Assert.Equal("1122334455", migratedDoc.GetValue<string>("Telefono"));
+
+        // 2. Inactive account is rejected without deleting or modifying the source document.
+        await db.Collection("empleados").Document("inactive-legacy").SetAsync(new Dictionary<string, object>
+        {
+            ["Uid"] = "inactive-legacy",
+            ["Nombre"] = "Inactivo",
+            ["Email"] = "inactive@example.invalid",
+            ["Rol"] = "Empleado",
+            ["Estado"] = "Inactivo"
+        });
+        var inactiveService = new AuthenticationService(Configuration(false), db, audit.Object, client,
+            _ => Task.FromResult(("inactive-google", "inactive@example.invalid", "Inactivo")));
+        var rejected = await inactiveService.AuthenticateWithGoogleAsync("verified-token");
+        Assert.False(rejected.IsSuccess);
+        Assert.Equal("Su cuenta está inactiva. Por favor, contacte al administrador.", rejected.ErrorMessage);
+        Assert.True((await db.Collection("empleados").Document("inactive-legacy").GetSnapshotAsync()).Exists);
+        Assert.False((await db.Collection("empleados").Document("inactive-google").GetSnapshotAsync()).Exists);
+    }
 }

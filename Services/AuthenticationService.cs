@@ -319,6 +319,7 @@ namespace Firebase.Services
             try
             {
                 var (uid, email, displayName) = await _verifyGoogleToken(idToken);
+                var resolvedName = string.IsNullOrWhiteSpace(displayName) ? email.Split('@')[0] : displayName.Trim();
 
                 var employeesCollection = _firestore.Collection("empleados");
                 var employeeDoc = await employeesCollection.Document(uid).GetSnapshotAsync();
@@ -334,43 +335,58 @@ namespace Firebase.Services
 
                     if (emailSnapshot.Count > 0)
                     {
-                        // Migrar empleado existente
                         var existingEmployee = emailSnapshot.Documents[0];
-                        role = existingEmployee.GetValue<string>("Rol");
-                        estado = existingEmployee.GetValue<string>("Estado");
-
-                        if (estado != "Activo")
-                        {
-                            return AuthenticationResult.Failure("Su cuenta está inactiva. Por favor, contacte al administrador.");
-                        }
-
-                        var antesMigracion = AuditCampos.CapturarEmpleado(await new PersonalService(_firestore).ObtenerEmpleado(existingEmployee.Id));
-                        var migratedEmployee = new Dictionary<string, object>
-                        {
-                            { "Uid", uid },
-                            { "Nombre", displayName },
-                            { "Email", email },
-                            { "Rol", role },
-                            { "Estado", estado }
-                        };
                         var targetRef = employeesCollection.Document(uid);
-                        var migrated = await _firestore.RunTransactionAsync(async transaction =>
+                        var migration = await TurnoService.RetryAborted(() => _firestore.RunTransactionAsync(async transaction =>
                         {
                             var target = await transaction.GetSnapshotAsync(targetRef);
                             var source = await transaction.GetSnapshotAsync(existingEmployee.Reference);
                             var version = await EmployeeMembershipVersion.ReadAsync(_firestore, transaction);
-                            if (target.Exists || !source.Exists || source.GetValue<string>("Estado") != "Activo" ||
-                                source.GetValue<string>("Email") != email || source.GetValue<string>("Rol") != role)
-                                return false;
+                            if (!source.Exists || target.Exists)
+                                return (Status: "Conflict", Role: "", Name: "", Before: (Dictionary<string, string>?)null, After: (Dictionary<string, string>?)null);
+
+                            var sourceData = source.ToDictionary();
+                            var sourceEstado = sourceData.TryGetValue("Estado", out var est) ? est?.ToString() ?? "" : "";
+                            var sourceEmail = sourceData.TryGetValue("Email", out var em) ? em?.ToString() ?? "" : "";
+                            var sourceRol = sourceData.TryGetValue("Rol", out var rl) ? rl?.ToString() ?? "Empleado" : "Empleado";
+
+                            if (!string.Equals(sourceEstado, "Activo", StringComparison.Ordinal))
+                                return (Status: "Inactive", Role: sourceRol, Name: "", Before: null, After: null);
+                            if (!string.Equals(sourceEmail, email, StringComparison.OrdinalIgnoreCase))
+                                return (Status: "Conflict", Role: "", Name: "", Before: null, After: null);
+
+                            var migratedEmployee = new Dictionary<string, object>(sourceData)
+                            {
+                                ["Uid"] = uid,
+                                ["Email"] = email,
+                                ["EmailVerificado"] = true
+                            };
+                            var existingNombre = sourceData.TryGetValue("Nombre", out var nb) ? nb?.ToString() ?? "" : "";
+                            var finalName = !string.IsNullOrWhiteSpace(displayName)
+                                ? displayName.Trim()
+                                : (!string.IsNullOrWhiteSpace(existingNombre) ? existingNombre : email.Split('@')[0]);
+                            migratedEmployee["Nombre"] = finalName;
+
+                            var beforeAudit = AuditCampos.CapturarEmpleado(MapEmpleadoFromData(source.Id, sourceData));
+                            var afterAudit = AuditCampos.CapturarEmpleado(MapEmpleadoFromData(uid, migratedEmployee));
+
                             transaction.Delete(existingEmployee.Reference);
                             transaction.Set(targetRef, migratedEmployee);
                             EmployeeMembershipVersion.Advance(transaction, version);
-                            return true;
-                        });
-                        if (!migrated) return AuthenticationResult.Failure("Error al autenticar con Google. Por favor, intente de nuevo.");
+                            return (Status: "Migrated", Role: sourceRol, Name: finalName, Before: beforeAudit, After: afterAudit);
+                        }));
 
-                        await _auditService.LogEvent(uid, email, "Migración a Google Auth", uid, "Empleado", antesMigracion,
-                            AuditCampos.CapturarEmpleado(await new PersonalService(_firestore).ObtenerEmpleado(uid) ?? throw new InvalidOperationException("Empleado no encontrado después de migrar.")));
+                        if (migration.Status == "Inactive")
+                            return AuthenticationResult.Failure("Su cuenta está inactiva. Por favor, contacte al administrador.");
+                        if (migration.Status != "Migrated")
+                            return AuthenticationResult.Failure("Error al autenticar con Google. Por favor, intente de nuevo.");
+
+                        role = migration.Role;
+                        resolvedName = migration.Name;
+                        PersonalService.InvalidateAllAuthCaches();
+
+                        await _auditService.LogEvent(uid, email, "Migración a Google Auth", uid, "Empleado",
+                            migration.Before!, migration.After!);
                     }
                     else
                     {
@@ -414,13 +430,20 @@ namespace Firebase.Services
                     {
                         return AuthenticationResult.Failure("Su cuenta está inactiva. Por favor, contacte al administrador.");
                     }
+
+                    if (string.IsNullOrWhiteSpace(displayName) &&
+                        employeeDoc.TryGetValue<string>("Nombre", out var storedName) &&
+                        !string.IsNullOrWhiteSpace(storedName))
+                    {
+                        resolvedName = storedName;
+                    }
                 }
 
                 var userInfo = new UserInfo
                 {
                     Uid = uid,
                     Email = email,
-                    Name = displayName,
+                    Name = resolvedName,
                     Role = role
                 };
 
@@ -447,10 +470,32 @@ namespace Firebase.Services
 
         #region Utilidades
 
+        private static Empleado MapEmpleadoFromData(string id, IReadOnlyDictionary<string, object> data) => new()
+        {
+            Id = id,
+            NombreCompleto = data.TryGetValue("Nombre", out var n) ? n?.ToString() ?? "" : "",
+            Email = data.TryGetValue("Email", out var e) ? e?.ToString() ?? "" : "",
+            Rol = data.TryGetValue("Rol", out var r) ? r?.ToString() ?? "" : "",
+            Estado = data.TryGetValue("Estado", out var s) ? s?.ToString() ?? "" : ""
+        };
+
         private static async Task<(string Uid, string Email, string Name)> VerifyGoogleTokenAsync(string idToken)
         {
             var token = await FirebaseAuth.DefaultInstance.VerifyIdTokenAsync(idToken);
-            return (token.Uid, token.Claims["email"].ToString()!, token.Claims["name"].ToString()!);
+            if (!token.Claims.TryGetValue("email", out var emailObj) || string.IsNullOrWhiteSpace(emailObj?.ToString()))
+                throw new InvalidOperationException("Google token missing email claim.");
+
+            var email = emailObj.ToString()!.Trim();
+            var verified = token.Claims.TryGetValue("email_verified", out var verifiedObj) &&
+                           (verifiedObj is true || string.Equals(verifiedObj?.ToString(), "true", StringComparison.OrdinalIgnoreCase));
+            if (!verified)
+                throw new InvalidOperationException("Google email is not verified.");
+
+            var name = token.Claims.TryGetValue("name", out var nameObj) && !string.IsNullOrWhiteSpace(nameObj?.ToString())
+                ? nameObj.ToString()!.Trim()
+                : email.Split('@')[0];
+
+            return (token.Uid, email, name);
         }
 
         /// <summary>
