@@ -190,6 +190,8 @@ Estimación provisional: más de 400 líneas entre diseño, implementación y pr
 
 ### Cierre de iteración WA-01 y WA-02
 
+L231. Alineación de los 11 tests preexistentes con deriva (`WhatsAppGraceHostIntegrationTests` 3/3 y `WhatsAppBookingConversationIntegrationTests` 8/8) al flujo actual de Turnos (`TURNO_RESERVA_MODALIDAD` -> `mod_servicio`/`mod_paquete` -> `mod_continuar`, reserva directa cuando el scheduler está activo y cierre con `FinalizarConMenuTurnos`), sin cambios en código de producción. Corrida consolidada (`run-isolated.ps1`, `-TestFilter '(FullyQualifiedName~WhatsApp|FullyQualifiedName~TurnoOfertaRespuestaWhatsApp)&FullyQualifiedName!~WhatsAppOutboxResolutionHttpTests'`, `--no-restore`): exit 0, 454 superadas, 0 fallidas, 0 omitidas, 454 total (38 s).
+
 L230. Cierre de iteración en `feature/todo-whatsapp-reliability`:
 - Unidad 1 (`934858d`): `WhatsAppSessionService.StateUpdate` + `GuardedStateUpdate` + `ReadGuardedStateUpdate` con reloj congelado opt-in y preservación de `StateUpdate` legacy. `run-isolated.ps1` (`WhatsAppGuardedStateUpdateIntegrationTests|WhatsAppSessionTransitionIntegrationTests`): exit 0, 43/43 superadas, 0 fallidas, 0 omitidas.
 - Unidad 2 (`40fd8bf`): `VehiculoService.PreparedVehicleUnlink.Patente` + `WhatsAppFlowService.TryCompleteScopedVehicleUnlink`. `run-isolated.ps1` (`WhatsAppScopedVehicleUnlinkIntegrationTests|WhatsAppVehicleFirestoreTests`): exit 0, 31/31 superadas, 0 fallidas, 0 omitidas.

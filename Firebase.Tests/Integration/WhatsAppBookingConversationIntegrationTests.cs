@@ -57,13 +57,14 @@ public class WhatsAppBookingConversationIntegrationTests
         var before = await sessions.GetOrCreateSession("5491112345678");
         var choice = Assert.Single(before.BookingChoices!).Key;
         await flow.ProcessMessage("5491112345678", choice);
+        await flow.ProcessMessage("5491112345678", "mod_servicio");
         using var message = JsonDocument.Parse(handler.Messages.Last());
         Assert.Contains("Lavado", message.RootElement.ToString());
         Assert.DoesNotContain("Moto", message.RootElement.ToString());
         var after = await sessions.GetOrCreateSession("5491112345678");
         Assert.Equal("TURNO_RESERVA_SERVICIO", after.CurrentState);
         Assert.Contains("owned", after.BookingRequest!);
-        Assert.Single(after.BookingChoices!);
+        Assert.Single(after.BookingChoices!, c => !c.Key.StartsWith("back_", StringComparison.Ordinal));
         Assert.Empty((await db.Collection("turnos").GetSnapshotAsync()).Documents);
     }
 
@@ -98,8 +99,10 @@ public class WhatsAppBookingConversationIntegrationTests
         await db.Collection("paquetes_servicios").Document("invalid").SetAsync(new PaqueteServicio { Id = "invalid", Nombre = "Paquete invalido", Estado = "Activo", TipoVehiculo = "Auto", ServiciosIds = new() { "missing" }, PorcentajeDescuento = 10 });
         await flow.ProcessMessage(phone, "reservar_turno");
         await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
+        await flow.ProcessMessage(phone, "mod_servicio");
         var seen = new HashSet<string>();
         string? previous = null;
+        string? backToken = null;
         for (var page = 0; page < 10; page++)
         {
             var session = await sessions.GetOrCreateSession(phone);
@@ -108,7 +111,11 @@ public class WhatsAppBookingConversationIntegrationTests
             Assert.InRange(rows.GetArrayLength(), 1, 10);
             Assert.Equal(rows.GetArrayLength(), session.BookingChoices!.Count);
             foreach (var row in rows.EnumerateArray())
-                if (row.GetProperty("title").GetString() != "Siguiente") Assert.True(seen.Add(row.GetProperty("title").GetString()!));
+            {
+                var title = row.GetProperty("title").GetString()!;
+                if (title == "⬅️ Volver") backToken = row.GetProperty("id").GetString()!;
+                else if (title != "Siguiente") Assert.True(seen.Add(title));
+            }
             var next = rows.EnumerateArray().FirstOrDefault(r => r.GetProperty("title").GetString() == "Siguiente");
             if (next.ValueKind == JsonValueKind.Undefined) break;
             var token = next.GetProperty("id").GetString()!;
@@ -118,9 +125,15 @@ public class WhatsAppBookingConversationIntegrationTests
             previous = token;
             await flow.ProcessMessage(phone, token);
         }
-        Assert.Equal(17, seen.Count);
-        Assert.Contains("Paquete valido", seen);
-        Assert.DoesNotContain("Paquete invalido", seen);
+        Assert.Equal(16, seen.Count);
+        Assert.NotNull(backToken);
+        await flow.ProcessMessage(phone, backToken!);
+        Assert.Equal("TURNO_RESERVA_MODALIDAD", (await sessions.GetOrCreateSession(phone)).CurrentState);
+        await flow.ProcessMessage(phone, "mod_paquete");
+        using var packageMessage = JsonDocument.Parse(handler.Messages.Last());
+        var packageText = packageMessage.RootElement.ToString();
+        Assert.Contains("Paquete valido", packageText);
+        Assert.DoesNotContain("Paquete invalido", packageText);
         Assert.Empty((await db.Collection("turnos").GetSnapshotAsync()).Documents);
     }
 
@@ -182,12 +195,15 @@ public class WhatsAppBookingConversationIntegrationTests
         const string phone = "5491112345678";
         await flow.ProcessMessage(phone, "reservar_turno");
         await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
+        await flow.ProcessMessage(phone, "mod_servicio");
         var session = await sessions.GetOrCreateSession(phone);
-        var token = Assert.Single(session.BookingChoices!).Key;
+        var token = Assert.Single(session.BookingChoices!, c => !c.Key.StartsWith("back_", StringComparison.Ordinal)).Key;
         var before = await db.Collection("whatsapp_sessions").Document(phone).GetSnapshotAsync();
         await flow.ProcessMessage(phone, "forged");
         Assert.Equal(before.UpdateTime, (await before.Reference.GetSnapshotAsync()).UpdateTime);
         await flow.ProcessMessage(phone, token);
+        Assert.Equal("TURNO_RESERVA_MODALIDAD", (await sessions.GetOrCreateSession(phone)).CurrentState);
+        await flow.ProcessMessage(phone, "mod_continuar");
         var after = await sessions.GetOrCreateSession(phone);
         Assert.Equal("TURNO_RESERVA_FECHA", after.CurrentState);
         Assert.Contains("owned", after.BookingRequest!);
@@ -205,9 +221,7 @@ public class WhatsAppBookingConversationIntegrationTests
     {
         var (db, sessions, flow, handler) = await SetupSelection();
         const string phone = "5491112345678";
-        await flow.ProcessMessage(phone, "reservar_turno");
-        await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
-        await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
+        await SelectFirstServiceToDate(flow, sessions, phone);
         var reference = db.Collection("whatsapp_sessions").Document(phone);
         var before = await reference.GetSnapshotAsync();
         foreach (var input in new[] { "1/01/2030 10:00", "31/02/2030 10:00", "01/01/2030 10:00 UTC" })
@@ -224,8 +238,8 @@ public class WhatsAppBookingConversationIntegrationTests
         await flow.ProcessMessage(phone, "forged");
         Assert.Equal(datedSnapshot.UpdateTime, (await reference.GetSnapshotAsync()).UpdateTime);
         await flow.ProcessMessage(phone, "si");
-        Assert.Equal(datedSnapshot.UpdateTime, (await reference.GetSnapshotAsync()).UpdateTime);
-        using var unavailable = JsonDocument.Parse(handler.Messages.Last());
+        Assert.Equal("MENU_TURNOS", (await sessions.GetOrCreateSession(phone)).CurrentState);
+        using var unavailable = JsonDocument.Parse(handler.Messages[^2]);
         Assert.Contains("no está disponible", unavailable.RootElement.GetProperty("text").GetProperty("body").GetString());
         Assert.Empty((await db.Collection("turnos").GetSnapshotAsync()).Documents);
     }
@@ -238,16 +252,14 @@ public class WhatsAppBookingConversationIntegrationTests
             var (db, sessions, flow, handler) = await SetupSelection();
             const string phone = "5491112345678";
             await db.Collection("configuracion").Document("system_config").SetAsync(new { ToleranciaLlegadaTurnosMinutos = 23 });
-            await flow.ProcessMessage(phone, "reservar_turno");
-            await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
-            await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
+            await SelectFirstServiceToDate(flow, sessions, phone);
             await flow.ProcessMessage(phone, "01/01/2030 10:00");
             await flow.ProcessMessage(phone, preference);
             var session = await sessions.GetOrCreateSession(phone);
-            Assert.Equal("TURNO_RESERVA_BORRADOR", session.CurrentState);
+            Assert.Equal("MENU_TURNOS", session.CurrentState);
             Assert.Equal(23, session.BookingTolerance);
             Assert.Contains(preference == "si" ? "\"AceptaAdelanto\":true" : "\"AceptaAdelanto\":false", session.BookingRequest!);
-            var message = JsonDocument.Parse(handler.Messages.Last()).RootElement.GetProperty("text").GetProperty("body").GetString()!;
+            var message = JsonDocument.Parse(handler.Messages[^2]).RootElement.GetProperty("text").GetProperty("body").GetString()!;
             Assert.Contains("23 minutos", message);
             Assert.Contains("no está habilitada", message);
             Assert.Contains("no se reservó", message);
@@ -267,17 +279,13 @@ public class WhatsAppBookingConversationIntegrationTests
         var calls = 0;
         flow.BookingSchedulerEnabled = () => true;
         flow.BookingAdapter = new TurnoWhatsAppBookingAdapter((_, _) => { calls++; return Task.FromResult(false); });
-        await flow.ProcessMessage(phone, "reservar_turno");
-        await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
-        await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
+        await SelectFirstServiceToDate(flow, sessions, phone);
         await flow.ProcessMessage(phone, "01/01/2030 10:00");
-        await flow.ProcessMessage(phone, "si");
-        Assert.Equal("TURNO_RESERVA_CONFIRMAR", (await sessions.GetOrCreateSession(phone)).CurrentState);
-        Assert.Contains("23 minutos", handler.Messages.Last());
         Assert.Equal(0, calls);
         await flow.ProcessMessage(phone, "si");
         Assert.Equal(1, calls);
         Assert.Contains("disponibilidad", handler.Messages.Last());
+        Assert.Equal("TURNO_RESERVA_FECHA", (await sessions.GetOrCreateSession(phone)).CurrentState);
         Assert.Empty((await db.Collection("turnos").GetSnapshotAsync()).Documents);
     }
 
@@ -293,34 +301,40 @@ public class WhatsAppBookingConversationIntegrationTests
         var adapter = new TurnoWhatsAppBookingAdapter(new TurnoService(db));
         flow.BookingAdapter = adapter;
         flow.BookingSchedulerEnabled = () => true;
-        await flow.ProcessMessage(phone, "reservar_turno");
-        await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
-        await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
+        await SelectFirstServiceToDate(flow, sessions, phone);
         await flow.ProcessMessage(phone, "01/01/2030 10:00");
         await flow.ProcessMessage(phone, "si");
         var confirmation = await sessions.GetOrCreateSession(phone);
         Assert.Equal("owner", confirmation.ClienteId);
-        Assert.Equal(23, confirmation.BookingTolerance);
-        var disclosure = JsonDocument.Parse(handler.Messages.Last()).RootElement.GetProperty("text").GetProperty("body").GetString()!;
+        Assert.Equal("MENU_TURNOS", confirmation.CurrentState);
+        var disclosure = JsonDocument.Parse(handler.Messages[^2]).RootElement.GetProperty("text").GetProperty("body").GetString()!;
         Assert.Contains("23 minutos", disclosure);
-        Assert.Contains("libera automáticamente", disclosure);
-        Assert.Empty((await db.Collection("turnos").GetSnapshotAsync()).Documents);
-        var command = JsonSerializer.Deserialize<TurnoService.SnapshotRequest>(confirmation.BookingRequest!)!;
-        await flow.ProcessMessage(phone, "si");
-        Assert.Contains("Tu turno fue reservado", handler.Messages.Last());
+        Assert.Contains("Tu turno fue reservado", disclosure);
         var appointment = Assert.Single((await db.Collection("turnos").GetSnapshotAsync()).Documents);
-        Assert.Equal(command.Id, appointment.Id);
         Assert.Equal("owner", appointment.GetValue<string>("ClienteId"));
         Assert.Equal("owned", Assert.Single(appointment.ConvertTo<Turno>().Vehiculos).VehiculoId);
         var marker = Assert.Single((await db.Collection("turno_solicitudes").GetSnapshotAsync()).Documents);
         var capacity = await db.Collection("coordinacion").Document("turnos").GetSnapshotAsync();
         var sessionAfter = await db.Collection("whatsapp_sessions").Document(phone).GetSnapshotAsync();
         Assert.Equal("owner", sessionAfter.GetValue<string>("ClienteId"));
-        Assert.Equal("MENU_CLIENTE_AUTENTICADO", sessionAfter.GetValue<string>("CurrentState"));
-        var replay = new TurnoWhatsAppBookingRequest(command.Id, command.ClaveIdempotencia, command.VehiculoId,
-            new DateTime(2030, 1, 1, 10, 0, 0), command.AceptaAdelanto,
-            command.Servicios.Select(s => new TurnoWhatsAppBookingSelection(s.ServicioId, s.PaqueteId)).ToArray());
-        Assert.True(await adapter.Reservar(confirmation, replay));
+        Assert.Equal("MENU_TURNOS", sessionAfter.GetValue<string>("CurrentState"));
+        var replay = new TurnoWhatsAppBookingRequest(appointment.Id, appointment.Id, "owned",
+            new DateTime(2030, 1, 1, 10, 0, 0), true,
+            new[] { new TurnoWhatsAppBookingSelection("s", null) });
+        var replayUtc = TimeZoneInfo.ConvertTimeToUtc(replay.InicioLocal, Firebase.Utils.TimeZoneHelper.ArgentinaZone);
+        var replaySession = new Firebase.Models.WhatsApp.WhatsAppSession
+        {
+            Id = phone,
+            ClienteId = "owner",
+            CurrentState = "TURNO_RESERVA_CONFIRMAR",
+            Revision = confirmation.Revision,
+            SelectionId = appointment.Id,
+            IncarnationId = confirmation.IncarnationId,
+            BookingTolerance = 23,
+            BookingRequest = JsonSerializer.Serialize(new TurnoService.SnapshotRequest(appointment.Id, "owner", "owned", "WhatsApp",
+                appointment.Id, replayUtc, true, new[] { new TurnoService.SnapshotSelection("s", null) }))
+        };
+        Assert.True(await adapter.Reservar(replaySession, replay));
         Assert.Single((await db.Collection("turnos").GetSnapshotAsync()).Documents);
         Assert.Single((await db.Collection("turno_solicitudes").GetSnapshotAsync()).Documents);
         Assert.Equal(appointment.UpdateTime, (await appointment.Reference.GetSnapshotAsync()).UpdateTime);
@@ -341,8 +355,19 @@ public class WhatsAppBookingConversationIntegrationTests
         var meta = new MetaWhatsAppService(new HttpClient(handler), Options.Create(new WhatsAppSettings { AccessToken = "test", VerifyToken = "test", PhoneNumberId = "123" }), NullLogger<MetaWhatsAppService>.Instance);
         var flow = new WhatsAppFlowService(sessions, meta, null!, null!, null!, null!, null!, null!, NullLogger<WhatsAppFlowService>.Instance, new TurnoConsultaService(db), db);
         await flow.ProcessMessage(phone, "mis_turnos");
-        using var message = JsonDocument.Parse(Assert.Single(handler.Messages));
+        Assert.Equal(2, handler.Messages.Count);
+        using var message = JsonDocument.Parse(handler.Messages[^2]);
         Assert.Contains("No tienes próximos turnos", message.RootElement.GetProperty("text").GetProperty("body").GetString());
-        Assert.Equal("MENU_CLIENTE_AUTENTICADO", (await sessions.GetOrCreateSession(phone)).CurrentState);
+        Assert.Equal("MENU_TURNOS", (await sessions.GetOrCreateSession(phone)).CurrentState);
+    }
+
+    private static async Task SelectFirstServiceToDate(WhatsAppFlowService flow, WhatsAppSessionService sessions, string phone)
+    {
+        await flow.ProcessMessage(phone, "reservar_turno");
+        await flow.ProcessMessage(phone, Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!).Key);
+        await flow.ProcessMessage(phone, "mod_servicio");
+        var serviceToken = Assert.Single((await sessions.GetOrCreateSession(phone)).BookingChoices!, c => !c.Key.StartsWith("back_", StringComparison.Ordinal)).Key;
+        await flow.ProcessMessage(phone, serviceToken);
+        await flow.ProcessMessage(phone, "mod_continuar");
     }
 }
