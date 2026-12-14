@@ -1,8 +1,10 @@
 ﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Firebase.Models;
 using Firebase.Models.WhatsApp;
 using Firebase.Services;
+using Google.Cloud.Firestore;
 using System.Text.Json;
 using System.Security.Cryptography;
 using System.Text;
@@ -22,17 +24,47 @@ public class WhatsAppWebhookController : ControllerBase
     private readonly WhatsAppFlowService _flowService;
     private readonly MetaWhatsAppService _whatsAppService;
     private readonly ILogger<WhatsAppWebhookController> _logger;
+    private readonly WhatsAppScopedInboxBatchAdapter? _inboxAdapter;
+    private readonly WhatsAppDurableWakeup? _wakeup;
 
     public WhatsAppWebhookController(
         IOptions<WhatsAppSettings> settings,
         WhatsAppFlowService flowService,
         MetaWhatsAppService whatsAppService,
         ILogger<WhatsAppWebhookController> logger)
+        : this(settings, flowService, whatsAppService, logger, null, null)
+    {
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public WhatsAppWebhookController(
+        IOptions<WhatsAppSettings> settings,
+        WhatsAppFlowService flowService,
+        MetaWhatsAppService whatsAppService,
+        ILogger<WhatsAppWebhookController> logger,
+        FirestoreDb? firestore,
+        WhatsAppDurableWakeup? wakeup = null)
     {
         _settings = settings.Value;
         _flowService = flowService;
         _whatsAppService = whatsAppService;
         _logger = logger;
+        _inboxAdapter = firestore != null ? new WhatsAppScopedInboxBatchAdapter(firestore) : null;
+        _wakeup = wakeup;
+    }
+
+    internal WhatsAppWebhookController(
+        IOptions<WhatsAppSettings> settings,
+        ILogger<WhatsAppWebhookController> logger,
+        WhatsAppScopedInboxBatchAdapter inboxAdapter,
+        WhatsAppDurableWakeup? wakeup = null)
+    {
+        _settings = settings.Value;
+        _flowService = null!;
+        _whatsAppService = null!;
+        _logger = logger;
+        _inboxAdapter = inboxAdapter ?? throw new ArgumentNullException(nameof(inboxAdapter));
+        _wakeup = wakeup;
     }
 
     /// <summary>
@@ -182,6 +214,34 @@ public class WhatsAppWebhookController : ControllerBase
                 }
             }
 
+            if (_inboxAdapter != null)
+            {
+                var batchResult = await _inboxAdapter.RegisterWithResult(body);
+                if (batchResult == WhatsAppScopedInboxBatchAdapter.BatchResult.InvalidBatch)
+                {
+                    _logger.LogWarning("Invalid WhatsApp webhook batch for durable persistence");
+                    return BadRequest();
+                }
+                if (batchResult == WhatsAppScopedInboxBatchAdapter.BatchResult.StorageFailed)
+                {
+                    _logger.LogError("WhatsApp webhook durable persistence failed");
+                    return StatusCode(500);
+                }
+
+                foreach (var value in messageValues)
+                {
+                    if (value.Statuses != null && value.Statuses.Any())
+                    {
+                        foreach (var _ in value.Statuses)
+                            _logger.LogInformation("WhatsApp message status event received");
+                    }
+                }
+                if (messageValues.Any(v => v.Messages != null && v.Messages.Any()))
+                    _wakeup?.Notify();
+                _logger.LogInformation("WhatsApp webhook batch persisted");
+                return Ok();
+            }
+
             foreach (var value in messageValues)
             {
                 // Procesar mensajes entrantes
@@ -233,32 +293,7 @@ public class WhatsAppWebhookController : ControllerBase
         try
         {
             var phoneNumber = message.From;
-            string messageBody = null;
-
-            // Extraer el contenido según el tipo de mensaje
-            if (message.Type == "text" && message.Text != null)
-            {
-                messageBody = message.Text.Body;
-            }
-            else if (message.Type == "interactive" && message.Interactive != null)
-            {
-                // Usuario hizo click en un botón o lista
-                if (message.Interactive.Type == "button_reply" && message.Interactive.ButtonReply != null)
-                {
-                    // Usar el ID del botón como contenido del mensaje
-                    messageBody = message.Interactive.ButtonReply.Id;
-                }
-                else if (message.Interactive.Type == "list_reply" && message.Interactive.ListReply != null)
-                {
-                    // Usuario seleccionó una opción de lista
-                    messageBody = message.Interactive.ListReply.Id;
-                }
-            }
-            else if (message.Type == "button" && message.Button != null)
-            {
-                // Formato alternativo de botones
-                messageBody = message.Button.Payload ?? message.Button.Text;
-            }
+            var messageBody = WhatsAppIncomingMessageText.Extract(message);
 
             if (string.IsNullOrEmpty(messageBody))
             {

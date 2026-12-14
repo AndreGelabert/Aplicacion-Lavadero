@@ -307,22 +307,81 @@ internal sealed class TurnoService(FirestoreDb db)
 
     internal Task<TurnoBookingResult> ReservarWhatsAppConDetalle(SnapshotRequest input, BookingAuthorization authorization)
     {
-        ArgumentNullException.ThrowIfNull(authorization);
-        if (!ValidDocumentId(authorization.Phone) || string.IsNullOrWhiteSpace(authorization.Incarnation) ||
-            authorization.Revision < 0 || authorization.Revision == long.MaxValue ||
-            string.IsNullOrWhiteSpace(authorization.Selection) || authorization.Tolerance is < 0 or > 525600 ||
-            input == null || input.Origen != "WhatsApp")
-            throw new ArgumentException("Autorización de sesión inválida.");
-        return ReservarCore(input, authorization);
+        WhatsAppBookingOperation.Validate(input, authorization);
+        return ExecuteWhatsAppBooking(input, authorization);
+    }
+
+    private async Task<TurnoBookingResult> ExecuteWhatsAppBooking(SnapshotRequest input, BookingAuthorization authorization)
+    {
+        var operation = WhatsAppBookingOperation.Prepare(this, input, authorization);
+        return await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.ReadAsync(tx);
+            read.Stage(tx);
+            return read.Result;
+        }));
+    }
+
+    internal sealed class WhatsAppBookingOperation
+    {
+        private readonly BookingOperation operation;
+        private WhatsAppBookingOperation(BookingOperation operation) => this.operation = operation;
+
+        internal static void Validate(SnapshotRequest input, BookingAuthorization authorization)
+        {
+            ArgumentNullException.ThrowIfNull(authorization);
+            if (!ValidDocumentId(authorization.Phone) || string.IsNullOrWhiteSpace(authorization.Incarnation) ||
+                authorization.Revision < 0 || authorization.Revision == long.MaxValue ||
+                string.IsNullOrWhiteSpace(authorization.Selection) || authorization.Tolerance is < 0 or > 525600 ||
+                input == null || input.Origen != "WhatsApp")
+                throw new ArgumentException("Autorización de sesión inválida.");
+        }
+
+        internal static WhatsAppBookingOperation Prepare(TurnoService service, SnapshotRequest input, BookingAuthorization authorization)
+        {
+            Validate(input, authorization);
+            return new WhatsAppBookingOperation(service.PrepareBooking(input, authorization));
+        }
+
+        internal static WhatsAppBookingOperation PrepareDirect(TurnoService service, SnapshotRequest input, int expectedTolerance)
+        {
+            if (input == null || input.Origen != "WhatsApp" || expectedTolerance is < 0 or > 525600)
+                throw new ArgumentException("Datos de turno inválidos.");
+            return new WhatsAppBookingOperation(service.PrepareBooking(input, null, expectedTolerance));
+        }
+
+        public Task<WhatsAppBookingRead> ReadAsync(Transaction tx) => WhatsAppBookingRead.ReadAsync(tx, this);
+
+        internal sealed class WhatsAppBookingRead
+        {
+            private readonly BookingRead read;
+            private WhatsAppBookingRead(BookingRead read) => this.read = read;
+            internal static async Task<WhatsAppBookingRead> ReadAsync(Transaction tx, WhatsAppBookingOperation operation) =>
+                new(await operation.operation.Read(tx));
+            public TurnoBookingResult Result => read.Result;
+            public void Stage(Transaction tx) => read.Stage(tx);
+        }
     }
 
     private async Task<TurnoBookingResult> ReservarCore(SnapshotRequest input, BookingAuthorization? authorization)
+    {
+        var operation = PrepareBooking(input, authorization);
+        return await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.Read(tx);
+            read.Stage(tx);
+            return read.Result;
+        }));
+    }
+
+    private BookingOperation PrepareBooking(SnapshotRequest input, BookingAuthorization? authorization, int? expectedTolerance = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         if (!ValidDocumentId(input.Id) || !ValidDocumentId(input.ClienteId) || !ValidDocumentId(input.VehiculoId) ||
             string.IsNullOrWhiteSpace(input.Origen) || string.IsNullOrWhiteSpace(input.ClaveIdempotencia) ||
             input.InicioUtc == default || input.InicioUtc.Kind != DateTimeKind.Utc || input.Servicios == null ||
-            input.Servicios.Count is < 1 or > 100 || input.Servicios.Any(s => s == null || !ValidDocumentId(s.ServicioId) || (s.PaqueteId != null && !ValidDocumentId(s.PaqueteId))))
+            input.Servicios.Count is < 1 or > 100 || input.Servicios.Any(s => s == null || !ValidDocumentId(s.ServicioId) || (s.PaqueteId != null && !ValidDocumentId(s.PaqueteId))) ||
+            input.Servicios.Select(s => s.ServicioId).Distinct(StringComparer.Ordinal).Count() != input.Servicios.Count)
             throw new ArgumentException("Datos de turno inválidos.", nameof(input));
         if ((input.ClienteTrajoId != null && !ValidDocumentId(input.ClienteTrajoId)) ||
             (input.ClienteRetiraId != null && !ValidDocumentId(input.ClienteRetiraId)) || input.Descuento is < 0 or > 100)
@@ -335,7 +394,7 @@ internal sealed class TurnoService(FirestoreDb db)
         var requestRef = db.Collection("turno_solicitudes").Document(key);
         var appointmentRef = db.Collection("turnos").Document(frozen.Id);
         var lockRef = db.Collection("coordinacion").Document("turnos");
-        return await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        async Task<(TurnoBookingResult Result, PreparedBooking? Plan)> Read(Transaction tx)
         {
             var capacity = await tx.GetSnapshotAsync(lockRef);
             var request = await tx.GetSnapshotAsync(requestRef);
@@ -351,7 +410,7 @@ internal sealed class TurnoService(FirestoreDb db)
                     throw new InvalidOperationException("Turno persistido inválido.");
                 if (schema == "ids-v4" && !ValidFrozenCoupon(request, frozen, appointment))
                     throw new InvalidOperationException("Términos de cupón inválidos.");
-                return new TurnoBookingResult(true);
+                return (new TurnoBookingResult(true), null);
             }
             if (appointment.Exists) throw new InvalidOperationException("El turno ya existe.");
             DocumentSnapshot? session = null;
@@ -380,8 +439,9 @@ internal sealed class TurnoService(FirestoreDb db)
             if (!configDoc.Exists) throw new InvalidOperationException("Configuración no encontrada.");
             if (!configDoc.ToDictionary().TryGetValue("ToleranciaLlegadaTurnosMinutos", out var rawGrace) ||
                 rawGrace is not long grace || grace < 0 || grace > 525600)
-                throw new InvalidOperationException(authorization == null ? "Tolerancia de llegada no disponible." : "Tolerancia de llegada modificada o no disponible.");
-            if (authorization is { } disclosed && grace != disclosed.Tolerance)
+                throw new InvalidOperationException(authorization == null && expectedTolerance == null ? "Tolerancia de llegada no disponible." : "Tolerancia de llegada modificada o no disponible.");
+            var disclosedTolerance = authorization?.Tolerance ?? expectedTolerance;
+            if (disclosedTolerance is { } expected && grace != expected)
                 throw new InvalidOperationException("Tolerancia de llegada modificada o no disponible.");
             var config = configDoc.ConvertTo<Configuracion>();
             var couponRef = frozen.CuponId == null ? null : db.Collection("turno_cupones").Document(frozen.CuponId);
@@ -403,12 +463,14 @@ internal sealed class TurnoService(FirestoreDb db)
             if (config.CapacidadMaximaConcurrente <= 0 || config.IntervaloInicioTurnosMinutos <= 0)
                 throw new InvalidOperationException("Configuración inválida.");
             if (employees.Count == 0)
-                return new TurnoBookingResult(false, "No hay empleados activos en el lavadero para atender turnos.");
+                return (new TurnoBookingResult(false, "No hay empleados activos en el lavadero para atender turnos."), null);
             var availability = TurnoAvailabilityPolicy.CheckAvailability(candidate.InicioUtc,
                 candidate.Vehiculos[0].Servicios.Select(s => s.TiempoEstimado), candidate.Vehiculos[0].CantidadEmpleadosRequeridos,
                 config.CapacidadMaximaConcurrente, employees.Count, openings, intervals, DateTime.UtcNow, anchor, config.IntervaloInicioTurnosMinutos);
             if (!availability.IsAvailable)
-                return new TurnoBookingResult(false, availability.Message);
+                return (new TurnoBookingResult(false, availability.Message), null);
+            return (new TurnoBookingResult(true), PreparedBooking.Create(tx, () =>
+            {
             if (couponRef != null) tx.Update(couponRef, "Consumed", true);
             if (authorization is { } confirmed && session != null)
                 tx.Update(session.Reference, new Dictionary<string, object> {
@@ -427,8 +489,55 @@ internal sealed class TurnoService(FirestoreDb db)
             var version = capacity.Exists ? capacity.GetValue<long>("Version") : 0;
             tx.Set(lockRef, new Dictionary<string, object> { ["Version"] = checked(version + 1) });
             EmployeeMembershipVersion.Advance(tx, membership);
-            return new TurnoBookingResult(true);
-        }));
+            }));
+        }
+        return new BookingOperation(Read);
+    }
+
+    private sealed class BookingOperation
+    {
+        private readonly Func<Transaction, Task<(TurnoBookingResult Result, PreparedBooking? Plan)>> read;
+        public BookingOperation(Func<Transaction, Task<(TurnoBookingResult Result, PreparedBooking? Plan)>> read) => this.read = read;
+        public async Task<BookingRead> Read(Transaction tx)
+        {
+            var (result, plan) = await read(tx);
+            return new BookingRead(tx, result, plan);
+        }
+    }
+
+    private sealed class BookingRead
+    {
+        private readonly Transaction transaction;
+        private readonly PreparedBooking? plan;
+        private bool used;
+        public TurnoBookingResult Result { get; }
+        public BookingRead(Transaction transaction, TurnoBookingResult result, PreparedBooking? plan)
+        {
+            this.transaction = transaction;
+            Result = result;
+            this.plan = plan;
+        }
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de reserva inválida.");
+            used = true;
+            plan?.Stage(tx);
+        }
+    }
+
+    private sealed class PreparedBooking
+    {
+        private readonly Transaction transaction;
+        private readonly Action stage;
+        private bool used;
+        private PreparedBooking(Transaction transaction, Action stage) { this.transaction = transaction; this.stage = stage; }
+        public static PreparedBooking Create(Transaction transaction, Action stage) => new(transaction, stage);
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de reserva inválida.");
+            used = true;
+            stage();
+        }
     }
 
     private async Task ValidarLavadosIniciados(Transaction tx, IEnumerable<DocumentSnapshot> appointments)
@@ -615,29 +724,103 @@ internal sealed class TurnoService(FirestoreDb db)
 
     internal Task CancelarWhatsApp(string id, string owner, string phone, string incarnation, long revision, string selection)
     {
-        if (!ValidDocumentId(owner) || !ValidDocumentId(phone) || string.IsNullOrWhiteSpace(incarnation) ||
-            string.IsNullOrWhiteSpace(selection) || revision < 0 || revision == long.MaxValue)
-            throw new ArgumentException("Autorización inválida.");
-        return CancelarInterno(id, owner, (phone, incarnation, revision, selection));
+        WhatsAppCancellationOperation.Validate(owner, phone, incarnation, revision, selection);
+        return ExecuteWhatsAppCancellation(id, owner, phone, incarnation, revision, selection);
+    }
+
+    private async Task ExecuteWhatsAppCancellation(string id, string owner, string phone, string incarnation, long revision, string selection)
+    {
+        var operation = WhatsAppCancellationOperation.Prepare(this, id, owner, phone, incarnation, revision, selection);
+        await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.ReadAsync(tx);
+            read.Stage(tx);
+            return true;
+        }));
+    }
+
+    internal sealed class WhatsAppCancellationOperation
+    {
+        private readonly CancellationOperation operation;
+        private WhatsAppCancellationOperation(CancellationOperation operation) => this.operation = operation;
+        internal static void Validate(string owner, string phone, string incarnation, long revision, string selection)
+        {
+            if (!ValidDocumentId(owner) || !ValidDocumentId(phone) || string.IsNullOrWhiteSpace(incarnation) ||
+                string.IsNullOrWhiteSpace(selection) || revision < 0 || revision == long.MaxValue)
+                throw new ArgumentException("Autorización inválida.");
+        }
+        internal static WhatsAppCancellationOperation Prepare(TurnoService service, string id, string owner, string phone, string incarnation, long revision, string selection)
+        {
+            Validate(owner, phone, incarnation, revision, selection);
+            return new(service.PrepareCancellation(id, owner, (phone, incarnation, revision, selection)));
+        }
+        internal static WhatsAppCancellationOperation PrepareFromSession(TurnoService service, string phone, string incarnation, long revision, string input, DateTime now)
+        {
+            if (!ValidDocumentId(phone) || string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue)
+                throw new ArgumentException("Autorización inválida.");
+            return new(service.PrepareCancellation("", null, scoped: (phone, incarnation, revision), input: input, frozenNow: now));
+        }
+        public Task<WhatsAppCancellationRead> ReadAsync(Transaction tx) => WhatsAppCancellationRead.ReadAsync(tx, this);
+        internal sealed class WhatsAppCancellationRead
+        {
+            private readonly CancellationRead read;
+            private WhatsAppCancellationRead(CancellationRead read) => this.read = read;
+            internal static async Task<WhatsAppCancellationRead> ReadAsync(Transaction tx, WhatsAppCancellationOperation operation) =>
+                new(await operation.operation.Read(tx));
+            internal bool Matched => read.Matched;
+            public void Stage(Transaction tx) => read.Stage(tx);
+        }
     }
 
     private async Task CancelarInterno(string id, string? owner, (string Phone, string Incarnation, long Revision, string Selection)? authorization = null, string? motivo = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        var turnoRef = db.Collection("turnos").Document(id);
-        var lockRef = db.Collection("coordinacion").Document("turnos");
-        var cascadeId = CancellationCascadeId(id);
-        var cascadeRef = db.Collection("turno_cascadas").Document(cascadeId);
-        var couponRef = db.Collection("turno_cupones").Document(CancellationCouponId(id));
-        var now = CancellationUtcNow();
+        var operation = PrepareCancellation(id, owner, authorization, motivo);
         await RetryAborted(() => db.RunTransactionAsync(async tx =>
+        {
+            var read = await operation.Read(tx);
+            read.Stage(tx);
+            return true;
+        }));
+    }
+
+    private CancellationOperation PrepareCancellation(string initialId, string? initialOwner, (string Phone, string Incarnation, long Revision, string Selection)? initialAuthorization = null, string? motivo = null,
+        (string Phone, string Incarnation, long Revision)? scoped = null, string? input = null, DateTime? frozenNow = null)
+    {
+        if (scoped == null) ArgumentException.ThrowIfNullOrWhiteSpace(initialId);
+        var lockRef = db.Collection("coordinacion").Document("turnos");
+        var now = frozenNow ?? CancellationUtcNow();
+        return new CancellationOperation(async tx => new CancellationRead(tx, await Read(tx)));
+
+        async Task<PreparedCancellation?> Read(Transaction tx)
         {
             // Match booking's capacity-before-reservations read order to avoid lock inversion.
             var capacityLock = await tx.GetSnapshotAsync(lockRef);
+            var id = initialId;
+            var owner = initialOwner;
+            var authorization = initialAuthorization;
             DocumentSnapshot? session = null;
+            if (scoped is { } requested)
+            {
+                session = await tx.GetSnapshotAsync(db.Collection("whatsapp_sessions").Document(requested.Phone));
+                var data = session.Exists ? session.ToDictionary() : null;
+                if (data == null || !data.TryGetValue("Id", out var phone) || !Equals(phone, requested.Phone) ||
+                    !data.TryGetValue("IncarnationId", out var incarnation) || !Equals(incarnation, requested.Incarnation) ||
+                    !data.TryGetValue("Revision", out var revision) || !Equals(revision, requested.Revision) ||
+                    !data.TryGetValue("CurrentState", out var state) || !Equals(state, "TURNO_CONFIRMAR")) return null;
+                if (!data.TryGetValue("SelectionId", out var selection) || selection is not string choice || string.IsNullOrWhiteSpace(choice) ||
+                    !data.TryGetValue("ClienteId", out var client) || client is not string clientId || !ValidDocumentId(clientId) ||
+                    !data.TryGetValue("CancellationAppointmentId", out var appointment) || appointment is not string appointmentId || !ValidDocumentId(appointmentId))
+                    throw new InvalidOperationException("Autorización de sesión inválida.");
+                if (input != "confirmar_" + choice) return null;
+                id = appointmentId; owner = clientId;
+                authorization = (requested.Phone, requested.Incarnation, requested.Revision, choice);
+            }
+            var turnoRef = db.Collection("turnos").Document(id);
+            var cascadeRef = db.Collection("turno_cascadas").Document(CancellationCascadeId(id));
+            var couponRef = db.Collection("turno_cupones").Document(CancellationCouponId(id));
             if (authorization is { } auth)
             {
-                session = await tx.GetSnapshotAsync(db.Collection("whatsapp_sessions").Document(auth.Phone));
+                session ??= await tx.GetSnapshotAsync(db.Collection("whatsapp_sessions").Document(auth.Phone));
                 var data = session.Exists ? session.ToDictionary() : null;
                 if (data == null || !data.TryGetValue("Id", out var phone) || !Equals(phone, auth.Phone) ||
                     !data.TryGetValue("ClienteId", out var client) || !Equals(client, owner) ||
@@ -656,7 +839,7 @@ internal sealed class TurnoService(FirestoreDb db)
                 !string.Equals(owner, persistedOwner, StringComparison.Ordinal)))
                 throw new InvalidOperationException("Turno no autorizado.");
             var estado = turno.GetValue<string>("Estado");
-            if (estado == "Cancelado" && authorization == null) return true;
+            if (estado == "Cancelado" && authorization == null) return null;
             if (estado != "Pendiente") throw new InvalidOperationException("El turno no está pendiente.");
             var cascade = await tx.GetSnapshotAsync(cascadeRef);
             if (cascade.Exists) throw new InvalidOperationException("Cascada de cancelación incompatible.");
@@ -676,6 +859,8 @@ internal sealed class TurnoService(FirestoreDb db)
                 coupon = TurnoCuponPolicy.Crear(turno.GetValue<string>("ClienteId"), terms.Porcentaje, now, terms.ValidezDias, false);
             }
             var version = capacityLock.Exists ? capacityLock.GetValue<long>("Version") : 0;
+            return PreparedCancellation.Create(tx, () =>
+            {
             if (authorization is { } valid && session != null)
                 tx.Update(session.Reference, new Dictionary<string, object> {
                     ["Revision"] = checked(valid.Revision + 1), ["CurrentState"] = "MENU_CLIENTE_AUTENTICADO",
@@ -691,8 +876,45 @@ internal sealed class TurnoService(FirestoreDb db)
             if (motivo != null) cancellation["MotivoCancelacion"] = motivo;
             tx.Update(turnoRef, cancellation);
             tx.Set(lockRef, new Dictionary<string, object> { ["Version"] = checked(version + 1) });
-            return true;
-        }));
+            });
+        }
+    }
+
+    private sealed class CancellationOperation
+    {
+        private readonly Func<Transaction, Task<CancellationRead>> read;
+        public CancellationOperation(Func<Transaction, Task<CancellationRead>> read) => this.read = read;
+        public Task<CancellationRead> Read(Transaction tx) => read(tx);
+    }
+
+    private sealed class CancellationRead
+    {
+        private readonly Transaction transaction;
+        private readonly PreparedCancellation? plan;
+        private bool used;
+        public CancellationRead(Transaction transaction, PreparedCancellation? plan) { this.transaction = transaction; this.plan = plan; }
+        internal bool Matched => plan != null;
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de cancelación inválida.");
+            used = true;
+            plan?.Stage(tx);
+        }
+    }
+
+    private sealed class PreparedCancellation
+    {
+        private readonly Transaction transaction;
+        private readonly Action stage;
+        private bool used;
+        private PreparedCancellation(Transaction transaction, Action stage) { this.transaction = transaction; this.stage = stage; }
+        public static PreparedCancellation Create(Transaction transaction, Action stage) => new(transaction, stage);
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de cancelación inválida.");
+            used = true;
+            stage();
+        }
     }
 
     internal async Task<bool> Crear(Turno turno, int slots, IReadOnlyList<TurnoOpening> openings, DateTime now, DateTime gridAnchor)

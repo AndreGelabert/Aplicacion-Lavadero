@@ -24,8 +24,24 @@ public class TurnoOfertaRespuestaWhatsAppFlowTests
     [LocalFirestoreFact]
     public async Task ResponsesAndStaleSessionAreTransactional()
     {
-        foreach (var answer in new[] { "SI", "NO", "stale" })
-        {
+        foreach (var answer in new[] { "SI", "NO", "stale" }) await CheckResponse(answer);
+    }
+
+    [LocalFirestoreFact]
+    public Task StaleAcceptButtonDoesNotWrite() => CheckResponse("oferta_si_offer", staleButton: true);
+
+    [LocalFirestoreFact]
+    public Task StaleRejectButtonDoesNotWrite() => CheckResponse("oferta_no_offer", staleButton: true);
+
+    [LocalFirestoreFact]
+    public async Task DirectButtonsPreserveSuccessfulResponses()
+    {
+        await CheckResponse("oferta_si_offer");
+        await CheckResponse("oferta_no_offer");
+    }
+
+    private async Task CheckResponse(string answer, bool staleButton = false)
+    {
             var db = new FirestoreDbBuilder { ProjectId = "demo-wa-flow-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
             const string phone = "5491112345678";
             var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
@@ -47,6 +63,32 @@ public class TurnoOfertaRespuestaWhatsAppFlowTests
             using var list = JsonDocument.Parse(handler.Messages.Last());
             var choice = list.RootElement.GetProperty("interactive").GetProperty("action").GetProperty("sections")[0].GetProperty("rows")[0].GetProperty("id").GetString()!;
             await flow.ProcessMessage(phone, choice);
+            if (staleButton)
+            {
+                var collections = new[] { "whatsapp_sessions", "turnos", "turno_ofertas", "turno_cascadas", "turno_ofertas_pendientes", "turno_aceptaciones", "turno_ofertas_terminales", "coordinacion", "clientes", "configuracion", "turno_adelanto_anclas", "empleados" };
+                QuerySnapshot[]? beforeMutation = null;
+                flow.AfterOfferSessionRead = async () =>
+                {
+                    await db.Collection("whatsapp_sessions").Document(phone).UpdateAsync("Revision", FieldValue.Increment(1));
+                    beforeMutation = await Task.WhenAll(collections.Select(c => db.Collection(c).GetSnapshotAsync()));
+                };
+                var count = handler.Messages.Count;
+                await flow.ProcessMessage(phone, answer);
+                Assert.NotNull(beforeMutation);
+                var afterMutation = await Task.WhenAll(collections.Select(c => db.Collection(c).GetSnapshotAsync()));
+                for (var i = 0; i < collections.Length; i++)
+                {
+                    var beforeDocs = beforeMutation[i].Documents.OrderBy(d => d.Id).ToArray();
+                    var afterDocs = afterMutation[i].Documents.OrderBy(d => d.Id).ToArray();
+                    Assert.Equal(beforeDocs.Select(d => d.Id), afterDocs.Select(d => d.Id));
+                    Assert.Equal(beforeDocs.Select(d => d.UpdateTime), afterDocs.Select(d => d.UpdateTime));
+                    Assert.Equal(beforeDocs.Select(d => JsonSerializer.Serialize(d.ToDictionary())), afterDocs.Select(d => JsonSerializer.Serialize(d.ToDictionary())));
+                }
+                using var response = JsonDocument.Parse(Assert.Single(handler.Messages.Skip(count)));
+                Assert.Equal("⚠️ La sesión cambió. Intenta nuevamente.", response.RootElement.GetProperty("text").GetProperty("body").GetString());
+                Assert.False(response.RootElement.TryGetProperty("interactive", out _));
+                return;
+            }
             var refs = new[] { db.Collection("turnos").Document("appointment"), db.Collection("turno_ofertas").Document("offer"), db.Collection("turno_cascadas").Document("cascade"), db.Collection("turno_ofertas_pendientes").Document("appointment"), db.Collection("coordinacion").Document("turnos"), db.Collection("coordinacion").Document("empleados") };
             if (answer == "stale") flow.AfterOfferSessionRead = async () => await db.Collection("whatsapp_sessions").Document(phone).UpdateAsync("Revision", FieldValue.Increment(1));
             var before = await Task.WhenAll(refs.Select(r => r.GetSnapshotAsync()));
@@ -67,22 +109,22 @@ public class TurnoOfertaRespuestaWhatsAppFlowTests
             }
             else
             {
-                Assert.Equal(answer == "SI" ? "Aceptada" : "Rechazada", after[1].GetValue<string>("Estado"));
-                Assert.Equal(answer == "SI" ? proposed : original, after[0].GetValue<DateTime>("InicioUtc"));
-                Assert.Equal(answer == "SI" ? proposed.AddMinutes(30) : original.AddMinutes(30), after[0].GetValue<DateTime>("FinUtc"));
+                var accepted = answer == "SI" || answer == "oferta_si_offer";
+                Assert.Equal(accepted ? "Aceptada" : "Rechazada", after[1].GetValue<string>("Estado"));
+                Assert.Equal(accepted ? proposed : original, after[0].GetValue<DateTime>("InicioUtc"));
+                Assert.Equal(accepted ? proposed.AddMinutes(30) : original.AddMinutes(30), after[0].GetValue<DateTime>("FinUtc"));
                 Assert.Equal("", after[2].GetValue<string>("PendingId"));
                 Assert.False(after[3].Exists);
-                Assert.Equal(answer == "SI", (await db.Collection("turno_aceptaciones").Document("offer").GetSnapshotAsync()).Exists);
+                Assert.Equal(accepted, (await db.Collection("turno_aceptaciones").Document("offer").GetSnapshotAsync()).Exists);
                 Assert.Equal("MENU_TURNOS", sessionAfter.GetValue<string>("CurrentState"));
                 Assert.Equal(2, messages.Length);
-                Assert.Equal(answer == "SI" ? "✅ Tu turno fue adelantado." : "La oferta fue rechazada.", messages[0].RootElement.GetProperty("text").GetProperty("body").GetString());
+                Assert.Equal(accepted ? "✅ Tu turno fue adelantado." : "La oferta fue rechazada.", messages[0].RootElement.GetProperty("text").GetProperty("body").GetString());
                 var menu = messages[1].RootElement.GetProperty("interactive");
                 Assert.Equal("📅 *Gestión de Turnos*\n\n¿Qué deseas hacer?", menu.GetProperty("body").GetProperty("text").GetString());
                 Assert.Equal(new[] { "reservar_turno", "mis_turnos", "cancelar_turno", "ofertas_turno", "menu_principal" },
                     menu.GetProperty("action").GetProperty("sections")[0].GetProperty("rows").EnumerateArray().Select(row => row.GetProperty("id").GetString()).ToArray());
             }
             foreach (var message in messages) message.Dispose();
-        }
     }
 
     [LocalFirestoreFact]

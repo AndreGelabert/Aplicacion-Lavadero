@@ -8,6 +8,111 @@ namespace Firebase.Services;
 /// </summary>
 public partial class WhatsAppFlowService
 {
+    private static readonly string[] ClientEditTempKeys =
+    [
+        "nuevo_nombre", "nuevo_apellido", "nuevo_email",
+        "nombre_anterior", "apellido_anterior", "email_anterior", "campo_editado"
+    ];
+
+    internal async Task<bool> TryCompleteScopedClientEdit(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var message = await ReadClaimedMessageAsync(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (message == null) return false;
+            var answer = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim().ToUpperInvariant();
+            if (answer is not ("SI" or "SÍ" or "S")) return false;
+            var session = await _sessionService.ReadGuardedSessionMutation(tx, sender, incarnation, revision, null, now);
+            if (session == null || session.OriginalState != WhatsAppFlowStates.CONFIRMAR_EDICION ||
+                string.IsNullOrWhiteSpace(session.OriginalClientId)) return false;
+            var clientSnap = await tx.GetSnapshotAsync(_firestore.Collection("clientes").Document(session.OriginalClientId));
+            if (!clientSnap.Exists) return false;
+            var cliente = clientSnap.ConvertTo<Cliente>();
+            var campoEditado = session.Draft.GetValueOrDefault("campo_editado", "");
+            string valorAnterior, valorNuevo;
+            switch (campoEditado)
+            {
+                case "Nombre":
+                    valorAnterior = cliente.Nombre;
+                    valorNuevo = session.Draft.GetValueOrDefault("nuevo_nombre", "").Trim();
+                    if (!EsTextoValido(valorNuevo)) return false;
+                    cliente.Nombre = valorNuevo;
+                    break;
+                case "Apellido":
+                    valorAnterior = cliente.Apellido;
+                    valorNuevo = session.Draft.GetValueOrDefault("nuevo_apellido", "").Trim();
+                    if (!EsTextoValido(valorNuevo)) return false;
+                    cliente.Apellido = valorNuevo;
+                    break;
+                case "Email":
+                    valorAnterior = cliente.Email;
+                    valorNuevo = session.Draft.GetValueOrDefault("nuevo_email", "").Trim();
+                    if (!EsEmailValido(valorNuevo)) return false;
+                    cliente.Email = valorNuevo;
+                    break;
+                case "Preferencias":
+                    valorAnterior = DescribeNotificationPreference(cliente.PrefiereWhatsApp, cliente.PrefiereEmail);
+                    cliente.NotificarPorWhatsApp = session.Draft.GetValueOrDefault("NotificarPorWhatsApp") == "true";
+                    cliente.NotificarPorEmail = session.Draft.GetValueOrDefault("NotificarPorEmail") == "true";
+                    cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
+                    valorNuevo = DescribeNotificationPreference(cliente.PrefiereWhatsApp, cliente.PrefiereEmail);
+                    break;
+                default:
+                    return false;
+            }
+            var clientPlan = _clienteService.BindClientUpdate(tx, _clienteService.CreateClientUpdateInputs(cliente));
+            var text = $"✅ *{campoEditado} actualizado correctamente*\n\n" +
+                       $"{campoEditado} anterior: {valorAnterior}\n" +
+                       $"{campoEditado} nuevo: {valorNuevo}\n\n" +
+                       "Tus datos han sido actualizados exitosamente.\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
+            if (completion == null) return false;
+            _clienteService.StageClientUpdate(tx, clientPlan);
+            _sessionService.StageGuardedSessionMutation(tx, session, new WhatsAppSessionService.SessionMutationSpec
+            {
+                NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
+                RemoveTempKeys = ClientEditTempKeys
+            });
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
+    internal async Task<bool> TryCompleteScopedClientPreferencesEdit(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var message = await ReadClaimedMessageAsync(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (message == null) return false;
+            var input = WhatsAppIncomingMessageText.Extract(message) ?? "";
+            if (!TryParseNotificationPreference(input, out var whatsapp, out var email)) return false;
+            var session = await _sessionService.ReadGuardedSessionMutation(tx, sender, incarnation, revision, null, now);
+            if (session == null || session.OriginalState != WhatsAppFlowStates.EDITAR_PREFERENCIAS ||
+                string.IsNullOrWhiteSpace(session.OriginalClientId)) return false;
+            var clientSnap = await tx.GetSnapshotAsync(_firestore.Collection("clientes").Document(session.OriginalClientId));
+            if (!clientSnap.Exists) return false;
+            var cliente = clientSnap.ConvertTo<Cliente>();
+            cliente.NotificarPorWhatsApp = whatsapp;
+            cliente.NotificarPorEmail = email;
+            cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
+            var clientPlan = _clienteService.BindClientUpdate(tx, _clienteService.CreateClientUpdateInputs(cliente));
+            var text = $"✅ Preferencias actualizadas: {DescribeNotificationPreference(whatsapp, email)}.\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
+            if (completion == null) return false;
+            _clienteService.StageClientUpdate(tx, clientPlan);
+            _sessionService.StageGuardedSessionMutation(tx, session, new WhatsAppSessionService.SessionMutationSpec
+            {
+                NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO
+            });
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
     /// <summary>
     /// Maneja el menú de edición de datos
     /// </summary>

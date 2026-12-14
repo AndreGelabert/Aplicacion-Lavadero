@@ -490,9 +490,9 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
         return sessionRef;
     }
 
-    private static void ConsumeWhatsApp(Transaction tx, DocumentReference session, WhatsAppCapability capability) =>
+    private static void ConsumeWhatsApp(Transaction tx, DocumentReference session, WhatsAppCapability capability, DateTime? frozenTime = null) =>
         tx.Update(session, new Dictionary<string, object> { ["Revision"] = capability.Revision + 1,
-            ["CurrentState"] = "MENU_CLIENTE_AUTENTICADO", ["SelectionId"] = FieldValue.Delete, ["LastInteraction"] = DateTime.UtcNow });
+            ["CurrentState"] = "MENU_CLIENTE_AUTENTICADO", ["SelectionId"] = FieldValue.Delete, ["LastInteraction"] = frozenTime ?? DateTime.UtcNow });
 
     internal record EmailCapability(string ClientId, string Hash, bool HttpErrors = false);
 
@@ -548,11 +548,55 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
 
     private async Task AcceptCore(string cascadeId, string offerId, DateTime time, WhatsAppCapability? capability, EmailCapability? email = null, CancellationToken cancellationToken = default)
     {
+        var operation = PrepareOfferAcceptance(cascadeId, offerId, time, capability, email);
+        Task<bool> Operation() => db.RunTransactionAsync(async tx =>
+        {
+            var plan = await operation.ReadAsync(tx);
+            plan?.Stage(tx);
+            return true;
+        }, cancellationToken: cancellationToken);
+        if (email != null) await TurnoService.RetryAborted(Operation, cancellationToken);
+        else await TurnoService.RetryAborted(Operation);
+    }
+
+    internal sealed class WhatsAppAcceptOperation
+    {
+        private readonly OfferAcceptanceOperation operation;
+        private WhatsAppAcceptOperation(OfferAcceptanceOperation operation) => this.operation = operation;
+        internal static WhatsAppAcceptOperation Prepare(TurnoOfertaPersistence service, string cascadeId, string offerId, DateTime time, WhatsAppCapability capability)
+        {
+            ArgumentNullException.ThrowIfNull(capability);
+            return new(service.PrepareOfferAcceptance(cascadeId, offerId, time, capability, null, time));
+        }
+        public Task<WhatsAppAcceptRead> ReadAsync(Transaction tx) => WhatsAppAcceptRead.ReadAsync(tx, this);
+        internal sealed class WhatsAppAcceptRead
+        {
+            private readonly Transaction transaction;
+            private readonly PreparedOfferAcceptance? plan;
+            private bool staged;
+            private WhatsAppAcceptRead(Transaction transaction, PreparedOfferAcceptance? plan) => (this.transaction, this.plan) = (transaction, plan);
+            internal static async Task<WhatsAppAcceptRead> ReadAsync(Transaction tx, WhatsAppAcceptOperation operation) =>
+                new(tx, await operation.operation.ReadAsync(tx));
+            public void Stage(Transaction tx)
+            {
+                if (tx != transaction || staged) throw new InvalidOperationException();
+                staged = true;
+                plan?.Stage(tx);
+            }
+        }
+    }
+
+    private sealed record OfferAcceptanceOperation(Func<Transaction, Task<PreparedOfferAcceptance?>> ReadAsync);
+
+    private OfferAcceptanceOperation PrepareOfferAcceptance(string cascadeId, string offerId, DateTime time, WhatsAppCapability? capability, EmailCapability? email, DateTime? frozenTime = null)
+    {
         if (!ValidId(cascadeId) || !ValidId(offerId) || !Utc(time)) throw new ArgumentException("Transición inválida.");
         var lockRef = db.Collection("coordinacion").Document("turnos");
         var cascadeRef = db.Collection("turno_cascadas").Document(cascadeId);
         var offerRef = db.Collection("turno_ofertas").Document(offerId);
-        Task<bool> Operation() => db.RunTransactionAsync(async tx =>
+        return new OfferAcceptanceOperation(Read);
+
+        async Task<PreparedOfferAcceptance?> Read(Transaction tx)
         {
             var capacity = await tx.GetSnapshotAsync(lockRef);
             var cascade = await tx.GetSnapshotAsync(cascadeRef);
@@ -585,13 +629,13 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
             if (item.Estado == "Aceptada")
             {
                 // Legacy accepted offers have no durable proof; never manufacture it on replay.
-                if (!Utc(turno.InicioUtc) || !Utc(turno.FinUtc) || turno.FinUtc <= turno.InicioUtc ||
+                if (!receipt.Exists || !Utc(turno.InicioUtc) || !Utc(turno.FinUtc) || turno.FinUtc <= turno.InicioUtc ||
                     !ValidId(item.ClienteId) || turno.ClienteId != item.ClienteId ||
                     (offer.ContainsField("ExpectedVacancyVersion") &&
                         (!offer.TryGetValue<DateTime>("OriginalEndUtc", out var originalEnd) ||
                          !receipt.TryGetValue<DateTime>("OriginalEndUtc", out var receiptEnd) || originalEnd != receiptEnd)) ||
-                    cascade.GetValue<string>("PendingId") == offerId || !receipt.Exists ||
-                    !receipt.TryGetValue<string>("CascadeId", out var proofCascade) || proofCascade != cascadeId ||
+                    cascade.GetValue<string>("PendingId") == offerId ||
+                    !receipt.ToDictionary().TryGetValue("CascadeId", out var proofCascade) || proofCascade is not string proofCascadeId || proofCascadeId != cascadeId ||
                     !receipt.TryGetValue<string>("AppointmentId", out var proofAppointment) || proofAppointment != item.AppointmentId ||
                     !receipt.TryGetValue<DateTime>("OriginalUtc", out var proofStart) || proofStart != item.OriginalUtc ||
                     !receipt.TryGetValue<DateTime>("OriginalEndUtc", out var proofEnd) || proofEnd <= proofStart ||
@@ -600,7 +644,7 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
                     !receipt.TryGetValue<DateTime>("ProposedUtc", out var proofProposed) || proofProposed != item.ProposedUtc ||
                     !receipt.TryGetValue<DateTime>("AnchorUtc", out var proofAnchor) || proofAnchor != item.AnchorUtc)
                     throw new InvalidOperationException("Aceptación incompatible.");
-                return true;
+                return null;
             }
             if (email?.HttpErrors == true && (!claim.Exists || !claim.TryGetValue<string>("CascadeId", out var claimCascade) || claimCascade != cascadeId ||
                 !claim.TryGetValue<string>("OfferId", out var claimedOffer) || claimedOffer != offerId))
@@ -642,7 +686,9 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
                 TurnoAdelantoEligibilityPolicy.OtherReservations(item.AppointmentId, intervals), time, gridAnchor, config.IntervaloInicioTurnosMinutos))
                 throw new InvalidOperationException("Capacidad no disponible.");
             var end = item.ProposedUtc.AddTicks(turno.FinUtc.Ticks - turno.InicioUtc.Ticks);
-            if (session != null) ConsumeWhatsApp(tx, session, capability!);
+            return PreparedOfferAcceptance.Create(tx, () =>
+            {
+            if (session != null) ConsumeWhatsApp(tx, session, capability!, frozenTime);
             if (emailAuth != null) ConsumeEmail(tx, emailAuth.Value.Reference, "Accept", offerId, item.AppointmentId);
             tx.Delete(claim.Reference);
             tx.Create(receiptRef, new Dictionary<string, object> { ["CascadeId"] = cascadeId, ["AppointmentId"] = item.AppointmentId,
@@ -664,10 +710,23 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
             var version = capacity.Exists ? capacity.GetValue<long>("Version") : 0;
             tx.Set(lockRef, new Dictionary<string, object> { ["Version"] = checked(version + 1) });
             EmployeeMembershipVersion.Advance(tx, membership);
-            return true;
-        }, cancellationToken: cancellationToken);
-        if (email != null) await TurnoService.RetryAborted(Operation, cancellationToken);
-        else await TurnoService.RetryAborted(Operation);
+            });
+        }
+    }
+
+    private sealed class PreparedOfferAcceptance
+    {
+        private readonly Transaction transaction;
+        private readonly Action stage;
+        private bool used;
+        private PreparedOfferAcceptance(Transaction transaction, Action stage) { this.transaction = transaction; this.stage = stage; }
+        public static PreparedOfferAcceptance Create(Transaction transaction, Action stage) => new(transaction, stage);
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de oferta inválida.");
+            used = true;
+            stage();
+        }
     }
 
     internal Task Reject(string cascadeId, string offerId, DateTime time) => Transition(cascadeId, offerId, time, false);
@@ -675,12 +734,71 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
     internal Task RejectWhatsApp(string cascadeId, string offerId, DateTime time, WhatsAppCapability capability) =>
         Transition(cascadeId, offerId, time, false, capability ?? throw new ArgumentNullException(nameof(capability)));
 
+    internal sealed class WhatsAppRejectOperation
+    {
+        private readonly OfferTransitionOperation operation;
+        private WhatsAppRejectOperation(OfferTransitionOperation operation) => this.operation = operation;
+        internal static WhatsAppRejectOperation Prepare(TurnoOfertaPersistence service, string cascadeId, string offerId, DateTime time, WhatsAppCapability capability)
+        {
+            ArgumentNullException.ThrowIfNull(capability);
+            return new(service.PrepareOfferTransition(cascadeId, offerId, time, false, capability, null, time));
+        }
+        public Task<WhatsAppRejectRead> ReadAsync(Transaction tx) => WhatsAppRejectRead.ReadAsync(tx, this);
+        internal sealed class WhatsAppRejectRead
+        {
+            private readonly Transaction transaction;
+            private readonly PreparedOfferTransition? plan;
+            private bool staged;
+            private WhatsAppRejectRead(Transaction transaction, PreparedOfferTransition? plan) => (this.transaction, this.plan) = (transaction, plan);
+            internal static async Task<WhatsAppRejectRead> ReadAsync(Transaction tx, WhatsAppRejectOperation operation) =>
+                new(tx, await operation.operation.ReadAsync(tx));
+            public void Stage(Transaction tx)
+            {
+                if (tx != transaction || staged) throw new InvalidOperationException();
+                staged = true;
+                plan?.Stage(tx);
+            }
+        }
+    }
+
+    private sealed class PreparedOfferTransition
+    {
+        private readonly Transaction transaction;
+        private readonly Action stage;
+        private bool used;
+        private PreparedOfferTransition(Transaction transaction, Action stage) { this.transaction = transaction; this.stage = stage; }
+        public static PreparedOfferTransition Create(Transaction transaction, Action stage) => new(transaction, stage);
+        public void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction) || used) throw new InvalidOperationException("Preparación de oferta inválida.");
+            used = true;
+            stage();
+        }
+    }
+
+    private sealed record OfferTransitionOperation(Func<Transaction, Task<PreparedOfferTransition?>> ReadAsync);
+
     private async Task Transition(string cascadeId, string offerId, DateTime time, bool expire, WhatsAppCapability? capability = null, EmailCapability? email = null, CancellationToken cancellationToken = default)
+    {
+        var operation = PrepareOfferTransition(cascadeId, offerId, time, expire, capability, email);
+        Task<bool> Operation() => db.RunTransactionAsync(async tx =>
+        {
+            var plan = await operation.ReadAsync(tx);
+            plan?.Stage(tx);
+            return true;
+        }, cancellationToken: cancellationToken);
+        if (email != null) await TurnoService.RetryAborted(Operation, cancellationToken);
+        else await TurnoService.RetryAborted(Operation);
+    }
+
+    private OfferTransitionOperation PrepareOfferTransition(string cascadeId, string offerId, DateTime time, bool expire, WhatsAppCapability? capability, EmailCapability? email, DateTime? frozenTime = null)
     {
         if (!ValidId(cascadeId) || !ValidId(offerId) || !Utc(time)) throw new ArgumentException("Transición inválida.");
         var cascadeRef = db.Collection("turno_cascadas").Document(cascadeId);
         var offerRef = db.Collection("turno_ofertas").Document(offerId);
-        Task<bool> Operation() => db.RunTransactionAsync(async tx =>
+        return new OfferTransitionOperation(Read);
+
+        async Task<PreparedOfferTransition?> Read(Transaction tx)
         {
             var cascade = await tx.GetSnapshotAsync(cascadeRef);
             var offer = await tx.GetSnapshotAsync(offerRef);
@@ -702,10 +820,10 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
             if (item.Estado == target)
             {
                 if (cascade.GetValue<string>("PendingId") == offerId || !ledger.Exists ||
-                    !ledger.TryGetValue<string>("OfferId", out var terminalOffer) || terminalOffer != offerId ||
+                    !ledger.ToDictionary().TryGetValue("OfferId", out var terminalValue) || terminalValue is not string terminalOffer || terminalOffer != offerId ||
                     !ledger.TryGetValue<string>("Estado", out var terminalState) || terminalState != target)
                     throw new InvalidOperationException("Marcador incompatible.");
-                return true;
+                return null;
             }
             if (item.Estado != "Pendiente" || cascade.GetValue<string>("PendingId") != offerId || time < item.CreatedUtc ||
                 (expire ? time < item.ExpiresUtc : time >= item.ExpiresUtc))
@@ -730,7 +848,9 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
                 throw new InvalidOperationException("Oferta incompatible con el turno.");
             ValidateOfferDuration(item, turno);
             if (ledger.Exists) throw new InvalidOperationException("Horario ya ofrecido.");
-            if (session != null) ConsumeWhatsApp(tx, session, capability!);
+            return PreparedOfferTransition.Create(tx, () =>
+            {
+            if (session != null) ConsumeWhatsApp(tx, session, capability!, frozenTime);
             if (emailAuth != null) ConsumeEmail(tx, emailAuth.Value.Reference, "Reject", offerId, item.AppointmentId);
             tx.Delete(claim.Reference);
             tx.Create(ledgerRef, new Dictionary<string, object> { ["OfferId"] = offerId, ["Estado"] = target });
@@ -739,9 +859,7 @@ internal sealed class TurnoOfertaPersistence(FirestoreDb db)
                 tx.Update(cascadeRef, new Dictionary<string, object> { ["PendingId"] = "", ["ContinuationState"] = "Pendiente", ["LastTerminalOfferId"] = offerId });
             else
                 tx.Update(cascadeRef, "PendingId", "");
-            return true;
-        }, cancellationToken: cancellationToken);
-        if (email != null) await TurnoService.RetryAborted(Operation, cancellationToken);
-        else await TurnoService.RetryAborted(Operation);
+            });
+        }
     }
 }

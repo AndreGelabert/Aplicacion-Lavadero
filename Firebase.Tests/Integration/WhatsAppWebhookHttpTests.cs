@@ -1,6 +1,12 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using Google.Api.Gax;
+using Google.Cloud.Firestore;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
 using Firebase.Controllers;
 using Firebase.Models;
 using Firebase.Services;
@@ -67,6 +73,76 @@ public class WhatsAppWebhookHttpTests
             Assert.Equal(scenario == "valid" ? 1 : 0, flowLogger.Entries);
         }
         finally { await host.StopAsync(); }
+    }
+
+    [LocalFirestoreFact]
+    public async Task SignedWebhook_PreservesIncomingTextSelection()
+    {
+        var cases = new[]
+        {
+            ("\"type\":\"text\",\"text\":{\"body\":\"mis_turnos\"},\"button\":{\"id\":\"ignored\",\"title\":\"ignored\",\"payload\":\"reservar_turno\"}", false),
+            ("\"type\":\"interactive\",\"interactive\":{\"type\":\"button_reply\",\"button_reply\":{\"id\":\"mis_turnos\",\"title\":\"ignored\"},\"list_reply\":{\"id\":\"reservar_turno\",\"title\":\"ignored\"}}", false),
+            ("\"type\":\"interactive\",\"interactive\":{\"type\":\"list_reply\",\"button_reply\":{\"id\":\"reservar_turno\",\"title\":\"ignored\"},\"list_reply\":{\"id\":\"mis_turnos\",\"title\":\"ignored\"}}", false),
+            ("\"type\":\"button\",\"button\":{\"id\":\"ignored\",\"title\":\"ignored\",\"payload\":\"mis_turnos\",\"text\":\"reservar_turno\"}", false),
+            ("\"type\":\"button\",\"button\":{\"id\":\"ignored\",\"title\":\"ignored\",\"payload\":null,\"text\":\"reservar_turno\"}", true),
+            ("\"type\":\"button\",\"button\":{\"id\":\"ignored\",\"title\":\"ignored\",\"payload\":\"\",\"text\":\"reservar_turno\"}", false)
+        };
+        foreach (var (content, booking) in cases)
+        {
+            var db = new FirestoreDbBuilder { ProjectId = "demo-wa-http-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
+            const string phone = "5491112345678";
+            var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+            await sessions.GetOrCreateSession(phone);
+            await sessions.AssociateClienteToSession(phone, "owner");
+            var before = await sessions.GetOrCreateSession(phone);
+            await db.Collection("vehiculos").Document("owned").SetAsync(new { ClienteId = "owner", Patente = "ABC123", Estado = "Activo", TipoVehiculo = "Auto" });
+            var handler = new CaptureHandler();
+            var settings = Options.Create(new WhatsAppSettings { AccessToken = "synthetic", PhoneNumberId = "synthetic", VerifyToken = "synthetic", AppSecret = Secret });
+            var meta = new MetaWhatsAppService(new HttpClient(handler), settings, NullLogger<MetaWhatsAppService>.Instance);
+            var flow = new WhatsAppFlowService(sessions, meta, null!, null!, null!, null!, null!, null!, NullLogger<WhatsAppFlowService>.Instance, new TurnoConsultaService(db), db);
+            var controller = new WhatsAppWebhookController(settings, flow, meta, NullLogger<WhatsAppWebhookController>.Instance);
+            var json = "{\"entry\":[{\"changes\":[{\"field\":\"messages\",\"value\":{\"messaging_product\":\"whatsapp\",\"messages\":[{\"from\":\"" + phone + "\",\"id\":\"id\",\"timestamp\":\"123\"," + content + "}]}}]}]}";
+            controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+            controller.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(json));
+            controller.Request.Headers["X-Hub-Signature-256"] = Sign(json);
+            Assert.IsType<OkResult>(await controller.ReceiveMessage());
+            var session = await sessions.GetOrCreateSession(phone);
+            if (content.Contains("\"payload\":\"\""))
+            {
+                Assert.Empty(handler.Messages);
+                Assert.Equal("MENU_CLIENTE_AUTENTICADO", session.CurrentState);
+                Assert.Equal(before.Revision, session.Revision);
+            }
+            else
+            {
+                Assert.Equal(booking ? 2 : 3, handler.Messages.Count);
+                using var receipt = JsonDocument.Parse(handler.Messages[0]);
+                Assert.Equal("read", receipt.RootElement.GetProperty("status").GetString());
+                Assert.Equal("id", receipt.RootElement.GetProperty("message_id").GetString());
+                using var response = JsonDocument.Parse(handler.Messages[1]);
+                if (booking) Assert.Contains("ABC123", response.RootElement.ToString());
+                else
+                {
+                    Assert.Contains("No tienes próximos turnos", response.RootElement.GetProperty("text").GetProperty("body").GetString());
+                    using var menu = JsonDocument.Parse(handler.Messages[2]);
+                    Assert.Equal("list", menu.RootElement.GetProperty("interactive").GetProperty("type").GetString());
+                    Assert.Contains("mis_turnos", menu.RootElement.ToString());
+                }
+                Assert.Equal(booking ? "TURNO_RESERVA_VEHICULO" : "MENU_TURNOS", session.CurrentState);
+                Assert.Equal(before.Revision + 1, session.Revision);
+            }
+            Assert.Empty((await db.Collection("turnos").GetSnapshotAsync()).Documents);
+        }
+    }
+
+    private sealed class CaptureHandler : HttpMessageHandler
+    {
+        public List<string> Messages { get; } = new();
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Messages.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
     }
 
     private sealed class ReceiptHandler : HttpMessageHandler

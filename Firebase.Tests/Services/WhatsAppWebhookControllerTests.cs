@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.Http;
 using Firebase.Controllers;
 using Firebase.Models;
+using Firebase.Models.WhatsApp;
 using Firebase.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
@@ -217,6 +218,18 @@ public class WhatsAppWebhookControllerTests
               }]
             }}]}]}
             """);
+    }
+
+    [Theory]
+    [InlineData("text", null)]
+    [InlineData("interactive", null)]
+    [InlineData("button", null)]
+    [InlineData("image", null)]
+    [InlineData("TEXT", null)]
+    public void ExtractText_AbsentContentOrUnsupportedTypeReturnsNull(string type, string? expected)
+    {
+        var message = new WhatsAppIncomingMessage { From = "test", Id = "id", Timestamp = "123", Type = type };
+        Assert.Equal(expected, WhatsAppIncomingMessageText.Extract(message));
     }
 
     [Fact]

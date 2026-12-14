@@ -18,21 +18,154 @@ public class VehicleOwnershipRegressionTests
     private static FirestoreDb Database() => new FirestoreDbBuilder { ProjectId = "demo-lava-" + Guid.NewGuid().ToString("N")[..16], EmulatorDetection = EmulatorDetection.EmulatorOnly }.Build();
 
     [LocalFirestoreFact]
+    public async Task RegistrationSessionAndResponseShareTransaction()
+    {
+        const string phone = "5491112345678";
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var db = Database(); var clients = new ClienteService(db);
+        var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        var client = MakeClient("", "11111111");
+        var car = new Vehiculo { Id = "", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto" };
+        var proposal = new VehicleCatalogueProposal();
+        var inputs = clients.CreateRegistrationInputs(client, new() { new() { Nuevo = car, Propuesta = proposal } }, true, false, false);
+        Assert.NotNull(inputs);
+        var initial = await sessions.GetOrCreateSession(phone);
+        Assert.True(await sessions.TryTransition(phone, initial.IncarnationId, 0, "INICIO", null, "confirm", "choice"));
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, "one", "p1");
+        await WhatsAppWebhookInbox.RegisterScoped(db, "a", phone, "two", "p2");
+        var lease = (await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "one", now, now.AddMinutes(1)))!;
+        var session = db.Collection("whatsapp_sessions").Document(phone);
+        var before = await session.GetSnapshotAsync();
+        var messages = (await db.Collection("whatsapp_inbox_scoped").GetSnapshotAsync()).Documents;
+        var conversation = Assert.Single((await db.Collection("whatsapp_inbox_conversations").GetSnapshotAsync()).Documents);
+        var calls = 0;
+        var dispatcher = new WhatsAppOutboxDispatcher(db, "a", (to, text, ct) => { Assert.Equal(phone, to); Assert.Equal("reply", text); calls++; return Task.FromResult(true); }, TimeSpan.FromMinutes(1));
+        async Task<bool> Run(long revision, bool abort) => await db.RunTransactionAsync(async tx =>
+        {
+            Assert.Equal(0, calls);
+            var registration = await clients.ReadRegistration(tx, inputs);
+            var transition = await sessions.ReadClientAssociation(tx, phone, initial.IncarnationId, revision, inputs.ClientId);
+            var response = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(db, tx, "a", phone, "one", lease.Token, lease.Generation, now, "reply");
+            if (registration == null || transition == null || response == null) return false;
+            registration.Stage(tx);
+            sessions.StageClientAssociation(tx, transition);
+            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, response);
+            if (abort) throw new InvalidOperationException("abort");
+            return true;
+        });
+        async Task Unchanged()
+        {
+            foreach (var name in new[] { "clientes", "vehiculos", "vehiclePlateGuards", "vehicleCatalogueProposals", "whatsapp_outbox" })
+                Assert.Empty((await db.Collection(name).GetSnapshotAsync()).Documents);
+            var unchangedSession = await session.GetSnapshotAsync();
+            Assert.Equal(before.UpdateTime, unchangedSession.UpdateTime);
+            Assert.Equal(before.ToDictionary().GetValueOrDefault("ClienteId"), unchangedSession.ToDictionary().GetValueOrDefault("ClienteId"));
+            foreach (var message in messages) Assert.Equal(message.UpdateTime, (await message.Reference.GetSnapshotAsync()).UpdateTime);
+            Assert.Equal(conversation.UpdateTime, (await conversation.Reference.GetSnapshotAsync()).UpdateTime);
+            Assert.Equal("", client.Id); Assert.Equal("", car.Id); Assert.True(string.IsNullOrEmpty(proposal.VehiculoId)); Assert.Equal(0, calls);
+        }
+        Assert.False(await Run(0, false)); await Unchanged();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(1, true)); await Unchanged();
+        Assert.True(await Run(1, false));
+        var storedClient = Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents).ConvertTo<Cliente>();
+        var storedCar = Assert.Single((await db.Collection("vehiculos").GetSnapshotAsync()).Documents).ConvertTo<Vehiculo>();
+        Assert.Equal(storedClient.Id, storedCar.ClienteId); Assert.Equal(new[] { storedClient.Id }, storedCar.ClientesIds);
+        Assert.Equal(new[] { storedCar.Id }, storedClient.VehiculosIds);
+        Assert.Single((await db.Collection("vehiclePlateGuards").GetSnapshotAsync()).Documents);
+        Assert.Single((await db.Collection("vehicleCatalogueProposals").GetSnapshotAsync()).Documents);
+        var after = await session.GetSnapshotAsync();
+        Assert.Equal(inputs.ClientId, storedClient.Id);
+        Assert.Equal(storedClient.Id, after.GetValue<string>("ClienteId"));
+        Assert.Equal("MENU_CLIENTE_AUTENTICADO", after.GetValue<string>("CurrentState")); Assert.Equal(2L, after.GetValue<long>("Revision"));
+        Assert.Equal("Completed", (await Assert.Single(messages, x => x.GetValue<string>("Id") == "one").Reference.GetSnapshotAsync()).GetValue<string>("State"));
+        Assert.Equal("one", (await conversation.Reference.GetSnapshotAsync()).GetValue<string>("Barrier"));
+        Assert.Equal("Pending", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        Assert.Null(await db.RunTransactionAsync(tx => WhatsAppWebhookInbox.ReadScopedResponseCompletion(db, tx, "a", phone, "one", lease.Token, lease.Generation, now, "reply")));
+        Assert.False(await Run(1, false));
+        Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents); Assert.Single((await db.Collection("vehiculos").GetSnapshotAsync()).Documents);
+        Assert.Equal("", client.Id); Assert.Equal("", car.Id); Assert.True(string.IsNullOrEmpty(proposal.VehiculoId));
+        Assert.Null(await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "two", now, now.AddMinutes(1)));
+        Assert.Equal(0, calls);
+        Assert.Equal(WhatsAppOutboxDispatcher.Result.Accepted, await dispatcher.Dispatch("a", "one", 0)); Assert.Equal(1, calls);
+        Assert.Equal("Accepted", (await WhatsAppOutboxPersistence.Load(db, "a", "one", 0))!.State);
+        Assert.NotNull(await WhatsAppWebhookInbox.ClaimScoped(db, "a", phone, "two", now, now.AddMinutes(1)));
+    }
+
+    [LocalFirestoreFact]
+    public async Task PreparedRegistrationAbortLeavesNoEffects()
+    {
+        var db = Database(); var service = new ClienteService(db);
+        var client = MakeClient("", "11111111");
+        var car = new Vehiculo { Id = "", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto" };
+        var proposal = new VehicleCatalogueProposal();
+        var inputs = service.CreateRegistrationInputs(client, new() { new() { Nuevo = car, Propuesta = proposal } }, true, false, false);
+        Assert.NotNull(inputs);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.RunTransactionAsync<int>(async tx =>
+        {
+            var prepared = await service.ReadRegistration(tx, inputs);
+            Assert.NotNull(prepared);
+            prepared.Stage(tx);
+            tx.Create(db.Collection("syntheticEffects").Document("effect"), new Dictionary<string, object> { ["value"] = true });
+            throw new InvalidOperationException("abort");
+        }));
+        foreach (var collection in new[] { "clientes", "vehiculos", "vehiclePlateGuards", "vehicleCatalogueProposals", "syntheticEffects" })
+            Assert.Empty((await db.Collection(collection).GetSnapshotAsync()).Documents);
+        Assert.Equal("", client.Id); Assert.Equal("", car.Id); Assert.True(string.IsNullOrEmpty(proposal.VehiculoId));
+    }
+
+    [LocalFirestoreFact]
+    public async Task PreparedRegistrationStagesOnlyOnceInItsOwnTransactionWithoutPublishing()
+    {
+        var db = Database(); var service = new ClienteService(db);
+        var client = MakeClient("", "11111111");
+        var car = new Vehiculo { Id = "", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto" };
+        var proposal = new VehicleCatalogueProposal();
+        var inputs = service.CreateRegistrationInputs(client, new() { new() { Nuevo = car, Propuesta = proposal } }, true, false, false);
+        Assert.NotNull(inputs);
+        await db.RunTransactionAsync(async tx =>
+        {
+            var prepared = await service.ReadRegistration(tx, inputs);
+            Assert.NotNull(prepared);
+            await db.RunTransactionAsync(async foreign =>
+            {
+                Assert.Throws<InvalidOperationException>(() => prepared.Stage(foreign));
+                await Task.CompletedTask;
+                return true;
+            });
+            prepared.Stage(tx);
+            Assert.Throws<InvalidOperationException>(() => prepared.Stage(tx));
+            tx.Create(db.Collection("syntheticEffects").Document("effect"), new Dictionary<string, object> { ["value"] = true });
+            return true;
+        });
+        var storedClient = Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents).ConvertTo<Cliente>();
+        var storedCar = Assert.Single((await db.Collection("vehiculos").GetSnapshotAsync()).Documents).ConvertTo<Vehiculo>();
+        Assert.Equal(storedClient.Id, storedCar.ClienteId); Assert.Equal(new[] { storedCar.Id }, storedClient.VehiculosIds);
+        Assert.Single((await db.Collection("vehiclePlateGuards").GetSnapshotAsync()).Documents);
+        Assert.Single((await db.Collection("vehicleCatalogueProposals").GetSnapshotAsync()).Documents);
+        Assert.True((await db.Collection("syntheticEffects").Document("effect").GetSnapshotAsync()).Exists);
+        Assert.Equal("", client.Id); Assert.Equal("", car.Id); Assert.True(string.IsNullOrEmpty(proposal.VehiculoId));
+    }
+
+    [LocalFirestoreFact]
     public async Task ConcurrentOrphanRegistrationsCannotReplaceTheWinningOwnerOrKey()
     {
         var db = Database();
         await db.Collection("vehiculos").Document("orphan").SetAsync(new Vehiculo { Id = "orphan", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto", Estado = "Inactivo" });
-        async Task<(bool Won, Cliente Owner, Vehiculo Input)> Claim(string number, string color, string key)
+        async Task<(bool Won, Cliente Owner, Vehiculo Input, int VehicleAudits, int ClientAudits)> Claim(string number, string color, string key)
         {
             var owner = MakeClient("", number);
             var input = new Vehiculo { Id = "", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = color, TipoVehiculo = "Auto", ClaveAsociacionHash = VehiculoService.HashClaveAsociacion(key) };
+            var audits = new List<ClienteService.AuditoriaVehiculo>();
+            var clientAudits = new List<ClienteService.AuditoriaCliente>();
             var won = await new ClienteService(db).GuardarClienteConVehiculos(owner, true,
-                new() { new() { Nuevo = input, HuerfanoEsperadoId = "orphan" } }, new(), new(), permitirReclamarHuerfano: true);
-            return (won, owner, input);
+                new() { new() { Nuevo = input, HuerfanoEsperadoId = "orphan" } }, audits, clientAudits, permitirReclamarHuerfano: true);
+            return (won, owner, input, audits.Count, clientAudits.Count);
         }
         var results = await Task.WhenAll(Claim("11111111", "Rojo", "ABCD-2345"), Claim("22222222", "Azul", "WXYZ-6789"));
         var winner = Assert.Single(results, x => x.Won);
-        Assert.Single(results, x => !x.Won);
+        var loser = Assert.Single(results, x => !x.Won);
+        Assert.Equal(1, winner.VehicleAudits); Assert.Equal(1, winner.ClientAudits);
+        Assert.Equal(0, loser.VehicleAudits); Assert.Equal(0, loser.ClientAudits);
         var stored = (await new VehiculoService(db).ObtenerVehiculo("orphan"))!;
         Assert.Equal(winner.Owner.Id, stored.ClienteId);
         Assert.Equal(new[] { winner.Owner.Id }, stored.ClientesIds);
@@ -73,6 +206,10 @@ public class VehicleOwnershipRegressionTests
         Assert.Empty((await db.Collection("vehiclePlateGuards").GetSnapshotAsync()).Documents);
         Assert.Empty((await db.Collection("vehicleCatalogueProposals").GetSnapshotAsync()).Documents);
         Assert.Empty(audits); Assert.Empty(clientAudits);
+        Assert.Equal("", client.Id);
+        Assert.Equal("", input.Id);
+        Assert.Equal("", input.ClienteId);
+        Assert.Empty(input.ClientesIds);
     }
 
     [LocalFirestoreFact]
@@ -204,6 +341,96 @@ public class VehicleOwnershipRegressionTests
     }
 
     [LocalFirestoreFact]
+    public async Task RegistrationPreservesSuppliedAuditsOnSuccessAndRejection()
+    {
+        foreach (var reject in new[] { false, true })
+        {
+            var db = Database();
+            var client = MakeClient("", "22222222");
+            var car = new Vehiculo { Id = "", Patente = "AB123CD", Marca = "Toyota", Modelo = "Corolla", Color = "Blanco", TipoVehiculo = "Auto" };
+            var oldVehicleAudit = new ClienteService.AuditoriaVehiculo("old", "old", new(), new(), "old");
+            var oldClientAudit = new ClienteService.AuditoriaCliente(new(), new(), "old");
+            var vehicleAudits = new List<ClienteService.AuditoriaVehiculo> { oldVehicleAudit };
+            var clientAudits = new List<ClienteService.AuditoriaCliente> { oldClientAudit };
+            var saved = await new ClienteService(db).GuardarClienteConVehiculos(client, true,
+                new() { new() { Nuevo = car, HuerfanoEsperadoId = reject ? "missing" : "" } }, vehicleAudits, clientAudits);
+            Assert.Equal(!reject, saved);
+            Assert.Same(oldVehicleAudit, vehicleAudits[0]); Assert.Same(oldClientAudit, clientAudits[0]);
+            Assert.Equal(reject ? 1 : 2, vehicleAudits.Count); Assert.Equal(reject ? 1 : 2, clientAudits.Count);
+            if (reject)
+            {
+                Assert.Equal("", client.Id); Assert.Equal("", car.Id);
+                Assert.Empty((await db.Collection("clientes").GetSnapshotAsync()).Documents);
+                Assert.Empty((await db.Collection("vehiculos").GetSnapshotAsync()).Documents);
+            }
+            else
+            {
+                Assert.Equal(car.Id, vehicleAudits[1].Id);
+                Assert.Equal(client.Id, (await db.Collection("clientes").Document(client.Id).GetSnapshotAsync()).Id);
+            }
+        }
+    }
+
+    [LocalFirestoreFact]
+    public async Task RegistrationPublishesAllPersistedFieldsAndCatalogueProposal()
+    {
+        var db = Database();
+        var client = MakeClient("", "22222222");
+        client.NotificarPorWhatsApp = true; client.NotificarPorEmail = false;
+        var car = new Vehiculo { Id = "", Patente = " ab123cd ", Marca = "Marca", Modelo = "Modelo", Color = "Rojo", TipoVehiculo = "SUV", Estado = "Activo", ClaveAsociacionHash = "hash" };
+        var proposal = new VehicleCatalogueProposal { VehiculoId = "original", TipoVehiculo = "SUV", Marca = "Marca", MarcaId = "brand", Modelo = "Modelo", MarcaManual = true, ModeloManual = true, Estado = "Pendiente", CreadaEn = new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc) };
+        var audits = new List<ClienteService.AuditoriaVehiculo>();
+        var clientAudits = new List<ClienteService.AuditoriaCliente>();
+        Assert.True(await new ClienteService(db).GuardarClienteConVehiculos(client, true,
+            new() { new() { Nuevo = car, Propuesta = proposal } }, audits, clientAudits));
+        Assert.False(string.IsNullOrEmpty(client.Id)); Assert.False(string.IsNullOrEmpty(car.Id));
+        Assert.Equal("AB123CD", car.Patente); Assert.Equal(client.Id, car.ClienteId);
+        Assert.Equal(new[] { client.Id }, car.ClientesIds); Assert.Equal(client.NombreCompleto, car.ClienteNombreCompleto);
+        Assert.Equal(new[] { car.Id }, client.VehiculosIds); Assert.Equal(car.Id, proposal.VehiculoId);
+        var savedClient = (await db.Collection("clientes").Document(client.Id).GetSnapshotAsync()).ConvertTo<Cliente>();
+        Assert.Equal((client.Id, client.TipoDocumento, client.NumeroDocumento, client.Nombre, client.Apellido, client.Telefono, client.Email, client.Estado, client.NotificarPorWhatsApp, client.NotificarPorEmail),
+            (savedClient.Id, savedClient.TipoDocumento, savedClient.NumeroDocumento, savedClient.Nombre, savedClient.Apellido, savedClient.Telefono, savedClient.Email, savedClient.Estado, savedClient.NotificarPorWhatsApp, savedClient.NotificarPorEmail));
+        Assert.Equal(client.VehiculosIds, savedClient.VehiculosIds);
+        var savedCar = (await db.Collection("vehiculos").Document(car.Id).GetSnapshotAsync()).ConvertTo<Vehiculo>();
+        Assert.Equal((car.Id, car.Patente, car.TipoVehiculo, car.Marca, car.Modelo, car.Color, car.ClienteId, car.ClaveAsociacionHash, car.Estado),
+            (savedCar.Id, savedCar.Patente, savedCar.TipoVehiculo, savedCar.Marca, savedCar.Modelo, savedCar.Color, savedCar.ClienteId, savedCar.ClaveAsociacionHash, savedCar.Estado));
+        Assert.Equal(car.ClientesIds, savedCar.ClientesIds);
+        var proposals = await db.Collection("vehicleCatalogueProposals").GetSnapshotAsync();
+        var proposalDoc = Assert.Single(proposals.Documents); Assert.Equal(car.Id, proposalDoc.Id);
+        var savedProposal = proposalDoc.ConvertTo<VehicleCatalogueProposal>();
+        Assert.Equal((proposal.VehiculoId, proposal.TipoVehiculo, proposal.Marca, proposal.MarcaId, proposal.Modelo, proposal.MarcaManual, proposal.ModeloManual, proposal.Estado, proposal.CreadaEn),
+            (savedProposal.VehiculoId, savedProposal.TipoVehiculo, savedProposal.Marca, savedProposal.MarcaId, savedProposal.Modelo, savedProposal.MarcaManual, savedProposal.ModeloManual, savedProposal.Estado, savedProposal.CreadaEn));
+        Assert.Equal(car.Id, Assert.Single(audits).Id); Assert.Single(clientAudits);
+    }
+
+    [LocalFirestoreFact]
+    public async Task TransactionExceptionDoesNotPublishInputsOrAudits()
+    {
+        var db = Database();
+        var malformed = db.Collection("vehiculos").Document("malformed");
+        await malformed.SetAsync(new Dictionary<string, object> { ["Id"] = "malformed", ["Patente"] = "AB123CD", ["Color"] = 42 });
+        var client = MakeClient("", "22222222");
+        var car = new Vehiculo { Id = "", Patente = " ab123cd ", Marca = "Marca", Modelo = "Modelo", Color = "Rojo", TipoVehiculo = "SUV", ClienteId = "original", ClientesIds = new() { "original" } };
+        var proposal = new VehicleCatalogueProposal { VehiculoId = "original", Marca = "Marca" };
+        var oldCarAudit = new ClienteService.AuditoriaVehiculo("old", "old", new(), new(), "old");
+        var oldClientAudit = new ClienteService.AuditoriaCliente(new(), new(), "old");
+        var audits = new List<ClienteService.AuditoriaVehiculo> { oldCarAudit };
+        var clientAudits = new List<ClienteService.AuditoriaCliente> { oldClientAudit };
+        await Assert.ThrowsAnyAsync<Exception>(() => new ClienteService(db).GuardarClienteConVehiculos(client, true,
+            new() { new() { Nuevo = car, Propuesta = proposal } }, audits, clientAudits));
+        Assert.Equal("", client.Id); Assert.Empty(client.VehiculosIds);
+        Assert.Null(client.NotificarPorWhatsApp); Assert.Null(client.NotificarPorEmail);
+        Assert.Equal("", car.Id); Assert.Equal(" ab123cd ", car.Patente); Assert.Equal("original", car.ClienteId);
+        Assert.Equal(new[] { "original" }, car.ClientesIds); Assert.Equal("original", proposal.VehiculoId);
+        Assert.Same(oldCarAudit, Assert.Single(audits)); Assert.Same(oldClientAudit, Assert.Single(clientAudits));
+        Assert.Empty((await db.Collection("clientes").GetSnapshotAsync()).Documents);
+        Assert.Empty((await db.Collection("vehiclePlateGuards").GetSnapshotAsync()).Documents);
+        Assert.Empty((await db.Collection("vehicleCatalogueProposals").GetSnapshotAsync()).Documents);
+        var remaining = Assert.Single((await db.Collection("vehiculos").GetSnapshotAsync()).Documents);
+        Assert.Equal("malformed", remaining.Id); Assert.Equal(42L, remaining.GetValue<long>("Color")); Assert.Equal("AB123CD", remaining.GetValue<string>("Patente"));
+    }
+
+    [LocalFirestoreFact]
     public async Task PublicCreateAssociatesOwnedVehicleOnlyWithValidKey()
     {
         var db = Database();
@@ -212,7 +439,7 @@ public class VehicleOwnershipRegressionTests
         await db.Collection("clientes").Document(owner.Id).SetAsync(owner);
         await db.Collection("vehiculos").Document(car.Id).SetAsync(car);
         var context = Context(); var controller = Controller(db, context);
-        var candidate = MakeClient("", "22222222");
+        var candidate = MakeClient("", "22222222"); candidate.Telefono = "1234567891";
         await controller.CrearClienteAjax(candidate, JsonSerializer.Serialize(new[] { new { id = car.Id, patente = car.Patente, esAsociacion = true, claveAsociacion = "WRNG-2345" } }));
         Assert.Equal("false", context.Response.Headers["X-Form-Valid"]);
         Assert.Single((await db.Collection("clientes").GetSnapshotAsync()).Documents);
@@ -222,9 +449,9 @@ public class VehicleOwnershipRegressionTests
         var unchanged = (await db.Collection("vehiculos").Document(car.Id).GetSnapshotAsync()).ConvertTo<Vehiculo>();
         Assert.Equal(owner.Id, unchanged.ClienteId); Assert.Equal(car.ClientesIds, unchanged.ClientesIds);
         Assert.Equal(car.ClaveAsociacionHash, unchanged.ClaveAsociacionHash); Assert.Equal("Activo", unchanged.Estado);
-        context = Context(); controller = Controller(db, context); candidate = MakeClient("", "22222222");
+        context = Context(); controller = Controller(db, context); candidate = MakeClient("", "22222222"); candidate.Telefono = "1234567891";
         await controller.CrearClienteAjax(candidate, JsonSerializer.Serialize(new[] { new { id = car.Id, patente = car.Patente, esAsociacion = true, claveAsociacion = "ABCD-2345" } }));
-        Assert.Equal("true", context.Response.Headers["X-Form-Valid"]);
+        Assert.True(context.Response.Headers["X-Form-Valid"] == "true", string.Join("; ", controller.ModelState.SelectMany(entry => entry.Value!.Errors.Select(error => $"{entry.Key}: {error.ErrorMessage}"))));
         Assert.Single((await db.Collection("vehiculos").GetSnapshotAsync()).Documents);
         var linked = (await db.Collection("vehiculos").Document(car.Id).GetSnapshotAsync()).ConvertTo<Vehiculo>();
         Assert.Equal(owner.Id, linked.ClienteId); Assert.Contains(owner.Id, linked.ClientesIds); Assert.Contains(candidate.Id, linked.ClientesIds);

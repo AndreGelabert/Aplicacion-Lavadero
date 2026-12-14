@@ -8,6 +8,133 @@ namespace Firebase.Services;
 /// </summary>
 public partial class WhatsAppFlowService
 {
+    internal async Task<bool> TryCompleteScopedRegistration(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var identity = _clienteService.AllocateRegistrationIdentity();
+        var key = VehiculoService.GenerarClaveAsociacion();
+        var hash = VehiculoService.HashClaveAsociacion(key);
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var raw = await WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (raw == null) return false;
+            WhatsAppIncomingMessage? message;
+            try
+            {
+                message = System.Text.Json.JsonSerializer.Deserialize<WhatsAppIncomingMessage>(raw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
+            if (message == null || message.From != sender || message.Id != eventId)
+                throw new InvalidOperationException("Corrupt inbox message.");
+            var answer = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim().ToUpperInvariant();
+            if (answer != "SI" && answer != "SÍ" && answer != "S") return false;
+            var session = await _sessionService.ReadRegistrationAssociation(tx, sender, incarnation, revision, identity.ClientId, now);
+            if (session == null || session.OriginalState != WhatsAppFlowStates.VEHICULO_CONFIRMACION ||
+                session.Draft.GetValueOrDefault("RegistroInicial", "") != "true") return false;
+            var draft = session.Draft;
+            var client = new Cliente
+            {
+                Id = "", TipoDocumento = draft.GetValueOrDefault("TipoDocumento", ""),
+                NumeroDocumento = draft.GetValueOrDefault("NumeroDocumento", ""),
+                Nombre = draft.GetValueOrDefault("Nombre", ""), Apellido = draft.GetValueOrDefault("Apellido", ""),
+                Telefono = PhoneNumberHelper.RemoveCountryCode(sender), Email = draft.GetValueOrDefault("Email", ""),
+                NotificarPorWhatsApp = draft.GetValueOrDefault("NotificarPorWhatsApp", "false") == "true",
+                NotificarPorEmail = draft.GetValueOrDefault("NotificarPorEmail", "true") == "true",
+                VehiculosIds = new List<string>(), Estado = "Activo"
+            };
+            var vehicle = new Vehiculo
+            {
+                Id = "", Patente = draft.GetValueOrDefault("VehiculoPatente", "").ToUpperInvariant(),
+                TipoVehiculo = draft.GetValueOrDefault("VehiculoTipo", ""), Marca = draft.GetValueOrDefault("VehiculoMarca", ""),
+                Modelo = draft.GetValueOrDefault("VehiculoModelo", ""), Color = draft.GetValueOrDefault("VehiculoColor", ""),
+                ClienteId = client.Id, ClienteNombreCompleto = client.NombreCompleto,
+                ClientesIds = new List<string> { client.Id }, ClaveAsociacionHash = hash, Estado = "Activo"
+            };
+            var proposal = VehicleCatalogueProposal.FromSession(draft);
+            if (proposal != null) proposal.CreadaEn = now;
+            var inputs = _clienteService.BindRegistrationIdentity(identity, client, new() {
+                new ClienteService.VinculoWeb { Nuevo = vehicle, HuerfanoEsperadoId = draft.GetValueOrDefault("VehiculoHuerfanoEsperadoId", ""), Propuesta = proposal }
+            });
+            if (inputs == null) return false;
+            var registration = await _clienteService.ReadRegistration(tx, inputs);
+            if (registration == null) return false;
+            var text = $"✅ ¡Registro completado con éxito, {client.Nombre}!\n\n" +
+                "Bienvenido al Lavadero AutoClean 🚗✨\n\n" +
+                $"🚗 Vehículo registrado:\n   {vehicle.Marca} {vehicle.Modelo}\n   Patente: {vehicle.Patente}\n\n" +
+                $"🔑 *Clave de asociación:* `{key}`\n\n" +
+                "⚠️ *Importante:* Guarda esta clave en un lugar seguro.\n" +
+                "Con ella, otras personas podrán vincularse a este vehículo (ej: familiares, pareja, etc.).\n\n" +
+                "Esta clave se muestra *solo esta vez*.\n\nYa puedes disfrutar de nuestros servicios 🎉\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
+            if (completion == null) return false;
+            registration.Stage(tx);
+            _sessionService.StageRegistrationAssociation(tx, session);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
+    internal async Task<bool> TryCompleteScopedAssociatedRegistration(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var identity = _clienteService.AllocateRegistrationIdentity();
+        var key = VehiculoService.GenerarClaveAsociacion();
+        var hash = VehiculoService.HashClaveAsociacion(key);
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var raw = await WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (raw == null) return false;
+            WhatsAppIncomingMessage? message;
+            try
+            {
+                message = System.Text.Json.JsonSerializer.Deserialize<WhatsAppIncomingMessage>(raw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
+            if (message == null || message.From != sender || message.Id != eventId)
+                throw new InvalidOperationException("Corrupt inbox message.");
+            var answer = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim().ToUpperInvariant();
+            if (answer != "SI" && answer != "SÍ" && answer != "S") return false;
+            var session = await _sessionService.ReadRegistrationAssociation(tx, sender, incarnation, revision, identity.ClientId, now);
+            if (session == null || session.OriginalState != WhatsAppFlowStates.ASOCIAR_VEHICULO_CONFIRMACION ||
+                session.Draft.GetValueOrDefault("RegistroInicial", "") != "true") return false;
+            var draft = session.Draft;
+            var client = new Cliente
+            {
+                Id = "", TipoDocumento = draft.GetValueOrDefault("TipoDocumento", ""),
+                NumeroDocumento = draft.GetValueOrDefault("NumeroDocumento", ""),
+                Nombre = draft.GetValueOrDefault("Nombre", ""), Apellido = draft.GetValueOrDefault("Apellido", ""),
+                Telefono = PhoneNumberHelper.RemoveCountryCode(sender), Email = draft.GetValueOrDefault("Email", ""),
+                NotificarPorWhatsApp = draft.GetValueOrDefault("NotificarPorWhatsApp", "false") == "true",
+                NotificarPorEmail = draft.GetValueOrDefault("NotificarPorEmail", "true") == "true",
+                VehiculosIds = new List<string>(), Estado = "Activo"
+            };
+            var orphan = draft.GetValueOrDefault("AsociarSinDueno") == "true";
+            var vehicleId = draft.GetValueOrDefault("AsociarVehiculoId", "");
+            var inputs = _clienteService.BindAssociatedRegistrationIdentity(identity, client, vehicleId,
+                orphan ? hash : draft.GetValueOrDefault("AsociarClaveHash", ""), orphan);
+            if (inputs == null) return false;
+            var registration = await _clienteService.ReadAssociatedRegistration(tx, inputs);
+            if (registration == null) return false;
+            var vehicleSnapshot = await tx.GetSnapshotAsync(_firestore.Collection("vehiculos").Document(vehicleId));
+            var vehicle = vehicleSnapshot.ConvertTo<Vehiculo>();
+            var text = orphan ? $"🔑 *Clave de asociación:* `{key}`\nGuarda esta clave en un lugar seguro; se muestra solo esta vez.\n\n" : "";
+            text += $"✅ ¡Registro completado con éxito, {client.Nombre}!\n\n" +
+                "Bienvenido al Lavadero AutoClean 🚗✨\n\n" +
+                $"🔗 Te has vinculado al vehículo:\n   {vehicle.Marca} {vehicle.Modelo} - {vehicle.Patente}\n\n" +
+                "Ya puedes disfrutar de nuestros servicios 🎉\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
+            if (completion == null) return false;
+            _clienteService.StageAssociatedRegistration(tx, registration);
+            _sessionService.StageRegistrationAssociation(tx, session);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
     /// <summary>
     /// Maneja la selección del tipo de documento
     /// </summary>
@@ -15,22 +142,26 @@ public partial class WhatsAppFlowService
     {
         var tipoDocumento = input.Trim();
 
-        // Validar que el tipo de documento exists
-        var tiposDocumento = await _tipoDocumentoService.ObtenerTiposDocumento();
-        if (!tiposDocumento.Any(t => t.Equals(tipoDocumento, StringComparison.OrdinalIgnoreCase)))
+        // Validar que el tipo de documento exista activo
+        var tiposDocumento = await _tipoDocumentoService.ObtenerTiposDocumentoCompletos(incluirInactivos: false);
+        var matched = tiposDocumento.FirstOrDefault(t =>
+            t.Nombre.Equals(tipoDocumento, StringComparison.OrdinalIgnoreCase) ||
+            Firebase.Utils.NombreCatalogoNormalizer.SonEquivalentes(t.Nombre, tipoDocumento));
+        if (matched == null)
         {
             await _whatsAppService.SendTextMessage(phoneNumber,
-                "❌ Tipo de documento no válido. Por favor, selecciona uno de los botones.");
+                "❌ Tipo de documento no válido. Por favor, selecciona uno de la lista.");
             return;
         }
 
-        // Guardar tipo de documento
-        await _sessionService.SaveTemporaryData(phoneNumber, "TipoDocumento", tipoDocumento);
+        // Guardar tipo de documento y su formato
+        await _sessionService.SaveTemporaryData(phoneNumber, "TipoDocumento", matched.Nombre);
+        await _sessionService.SaveTemporaryData(phoneNumber, "TipoDocumentoFormato", matched.Formato ?? "");
         await _sessionService.UpdateSessionState(phoneNumber, WhatsAppFlowStates.REGISTRO_NUM_DOCUMENTO);
 
         await _whatsAppService.SendTextMessage(phoneNumber,
-            $"✅ Tipo de documento: {tipoDocumento}\n\n" +
-            $"📝 Ahora, ingresa tu número de documento (solo números):");
+            $"✅ Tipo de documento: *{matched.Nombre}*\n\n" +
+            $"📝 Ingresa tu número de documento ({FormatearDescripcionFormatoDocumento(matched.Formato)}):");
     }
 
     /// <summary>
@@ -39,18 +170,22 @@ public partial class WhatsAppFlowService
     private async Task HandleRegistroNumDocumento(string phoneNumber, WhatsAppSession session, string input)
     {
         var numeroDocumento = input.Trim();
+        var tipoDoc = session.TemporaryData.GetValueOrDefault("TipoDocumento", "");
+        var formato = session.TemporaryData.GetValueOrDefault("TipoDocumentoFormato", "");
+        if (string.IsNullOrWhiteSpace(formato) && !string.IsNullOrWhiteSpace(tipoDoc))
+            formato = (await _tipoDocumentoService.ObtenerTipoDocumentoPorNombre(tipoDoc))?.Formato ?? "";
+        var normalized = formato.Contains('l') ? numeroDocumento.ToUpperInvariant() : numeroDocumento;
 
-        // Validar que solo contenga números
-        if (!EsNumeroValido(numeroDocumento))
+        if (!EsDocumentoValido(normalized, formato))
         {
             await _whatsAppService.SendTextMessage(phoneNumber,
-                "❌ El número de documento solo debe contener números. Por favor, inténtalo nuevamente:");
+                $"❌ El número de documento no coincide con el formato de *{tipoDoc}*.\n\n" +
+                $"Debe respetar: {FormatearDescripcionFormatoDocumento(formato)}\n\nPor favor, inténtalo nuevamente:");
             return;
         }
 
         // Verificar si ya existe un cliente con este documento
-        var tipoDoc = session.TemporaryData.GetValueOrDefault("TipoDocumento", "");
-        var clienteExistente = await _clienteService.ObtenerClientePorDocumento(tipoDoc, numeroDocumento);
+        var clienteExistente = await _clienteService.ObtenerClientePorDocumento(tipoDoc, normalized);
 
         if (clienteExistente != null)
         {
@@ -64,12 +199,12 @@ public partial class WhatsAppFlowService
         }
 
         // Guardar número de documento
-        await _sessionService.SaveTemporaryData(phoneNumber, "NumeroDocumento", numeroDocumento);
+        await _sessionService.SaveTemporaryData(phoneNumber, "NumeroDocumento", normalized);
         await _sessionService.UpdateSessionState(phoneNumber, WhatsAppFlowStates.REGISTRO_NOMBRE);
 
         await _whatsAppService.SendTextMessage(phoneNumber,
             "✅ Perfecto!\n\n" +
-            "👤 ¿Cuál es tu nombre? (solo letras y espacios):");
+            "👤 ¿Cuál es tu nombre? (mínimo 3 letras, solo letras y acentos; puedes escribir más de un nombre):");
     }
 
     /// <summary>

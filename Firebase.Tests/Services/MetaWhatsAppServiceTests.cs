@@ -35,6 +35,19 @@ public class MetaWhatsAppServiceTests
     private static MetaWhatsAppService Create(HttpMessageHandler handler, Mock<ILogger<MetaWhatsAppService>> logger) => new(
         new HttpClient(handler), Options.Create(new WhatsAppSettings { AccessToken = "secret token", PhoneNumberId = "123", VerifyToken = "verify" }), logger.Object);
 
+    [Fact]
+    public async Task PreparedInteractiveSendsExactStoredJsonAndRejectsWrongRecipient()
+    {
+        const string raw = "{ \"messaging_product\":\"whatsapp\",\"to\":\"541111111111\",\"type\":\"interactive\",\"interactive\":{\"type\":\"button\"} }";
+        var handler = new Handler(HttpStatusCode.OK);
+        var service = Create(handler, new());
+        Assert.True(await service.SendPreparedInteractive("5491111111111", raw));
+        Assert.Equal(raw, handler.Body);
+        handler.Body = "";
+        await Assert.ThrowsAsync<ArgumentException>(() => service.SendPreparedInteractive("5492222222222", raw));
+        Assert.Equal("", handler.Body);
+    }
+
     private static Task<bool> Invoke(MetaWhatsAppService service, string operation) => operation switch
     {
         "text" => service.SendTextMessage("5491111111111", "secret message"),

@@ -1,6 +1,15 @@
 {
   "indexes": [
     {
+      "collectionGroup": "whatsapp_inbox_scoped",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "Account", "order": "ASCENDING" },
+        { "fieldPath": "Sender", "order": "ASCENDING" },
+        { "fieldPath": "Sequence", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "turnos",
       "queryScope": "COLLECTION",
       "fields": [

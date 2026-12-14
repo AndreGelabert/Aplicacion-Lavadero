@@ -60,7 +60,9 @@ public class TurnoCuponWebIntegrationTests
             var address = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single());
             using var client = new HttpClient(new HttpClientHandler { UseCookies = true }) { BaseAddress = address };
             client.DefaultRequestHeaders.Add("X-User", "staff"); client.DefaultRequestHeaders.Add("X-Permission", "Turnos.Crear");
-            using var rendered = await client.GetAsync("/Turnos/Crear");
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/Turnos/Crear");
+            request.Headers.Add("X-Requested-With", "XMLHttpRequest");
+            using var rendered = await client.SendAsync(request);
             var html = await rendered.Content.ReadAsStringAsync();
             Assert.True(rendered.StatusCode == HttpStatusCode.OK, $"Render returned {rendered.StatusCode}: {html}");
             var form = Regex.Match(html, "<form\\b[^>]*id=\"turno-form\"[^>]*>", RegexOptions.IgnoreCase);

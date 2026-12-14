@@ -172,12 +172,10 @@ public partial class WhatsAppFlowService
             await new TurnoService(_firestore).CancelarWhatsApp(session.CancellationAppointmentId, session.ClienteId, phone,
                 session.IncarnationId, session.Revision, session.SelectionId);
             await _whatsAppService.SendTextMessage(phone, "✅ Tu turno fue cancelado.");
-            await FinalizarConMenuTurnos(phone, session);
         }
         catch (InvalidOperationException)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ No se pudo cancelar el turno. Intenta nuevamente.");
-            await FinalizarConMenuTurnos(phone, session);
         }
     }
 
@@ -296,20 +294,8 @@ public partial class WhatsAppFlowService
         {
             await _sessionService.UpdateSessionState(phoneNumber, WhatsAppFlowStates.MENU_TURNOS);
 
-            var options = new List<(string id, string title, string description)>
-            {
-                ("reservar_turno", "📅 Pedir turno", "Reservar un nuevo turno"),
-                ("mis_turnos", "📋 Mis turnos", "Consultar próximos turnos agendados"),
-                ("cancelar_turno", "❌ Cancelar turno", "Cancelar un turno pendiente"),
-                ("ofertas_turno", "⚡ Ofertas de adelanto", "Consultar turnos más tempranos"),
-                ("menu_principal", "🏠 Menú principal", "Volver al menú anterior")
-            };
-
-            await _whatsAppService.SendListMessage(phoneNumber,
-                "📅 *Gestión de Turnos*\n\n¿Qué deseas hacer?",
-                "📋 Ver opciones",
-                "Opciones de turnos",
-                options);
+            var menu = CrearMenuTurnos();
+            await _whatsAppService.SendListMessage(phoneNumber, menu.body, menu.button, menu.section, menu.options);
         }
         catch (Exception ex) when (ex is not WhatsAppOperationException)
         {
@@ -317,6 +303,121 @@ public partial class WhatsAppFlowService
             throw;
         }
     }
+
+    internal async Task<bool> TryCompleteScopedTurnosMenu(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var operation = PrepareTurnosMenu(sender, incarnation, revision, account, eventId, token, generation, now);
+        return await _firestore!.RunTransactionAsync(async tx =>
+        {
+            var raw = await WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (raw == null) return false;
+            WhatsAppIncomingMessage? message;
+            try
+            {
+                message = System.Text.Json.JsonSerializer.Deserialize<WhatsAppIncomingMessage>(raw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
+            if (message == null || message.From != sender || message.Id != eventId)
+                throw new InvalidOperationException("Corrupt inbox message.");
+            var input = WhatsAppIncomingMessageText.Extract(message)?.Trim().ToLowerInvariant();
+            if (input != "turnos" && input != "gestionar_turnos" && input != "gestionar turnos") return false;
+            var plan = await operation.Read(tx);
+            if (plan == null || plan.OriginalState != WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO) return false;
+            plan.Stage(tx);
+            return true;
+        });
+    }
+
+    internal PreparedTurnosMenu PrepareTurnosMenu(string phone, string incarnation, long revision,
+        string account, string eventId, string token, long generation, DateTime now)
+        => PreparedTurnosMenu.Create(_firestore!, _sessionService, phone, incarnation, revision, account, eventId, token, generation, now);
+
+    internal sealed class PreparedTurnosMenu
+    {
+        private readonly Google.Cloud.Firestore.FirestoreDb db;
+        private readonly WhatsAppSessionService sessions;
+        private readonly string phone, incarnation, account, eventId, token;
+        private readonly long revision, generation;
+        private readonly DateTime now;
+        private readonly WhatsAppOutboxPersistence.PreparedInteractivePayload payload;
+
+        private PreparedTurnosMenu(Google.Cloud.Firestore.FirestoreDb db, WhatsAppSessionService sessions,
+            string phone, string incarnation, long revision, string account, string eventId, string token,
+            long generation, DateTime now, WhatsAppOutboxPersistence.PreparedInteractivePayload payload)
+        {
+            this.db = db; this.sessions = sessions; this.phone = phone; this.incarnation = incarnation;
+            this.revision = revision; this.account = account; this.eventId = eventId; this.token = token;
+            this.generation = generation; this.now = now; this.payload = payload;
+        }
+
+        internal static PreparedTurnosMenu Create(Google.Cloud.Firestore.FirestoreDb db, WhatsAppSessionService sessions,
+            string phone, string incarnation, long revision, string account, string eventId, string token, long generation, DateTime now)
+        {
+            var menu = CrearMenuTurnos();
+            var payload = WhatsAppOutboxPersistence.PreparedInteractivePayload.List(new WhatsAppInteractiveMessage
+            {
+                To = PhoneNumberHelper.PrepareForMetaAPI(phone),
+                Interactive = new WhatsAppInteractive
+                {
+                    Type = "list", Body = new WhatsAppInteractiveBody { Text = menu.body },
+                    Action = new WhatsAppInteractiveAction { Button = menu.button, Sections = new() { new WhatsAppSection
+                    {
+                        Title = menu.section, Rows = menu.options.Take(10).Select(o => new WhatsAppRow
+                        {
+                            Id = o.id, Title = o.title.Length > 24 ? o.title[..24] : o.title,
+                            Description = o.description.Length > 72 ? o.description[..72] : o.description
+                        }).ToList()
+                    } } }
+                }
+            });
+            return new PreparedTurnosMenu(db, sessions, phone, incarnation, revision, account, eventId, token, generation, now, payload);
+        }
+
+        internal Task<Plan?> Read(Google.Cloud.Firestore.Transaction tx) => Plan.Read(this, tx);
+
+        internal sealed class Plan
+        {
+            private readonly Google.Cloud.Firestore.Transaction transaction;
+            private readonly WhatsAppSessionService sessions;
+            private readonly WhatsAppSessionService.StateUpdate state;
+            private readonly WhatsAppWebhookInbox.ScopedInteractiveResponseCompletion completion;
+            private bool staged;
+            internal string OriginalState => state.OriginalState;
+
+            private Plan(Google.Cloud.Firestore.Transaction transaction, WhatsAppSessionService sessions,
+                WhatsAppSessionService.StateUpdate state, WhatsAppWebhookInbox.ScopedInteractiveResponseCompletion completion)
+                => (this.transaction, this.sessions, this.state, this.completion) = (transaction, sessions, state, completion);
+
+            internal static async Task<Plan?> Read(PreparedTurnosMenu operation, Google.Cloud.Firestore.Transaction tx)
+            {
+                var state = await operation.sessions.ReadStateUpdate(tx, operation.phone, operation.incarnation, operation.revision, WhatsAppFlowStates.MENU_TURNOS);
+                if (state == null) return null;
+                var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(operation.db, tx, operation.account, operation.phone, operation.eventId, operation.token, operation.generation, operation.now, operation.payload);
+                return completion == null ? null : new Plan(tx, operation.sessions, state, completion);
+            }
+
+            internal void Stage(Google.Cloud.Firestore.Transaction tx)
+            {
+                if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+                if (staged) throw new InvalidOperationException("Menu already staged");
+                sessions.StageStateUpdate(tx, state);
+                WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+                staged = true;
+            }
+        }
+    }
+
+    private static (string body, string button, string section, List<(string id, string title, string description)> options) CrearMenuTurnos() =>
+        ("📅 *Gestión de Turnos*\n\n¿Qué deseas hacer?", "📋 Ver opciones", "Opciones de turnos", new()
+        {
+            ("reservar_turno", "📅 Pedir turno", "Reservar un nuevo turno"),
+            ("mis_turnos", "📋 Mis turnos", "Consultar próximos turnos agendados"),
+            ("cancelar_turno", "❌ Cancelar turno", "Cancelar un turno pendiente"),
+            ("ofertas_turno", "⚡ Ofertas de adelanto", "Consultar turnos más tempranos"),
+            ("menu_principal", "🏠 Menú principal", "Volver al menú anterior")
+        });
 
     /// <summary>
     /// Maneja las opciones del submenú de turnos

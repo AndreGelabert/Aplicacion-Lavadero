@@ -1,16 +1,27 @@
 # Mejoras futuras del sistema
 
-Este archivo conserva trabajo pospuesto de la integración del bot de WhatsApp y del mantenimiento técnico del sistema. Las tareas no están implementadas ni autorizadas para comenzar automáticamente. La corrección de credenciales queda pospuesta: primero se priorizan las refactorizaciones.
+Este archivo conserva mejoras de la integración del bot de WhatsApp y del mantenimiento técnico del sistema. La iteración autorizada abarca WA-01, WA-02 y el análisis preliminar PAG-01; AUTH-01, AUTH-02, SEC-01 y WA-03 siguen pospuestos. El WhatsApp actual funciona según la comprobación del usuario; los pendientes de confiabilidad no representan un incidente operativo.
+
+## Estado de la iteración actual
+
+- **WA-01: completado** en la rama `feature/todo-whatsapp-reliability`. `WhatsAppWebhookController` valida firma HMAC y persiste lotes en `whatsapp_inbox_scoped` antes de responder HTTP 200 (HTTP 500 si falla el guardado); `WhatsAppDurableHost` y `WhatsAppDurableWorker` procesan mensajes fuera de la petición con leases, recuperación tras expiración, cuarentena de corruptos/agotados, orden FIFO por conversación y diagnóstico sin PII.
+- **WA-02: completado** en la rama `feature/todo-whatsapp-reliability`. Todas las rutas activas (registro inicial/asociado, edición de cliente/preferencias, vehículos, rotación de clave, desvinculación, cancelación, ofertas y reservas) operan mediante consumidores transaccionales atómicos (`WhatsAppFlowService.DurableDispatch` + parciales) y envío diferido mediante outbox tipada (`WhatsAppOutboxDispatcher` y `WhatsAppInteractiveOutboxDispatcher`), con resolución administrativa auditada (`WhatsAppOutboxResolutionController`) y política de retención documentada (**7 días contenido / 90 días marcadores**, sin purga automática). **Límite explícito:** una transacción local de Firestore no abarca la API de Meta y la outbox **no garantiza entrega exactamente una vez**; verificado con emuladores y HTTP simulado, sin Meta/Firebase reales ni despliegue.
+- **PAG-01: análisis preliminar entregado** en [el documento comparativo](Documentacion/Analisis-Paginacion-Cursores.md). Incluye consultas, índices candidatos, costos simbólicos y recomendación de navegación; no contiene mediciones ni ensayos concurrentes. La decisión final de navegación y cualquier migración siguen pendientes de una especificación y autorización independientes.
+- Evidencia y límites por unidad: [documento de trabajo](odd/tasks/todo-whatsapp-reliability.md) y [guía operativa](Documentacion/WhatsApp-Resolucion-Respuestas.md). No se desplegó ni se enviaron mensajes reales a clientes.
+
+## Resumen de cierre de iteración
+
+**Rama:** `feature/todo-whatsapp-reliability`. **Unidades cerradas:** sesión con snapshot/reloj congelado (`934858d`), desvinculación scoped (`40fd8bf`), consumidores durables y dispatcher completo (`cfc6353`), e integración webhook/worker/outbox/DI (`2a5e263`). **Pendientes pospuestos intactos:** PAG-01 (solo análisis preliminar), WA-03, AUTH-01, AUTH-02 y SEC-01.
 
 ## Contexto técnico
 
 Meta envía mensajes y notificaciones a `POST /api/whatsapp/webhook`, implementado en `Controllers/WhatsAppWebhookController.cs`. El controlador llama a `WhatsAppFlowService` y sus archivos parciales en `Services/` para ejecutar las conversaciones de registro de clientes y gestión de vehículos. `WhatsAppSessionService` guarda el estado de conversación en Firestore y `MetaWhatsAppService` llama a la API de Meta para enviar respuestas.
 
-Actualmente el mensaje se procesa dentro de la misma petición HTTP. Los errores detectados pueden producir una respuesta distinta de 200, y Meta puede volver a entregar el evento. No hay una bandeja durable de eventos ni una garantía general de procesamiento único. Tampoco hay una transacción que abarque los cambios de negocio y la intención de responder por WhatsApp.
+Actualmente el mensaje se procesa dentro de la misma petición HTTP. Los errores detectados pueden producir una respuesta distinta de 200, y Meta puede volver a entregar el evento. Existen primitivas de bandeja durable y composiciones transaccionales internas, pero todavía no están integradas de forma general en el recorrido activo. Por eso el flujo productivo actual no cuenta aún con las garantías completas de WA-01 y WA-02.
 
 Los resultados explícitos de los servicios y los logs correlacionados son mejoras de diagnóstico: **no sustituyen las garantías de persistencia y recuperación descritas abajo**.
 
-## [ ] WA-01 — Recepción durable y deduplicación de mensajes entrantes
+## [x] WA-01 — Recepción durable y deduplicación de mensajes entrantes
 
 **Problema que resuelve:** un reinicio puede interrumpir un mensaje en procesamiento. Una entrega repetida de Meta puede ejecutar dos veces la misma acción, enviar respuestas duplicadas o interpretar el mensaje desde un estado de conversación distinto.
 
@@ -32,7 +43,7 @@ Los resultados explícitos de los servicios y los logs correlacionados son mejor
 - La recuperación de un procesamiento interrumpido y el orden por conversación tienen pruebas aisladas, sin mensajes a clientes reales.
 - El diagnóstico permite distinguir recepción, procesamiento y fallo sin exponer contenido personal.
 
-## [ ] WA-02 — Cambios de negocio consistentes y respuestas pendientes mediante outbox
+## [x] WA-02 — Cambios de negocio consistentes y respuestas pendientes mediante outbox
 
 **Problema que resuelve:** el flujo puede guardar cambios del cliente, vehículo o sesión y luego fallar al enviar la respuesta. También puede ocurrir lo contrario: Meta acepta el envío, pero la aplicación pierde su respuesta y no sabe si repetirlo. Reintentar todo el flujo puede duplicar operaciones.
 

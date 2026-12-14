@@ -9,6 +9,132 @@ namespace Firebase.Services;
 /// </summary>
 public partial class WhatsAppFlowService
 {
+    private static readonly string[] VehicleCreationTempKeys =
+    [
+        "VehiculoPatente", "VehiculoHuerfanoEsperadoId", "VehiculoTipo", "VehiculoMarca",
+        "VehiculoMarcaId", "VehiculoModelo", "VehiculoColor", "MarcasDisponibles",
+        "ModelosDisponibles", "ColoresDisponibles", "VehiculoMarcaManual", "VehiculoModeloManual",
+        "MarcaManualCandidata", "ModeloManualCandidato"
+    ];
+
+    private static readonly string[] VehicleAssociationTempKeys =
+    [
+        "AsociarVehiculoId", "AsociarVehiculoPatente", "AsociarVehiculoInfo",
+        "AsociarSinDueno", "AsociarClaveHash"
+    ];
+
+    internal async Task<bool> TryCompleteScopedExistingClientVehicleCreation(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var vehicleId = _clienteService.AllocateVehicleId();
+        var clave = VehiculoService.GenerarClaveAsociacion();
+        var hash = VehiculoService.HashClaveAsociacion(clave);
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var message = await ReadClaimedMessageAsync(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (message == null) return false;
+            var answer = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim().ToUpperInvariant();
+            if (answer is not ("SI" or "SÍ" or "S")) return false;
+            var session = await _sessionService.ReadGuardedSessionMutation(tx, sender, incarnation, revision, null, now);
+            if (session == null || session.OriginalState != WhatsAppFlowStates.VEHICULO_CONFIRMACION ||
+                session.Draft.GetValueOrDefault("RegistroInicial", "") == "true" ||
+                string.IsNullOrWhiteSpace(session.OriginalClientId)) return false;
+            var clientSnap = await tx.GetSnapshotAsync(_firestore.Collection("clientes").Document(session.OriginalClientId));
+            if (!clientSnap.Exists) return false;
+            var cliente = clientSnap.ConvertTo<Cliente>();
+            var draft = session.Draft;
+            var vehiculo = new Vehiculo
+            {
+                Id = "",
+                Patente = draft.GetValueOrDefault("VehiculoPatente", "").ToUpperInvariant(),
+                TipoVehiculo = draft.GetValueOrDefault("VehiculoTipo", ""),
+                Marca = draft.GetValueOrDefault("VehiculoMarca", ""),
+                Modelo = draft.GetValueOrDefault("VehiculoModelo", ""),
+                Color = draft.GetValueOrDefault("VehiculoColor", ""),
+                ClienteId = cliente.Id,
+                ClienteNombreCompleto = cliente.NombreCompleto,
+                ClientesIds = new List<string> { cliente.Id },
+                ClaveAsociacionHash = hash,
+                Estado = "Activo"
+            };
+            var proposal = VehicleCatalogueProposal.FromSession(draft);
+            if (proposal != null) proposal.CreadaEn = now;
+            var inputs = _clienteService.BindExistingClientVehicleIdentity(vehicleId, cliente, new()
+            {
+                new ClienteService.VinculoWeb
+                {
+                    Nuevo = vehiculo,
+                    HuerfanoEsperadoId = draft.GetValueOrDefault("VehiculoHuerfanoEsperadoId", ""),
+                    Propuesta = proposal
+                }
+            });
+            if (inputs == null) return false;
+            var registration = await _clienteService.ReadRegistration(tx, inputs);
+            if (registration == null) return false;
+            var text = $"✅ ¡Vehículo registrado con éxito!\n\n" +
+                       $"🚗 {vehiculo.Marca} {vehiculo.Modelo}\n" +
+                       $"🔢 Patente: {vehiculo.Patente}\n\n" +
+                       $"🔑 *Clave de asociación:* `{clave}`\n\n" +
+                       "⚠️ *Importante:* Guarda esta clave en un lugar seguro.\n" +
+                       "Con ella, otras personas podrán vincularse a este vehículo (ej: familiares, pareja, etc.).\n\n" +
+                       "Esta clave se muestra *solo esta vez*.\n\nYa puedes disfrutar de nuestros servicios 🎉\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
+            if (completion == null) return false;
+            registration.Stage(tx);
+            _sessionService.StageGuardedSessionMutation(tx, session, new WhatsAppSessionService.SessionMutationSpec
+            {
+                NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
+                RemoveTempKeys = VehicleCreationTempKeys
+            });
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
+    internal async Task<bool> TryCompleteScopedExistingClientVehicleLink(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var nuevaClave = VehiculoService.GenerarClaveAsociacion();
+        var nuevoHash = VehiculoService.HashClaveAsociacion(nuevaClave);
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var message = await ReadClaimedMessageAsync(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (message == null) return false;
+            var answer = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim().ToUpperInvariant();
+            if (answer is not ("SI" or "SÍ" or "S")) return false;
+            var session = await _sessionService.ReadGuardedSessionMutation(tx, sender, incarnation, revision, null, now);
+            if (session == null || session.OriginalState != WhatsAppFlowStates.ASOCIAR_VEHICULO_CONFIRMACION ||
+                session.Draft.GetValueOrDefault("RegistroInicial", "") == "true" ||
+                string.IsNullOrWhiteSpace(session.OriginalClientId)) return false;
+            var draft = session.Draft;
+            var vehicleId = draft.GetValueOrDefault("AsociarVehiculoId", "");
+            var orphan = draft.GetValueOrDefault("AsociarSinDueno") == "true";
+            var hash = orphan ? nuevoHash : draft.GetValueOrDefault("AsociarClaveHash", "");
+            var link = await _vehiculoService.ReadVehicleLink(tx, vehicleId, session.OriginalClientId, hash, orphan);
+            if (link == null) return false;
+            var text = orphan
+                ? $"🔑 *Clave de asociación:* `{nuevaClave}`\nGuarda esta clave en un lugar seguro; se muestra solo esta vez.\n\n"
+                : "";
+            text += $"✅ *¡Asociación exitosa!*\n\n" +
+                    $"Ahora estás vinculado al vehículo:\n\n" +
+                    $"🚗 *{link.Patente}*\n" +
+                    $"   {link.VehicleInfo}\n\n" +
+                    "Ya puedes gestionar este vehículo desde tu cuenta 🎉\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
+            if (completion == null) return false;
+            _vehiculoService.StageVehicleLink(tx, link);
+            _sessionService.StageGuardedSessionMutation(tx, session, new WhatsAppSessionService.SessionMutationSpec
+            {
+                NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
+                RemoveTempKeys = VehicleAssociationTempKeys
+            });
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
     // Lista de marcas populares en Argentina/Latinoamérica para priorizar en la lista
     private static readonly string[] MarcasPopularesLista = { 
         "TOYOTA", "VOLKSWAGEN", "FORD", "CHEVROLET", "FIAT", "RENAULT", 

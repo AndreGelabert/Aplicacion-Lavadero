@@ -6,7 +6,8 @@ namespace Firebase.Services;
 
 internal sealed record TurnoWhatsAppBookingSelection(string ServicioId, string? PaqueteId);
 internal sealed record TurnoWhatsAppBookingRequest(string Id, string ClaveIdempotencia, string VehiculoId,
-    DateTime InicioLocal, bool AceptaAdelanto, IReadOnlyList<TurnoWhatsAppBookingSelection> Servicios);
+    DateTime InicioLocal, bool AceptaAdelanto, IReadOnlyList<TurnoWhatsAppBookingSelection> Servicios,
+    string? CuponId = null);
 
 /// <summary>Internal adapter; the caller must supply an authenticated, trusted session.</summary>
 internal sealed class TurnoWhatsAppBookingAdapter
@@ -44,7 +45,8 @@ internal sealed class TurnoWhatsAppBookingAdapter
         var utc = TimeZoneInfo.ConvertTimeToUtc(request.InicioLocal, zone);
         var command = new TurnoService.SnapshotRequest(request.Id, session.ClienteId, request.VehiculoId,
             "WhatsApp", request.ClaveIdempotencia, utc, request.AceptaAdelanto,
-            request.Servicios.Select(s => new TurnoService.SnapshotSelection(s.ServicioId, s.PaqueteId)).ToArray());
+            request.Servicios.Select(s => new TurnoService.SnapshotSelection(s.ServicioId, s.PaqueteId)).ToArray(),
+            CuponId: request.CuponId);
         if (session.BookingRequest != JsonSerializer.Serialize(command))
             throw new ArgumentException("Datos de turno inválidos.");
         return reservarConDetalle(command, new TurnoService.BookingAuthorization(session.Id, session.IncarnationId,

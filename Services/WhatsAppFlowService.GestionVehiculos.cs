@@ -8,6 +8,133 @@ namespace Firebase.Services;
 /// </summary>
 public partial class WhatsAppFlowService
 {
+    internal async Task<bool> TryCompleteScopedVehicleUnlink(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var raw = await WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (raw == null) return false;
+            WhatsAppIncomingMessage? message;
+            try
+            {
+                message = System.Text.Json.JsonSerializer.Deserialize<WhatsAppIncomingMessage>(raw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
+            if (message == null || message.From != sender || message.Id != eventId)
+                throw new InvalidOperationException("Corrupt inbox message.");
+            var answer = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim().ToUpperInvariant();
+            if (answer is not ("SI" or "SÍ" or "S")) return false;
+            var session = await _sessionService.ReadGuardedStateUpdate(tx, sender, incarnation, revision, WhatsAppFlowStates.MENU_VEHICULOS, now)
+                as WhatsAppSessionService.GuardedStateUpdate;
+            if (session == null || session.OriginalState != WhatsAppFlowStates.CONFIRMAR_ELIMINAR_VEHICULO ||
+                string.IsNullOrWhiteSpace(session.OriginalClientId)) return false;
+            var vehicleId = session.Draft.GetValueOrDefault("vehiculo_modificar_id", "");
+            if (string.IsNullOrWhiteSpace(vehicleId)) return false;
+            var unlink = await _vehiculoService.ReadVehicleUnlink(tx, vehicleId, session.OriginalClientId);
+            if (unlink == null) return false;
+            var text = $"✅ *Vehículo desvinculado correctamente*\n\nEl vehículo {unlink.Patente} ha sido desvinculado de tu cuenta.\n\n¿Qué deseas hacer con tus vehículos?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildVehicleMenuPayload(sender, text));
+            if (completion == null) return false;
+            _vehiculoService.StageVehicleUnlink(tx, unlink);
+            _sessionService.StageStateUpdate(tx, session);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
+    internal async Task<bool> TryCompleteScopedVehicleUpdate(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var message = await ReadClaimedMessageAsync(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (message == null) return false;
+            var newValue = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(newValue)) return false;
+            var session = await _sessionService.ReadGuardedStateUpdate(tx, sender, incarnation, revision, WhatsAppFlowStates.MENU_VEHICULOS, now)
+                as WhatsAppSessionService.GuardedStateUpdate;
+            if (session == null || string.IsNullOrWhiteSpace(session.OriginalClientId)) return false;
+            var isColor = session.OriginalState == WhatsAppFlowStates.MODIFICAR_VEHICULO_COLOR;
+            var isModel = session.OriginalState == WhatsAppFlowStates.MODIFICAR_VEHICULO_MODELO;
+            if (!isColor && !isModel) return false;
+            if (isColor ? !EsColorVehiculoValido(newValue) : !EsModeloVehiculoValido(newValue)) return false;
+            var vehicleId = session.Draft.GetValueOrDefault("vehiculo_modificar_id", "");
+            if (string.IsNullOrWhiteSpace(vehicleId) || vehicleId.Contains('/')) return false;
+            var vehicleSnap = await tx.GetSnapshotAsync(_firestore.Collection("vehiculos").Document(vehicleId));
+            if (!vehicleSnap.Exists) return false;
+            var vehiculo = vehicleSnap.ConvertTo<Vehiculo>();
+            var isOwner = vehiculo.ClienteId == session.OriginalClientId ||
+                          (vehiculo.ClientesIds?.Contains(session.OriginalClientId) ?? false);
+            if (!isOwner) return false;
+            string previousValue;
+            if (isColor)
+            {
+                previousValue = vehiculo.Color;
+                vehiculo.Color = newValue;
+            }
+            else
+            {
+                previousValue = vehiculo.Modelo;
+                vehiculo.Modelo = newValue;
+            }
+            var vehiclePlan = _vehiculoService.BindVehicleUpdate(tx, _vehiculoService.CreateVehicleUpdateInputs(vehiculo));
+            var label = isColor ? "Color" : "Modelo";
+            var text = $"✅ *{label} actualizado correctamente*\n\n" +
+                       $"Vehículo: {vehiculo.Patente}\n" +
+                       $"{label} anterior: {previousValue}\n" +
+                       $"{label} nuevo: {newValue}\n\n" +
+                       "¿Qué deseas hacer con tus vehículos?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildVehicleMenuPayload(sender, text));
+            if (completion == null) return false;
+            _vehiculoService.StageVehicleUpdate(tx, vehiclePlan);
+            _sessionService.StageStateUpdate(tx, session);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
+    internal async Task<bool> TryCompleteScopedKeyRotation(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        var nuevaClave = VehiculoService.GenerarClaveAsociacion();
+        var nuevoHash = VehiculoService.HashClaveAsociacion(nuevaClave);
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var message = await ReadClaimedMessageAsync(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (message == null) return false;
+            var answer = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim().ToUpperInvariant();
+            if (answer is not ("SI" or "SÍ" or "S")) return false;
+            var session = await _sessionService.ReadGuardedStateUpdate(tx, sender, incarnation, revision, WhatsAppFlowStates.MENU_VEHICULOS, now)
+                as WhatsAppSessionService.GuardedStateUpdate;
+            if (session == null || session.OriginalState != WhatsAppFlowStates.CONFIRMAR_REGENERAR_CLAVE ||
+                string.IsNullOrWhiteSpace(session.OriginalClientId)) return false;
+            var vehicleId = session.Draft.GetValueOrDefault("vehiculo_modificar_id", "");
+            if (string.IsNullOrWhiteSpace(vehicleId) || vehicleId.Contains('/')) return false;
+            var rotation = await _vehiculoService.ReadKeyRotation(tx, vehicleId, session.OriginalClientId, nuevoHash);
+            if (rotation == null) return false;
+            var text = $"✅ *Nueva clave de asociación generada*\n\n" +
+                       $"🚗 Vehículo: *{rotation.Patente}*\n\n" +
+                       $"🔑 *Nueva clave:* `{nuevaClave}`\n\n" +
+                       "⚠️ *Importante:*\n" +
+                       "• La clave anterior ya no funcionará\n" +
+                       "• Guarda esta clave en un lugar seguro\n" +
+                       "• Compártela solo con personas de confianza\n" +
+                       "• Esta clave se muestra *solo esta vez*\n\n" +
+                       "¿Qué deseas hacer con tus vehículos?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildVehicleMenuPayload(sender, text));
+            if (completion == null) return false;
+            _vehiculoService.StageKeyRotation(tx, rotation);
+            _sessionService.StageStateUpdate(tx, session);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
     /// <summary>
     /// Muestra la lista de vehículos para seleccionar cuál modificar
     /// </summary>

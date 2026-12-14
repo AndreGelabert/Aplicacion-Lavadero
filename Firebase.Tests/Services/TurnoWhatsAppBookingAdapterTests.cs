@@ -28,6 +28,19 @@ public class TurnoWhatsAppBookingAdapterTests
     }
 
     [Fact]
+    public async Task DelegatesCouponIdWhenProvided()
+    {
+        var snapshotWithCoupon = Snapshot() with { CuponId = "cupon-123" };
+        var session = Session();
+        session.BookingRequest = JsonSerializer.Serialize(snapshotWithCoupon);
+        var request = Request() with { CuponId = "cupon-123" };
+        TurnoService.SnapshotRequest? captured = null;
+        var adapter = new TurnoWhatsAppBookingAdapter((command, _) => { captured = command; return Task.FromResult(true); });
+        Assert.True(await adapter.Reservar(session, request));
+        Assert.Equal("cupon-123", captured?.CuponId);
+    }
+
+    [Fact]
     public async Task InvalidCapabilityOrDraftNeverDelegates()
     {
         var count = 0; var adapter = new TurnoWhatsAppBookingAdapter((_, _) => { count++; return Task.FromResult(true); });

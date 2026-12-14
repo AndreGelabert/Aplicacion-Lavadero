@@ -72,12 +72,332 @@ public class WhatsAppSessionService
     };
 
     // These primitives are isolated; legacy writers and flow callers remain unsafe until migrated.
-    internal Task<bool> TryUpdateState(string phone, string incarnation, long revision, string state) =>
-        TrySessionMutation(phone, incarnation, revision, session => new() { ["CurrentState"] = state });
+    internal async Task<bool> TryUpdateState(string phone, string incarnation, long revision, string state)
+    {
+        if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return false;
+        return await _firestore.RunTransactionAsync(async tx => {
+            var prepared = await ReadStateUpdate(tx, phone, incarnation, revision, state);
+            if (prepared == null) return false;
+            StageStateUpdate(tx, prepared);
+            return true;
+        });
+    }
 
-    internal Task<bool> TryAssociateClient(string phone, string incarnation, long revision, string client) =>
-        TrySessionMutation(phone, incarnation, revision, session => new() {
-            ["ClienteId"] = client, ["CurrentState"] = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO });
+    internal class StateUpdate
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly string state;
+        private readonly long revision;
+        private readonly DateTime? interactionTime;
+        internal string OriginalState { get; }
+        private bool staged;
+        protected StateUpdate(Transaction transaction, DocumentReference reference, string state, long revision,
+            DateTime? interactionTime, string originalState)
+        {
+            (this.transaction, this.reference, this.state, this.revision, this.interactionTime, OriginalState) =
+                (transaction, reference, state, revision, interactionTime, originalState);
+        }
+
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+            if (staged) throw new InvalidOperationException("Transition already staged");
+            tx.Update(reference, new Dictionary<string, object> {
+                ["CurrentState"] = state, ["Revision"] = revision + 1, ["LastInteraction"] = interactionTime ?? DateTime.UtcNow });
+            staged = true;
+        }
+
+        internal static async Task<StateUpdate?> Read(WhatsAppSessionService service, Transaction tx, string phone,
+            string incarnation, long revision, string state, DateTime? interactionTime = null, bool guarded = false)
+        {
+            if (interactionTime.HasValue && interactionTime.Value.Kind != DateTimeKind.Utc)
+                throw new ArgumentException("Invalid interaction time.", nameof(interactionTime));
+            if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return null;
+            var reference = service._firestore.Collection(SESSIONS_COLLECTION).Document(phone);
+            var snapshot = await tx.GetSnapshotAsync(reference);
+            if (!snapshot.Exists) return null;
+            var data = snapshot.ToDictionary();
+            if (!data.TryGetValue("Id", out var id) || !Equals(id, phone) ||
+                !data.TryGetValue("IncarnationId", out var storedIncarnation) || !Equals(storedIncarnation, incarnation) ||
+                !data.TryGetValue("Revision", out var storedRevision) || !Equals(storedRevision, revision)) return null;
+            var session = snapshot.ConvertTo<WhatsAppSession>();
+            return guarded
+                ? new GuardedStateUpdate(tx, reference, state, revision, interactionTime, session)
+                : new StateUpdate(tx, reference, state, revision, interactionTime, session.CurrentState);
+        }
+    }
+
+    internal sealed class GuardedStateUpdate : StateUpdate
+    {
+        internal string? OriginalClientId { get; }
+        internal IReadOnlyDictionary<string, string> Draft { get; }
+        internal GuardedStateUpdate(Transaction transaction, DocumentReference reference, string state, long revision,
+            DateTime? interactionTime, WhatsAppSession session)
+            : base(transaction, reference, state, revision, interactionTime, session.CurrentState)
+        {
+            OriginalClientId = session.ClienteId;
+            Draft = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
+                new Dictionary<string, string>(session.TemporaryData));
+        }
+    }
+
+    internal Task<StateUpdate?> ReadStateUpdate(Transaction tx, string phone, string incarnation, long revision, string state) =>
+        StateUpdate.Read(this, tx, phone, incarnation, revision, state);
+
+    internal async Task<StateUpdate?> ReadGuardedStateUpdate(Transaction tx, string phone, string incarnation, long revision, string state, DateTime now) =>
+        await StateUpdate.Read(this, tx, phone, incarnation, revision, state, now, guarded: true);
+
+    internal void StageStateUpdate(Transaction tx, StateUpdate prepared) => prepared.Stage(tx);
+
+    internal sealed record BookingMutation(
+        string? SelectionId,
+        string? BookingRequest,
+        int? BookingTolerance,
+        Dictionary<string, string>? BookingChoices);
+
+    internal sealed record CancellationMutation(
+        string? SelectionId,
+        string? AppointmentId,
+        Timestamp? AppointmentVersion,
+        Dictionary<string, string>? Choices);
+
+    internal sealed class SessionMutationSpec
+    {
+        public string? NewState { get; init; }
+        public string? NewClientId { get; init; }
+        public IReadOnlyDictionary<string, string>? SetTempData { get; init; }
+        public IEnumerable<string>? RemoveTempKeys { get; init; }
+        public BookingMutation? Booking { get; init; }
+        public CancellationMutation? Cancellation { get; init; }
+        public bool DeleteSession { get; init; }
+    }
+
+    internal sealed class GuardedSessionMutation
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly string phone;
+        private readonly bool exists;
+        private readonly string incarnationId;
+        private readonly long revision;
+        private readonly DateTime now;
+        private bool staged;
+
+        internal WhatsAppSession Snapshot { get; }
+        internal string OriginalState => Snapshot.CurrentState;
+        internal string? OriginalClientId => Snapshot.ClienteId;
+        internal IReadOnlyDictionary<string, string> Draft { get; }
+
+        private GuardedSessionMutation(Transaction transaction, DocumentReference reference, string phone,
+            bool exists, string incarnationId, long revision, DateTime now, WhatsAppSession snapshot)
+        {
+            this.transaction = transaction;
+            this.reference = reference;
+            this.phone = phone;
+            this.exists = exists;
+            this.incarnationId = incarnationId;
+            this.revision = revision;
+            this.now = now;
+            Snapshot = snapshot;
+            Draft = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
+                new Dictionary<string, string>(snapshot.TemporaryData));
+        }
+
+        internal static async Task<GuardedSessionMutation?> Read(WhatsAppSessionService service, Transaction tx,
+            string phone, string? expectedIncarnation, long expectedRevision, string? newIncarnationId, DateTime now)
+        {
+            if (now.Kind != DateTimeKind.Utc)
+                throw new ArgumentException("Invalid interaction time.", nameof(now));
+            if (string.IsNullOrWhiteSpace(phone)) return null;
+            var reference = service._firestore.Collection(SESSIONS_COLLECTION).Document(phone);
+            var snapshot = await tx.GetSnapshotAsync(reference);
+            if (string.IsNullOrWhiteSpace(expectedIncarnation))
+            {
+                if (snapshot.Exists || string.IsNullOrWhiteSpace(newIncarnationId)) return null;
+                var fresh = new WhatsAppSession
+                {
+                    Id = phone,
+                    ClienteId = null,
+                    CurrentState = WhatsAppFlowStates.INICIO,
+                    Revision = 0,
+                    TemporaryData = new Dictionary<string, string>(),
+                    LastInteraction = now,
+                    CreatedAt = now,
+                    IncarnationId = newIncarnationId
+                };
+                return new GuardedSessionMutation(tx, reference, phone, false, newIncarnationId, 0, now, fresh);
+            }
+            if (expectedRevision < 0 || expectedRevision == long.MaxValue || !snapshot.Exists) return null;
+            var data = snapshot.ToDictionary();
+            if (!data.TryGetValue("Id", out var id) || !Equals(id, phone) ||
+                !data.TryGetValue("IncarnationId", out var storedIncarnation) || !Equals(storedIncarnation, expectedIncarnation) ||
+                !data.TryGetValue("Revision", out var storedRevision) || !Equals(storedRevision, expectedRevision))
+                return null;
+            var session = snapshot.ConvertTo<WhatsAppSession>();
+            return new GuardedSessionMutation(tx, reference, phone, true, expectedIncarnation, expectedRevision, now, session);
+        }
+
+        internal void Stage(Transaction tx, SessionMutationSpec spec)
+        {
+            ArgumentNullException.ThrowIfNull(spec);
+            if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+            if (staged) throw new InvalidOperationException("Mutation already staged");
+            staged = true;
+
+            if (spec.DeleteSession)
+            {
+                if (exists) tx.Delete(reference);
+                return;
+            }
+
+            if (!exists)
+            {
+                var temp = new Dictionary<string, string>();
+                if (spec.SetTempData != null)
+                {
+                    foreach (var kv in spec.SetTempData) temp[kv.Key] = kv.Value;
+                }
+                var created = new WhatsAppSession
+                {
+                    Id = phone,
+                    ClienteId = spec.NewClientId,
+                    CurrentState = spec.NewState ?? WhatsAppFlowStates.INICIO,
+                    Revision = 0,
+                    IncarnationId = incarnationId,
+                    SelectionId = spec.Booking?.SelectionId ?? spec.Cancellation?.SelectionId,
+                    BookingRequest = spec.Booking?.BookingRequest,
+                    BookingTolerance = spec.Booking?.BookingTolerance,
+                    BookingChoices = spec.Booking?.BookingChoices != null ? new Dictionary<string, string>(spec.Booking.BookingChoices) : null,
+                    CancellationAppointmentId = spec.Cancellation?.AppointmentId,
+                    CancellationChoices = spec.Cancellation?.Choices != null ? new Dictionary<string, string>(spec.Cancellation.Choices) : null,
+                    TemporaryData = temp,
+                    LastInteraction = now,
+                    CreatedAt = now
+                };
+                tx.Create(reference, created);
+                return;
+            }
+
+            var changes = new Dictionary<string, object>
+            {
+                ["Revision"] = revision + 1,
+                ["LastInteraction"] = now
+            };
+            if (spec.NewState != null) changes["CurrentState"] = spec.NewState;
+            if (spec.NewClientId != null) changes["ClienteId"] = spec.NewClientId;
+            if (spec.SetTempData != null || spec.RemoveTempKeys != null)
+            {
+                var temp = new Dictionary<string, string>(Snapshot.TemporaryData);
+                if (spec.SetTempData != null)
+                {
+                    foreach (var kv in spec.SetTempData) temp[kv.Key] = kv.Value;
+                }
+                if (spec.RemoveTempKeys != null)
+                {
+                    foreach (var key in spec.RemoveTempKeys) temp.Remove(key);
+                }
+                changes["TemporaryData"] = temp;
+            }
+            if (spec.Booking is { } booking)
+            {
+                changes["SelectionId"] = booking.SelectionId == null ? FieldValue.Delete : booking.SelectionId;
+                changes["BookingRequest"] = booking.BookingRequest == null ? FieldValue.Delete : booking.BookingRequest;
+                changes["BookingTolerance"] = booking.BookingTolerance == null ? FieldValue.Delete : booking.BookingTolerance.Value;
+                changes["BookingChoices"] = booking.BookingChoices == null ? FieldValue.Delete : new Dictionary<string, string>(booking.BookingChoices);
+            }
+            if (spec.Cancellation is { } cancellation)
+            {
+                changes["SelectionId"] = cancellation.SelectionId == null ? FieldValue.Delete : cancellation.SelectionId;
+                changes["CancellationAppointmentId"] = cancellation.AppointmentId == null ? FieldValue.Delete : cancellation.AppointmentId;
+                changes["CancellationAppointmentVersion"] = cancellation.AppointmentVersion == null ? FieldValue.Delete : cancellation.AppointmentVersion;
+                changes["CancellationChoices"] = cancellation.Choices == null ? FieldValue.Delete : new Dictionary<string, string>(cancellation.Choices);
+            }
+            tx.Update(reference, changes);
+        }
+    }
+
+    internal Task<GuardedSessionMutation?> ReadGuardedSessionMutation(Transaction tx, string phone,
+        string? expectedIncarnation, long expectedRevision, string? newIncarnationId, DateTime now) =>
+        GuardedSessionMutation.Read(this, tx, phone, expectedIncarnation, expectedRevision, newIncarnationId, now);
+
+    internal void StageGuardedSessionMutation(Transaction tx, GuardedSessionMutation prepared, SessionMutationSpec spec) =>
+        prepared.Stage(tx, spec);
+
+    internal async Task<bool> TryAssociateClient(string phone, string incarnation, long revision, string client)
+    {
+        if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return false;
+        return await _firestore.RunTransactionAsync(async tx => {
+            var prepared = await ReadClientAssociation(tx, phone, incarnation, revision, client);
+            if (prepared == null) return false;
+            StageClientAssociation(tx, prepared);
+            return true;
+        });
+    }
+
+    internal sealed class ClientAssociation
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly string client;
+        private readonly long revision;
+        private readonly DateTime? registrationTime;
+        internal IReadOnlyDictionary<string, string> Draft { get; }
+        internal string OriginalState { get; }
+        internal string? OriginalClientId { get; }
+        private bool staged;
+        private ClientAssociation(Transaction transaction, DocumentReference reference, string client, long revision,
+            DateTime? registrationTime, WhatsAppSession session)
+        {
+            (this.transaction, this.reference, this.client, this.revision, this.registrationTime) = (transaction, reference, client, revision, registrationTime);
+            OriginalState = session.CurrentState;
+            OriginalClientId = session.ClienteId;
+            Draft = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(registrationTime.HasValue ? new Dictionary<string, string>(session.TemporaryData) : new());
+        }
+
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+            if (staged) throw new InvalidOperationException("Transition already staged");
+            var changes = new Dictionary<string, object> {
+                ["ClienteId"] = client, ["CurrentState"] = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
+                ["Revision"] = revision + 1, ["LastInteraction"] = registrationTime ?? DateTime.UtcNow };
+            if (registrationTime.HasValue)
+            {
+                var remaining = Draft.ToDictionary(x => x.Key, x => x.Value);
+                foreach (var key in new[] { "TipoDocumento", "NumeroDocumento", "Nombre", "Apellido", "Email", "NotificarPorWhatsApp", "NotificarPorEmail", "ClienteDatosConfirmados", "RegistroInicial", "VehiculoPatente", "VehiculoHuerfanoEsperadoId", "VehiculoTipo", "VehiculoMarca", "VehiculoMarcaId", "VehiculoModelo", "VehiculoColor", "MarcasDisponibles", "ModelosDisponibles", "ColoresDisponibles", "AsociarVehiculoId", "AsociarVehiculoPatente", "AsociarVehiculoInfo" })
+                    remaining.Remove(key);
+                changes["TemporaryData"] = remaining;
+            }
+            tx.Update(reference, changes);
+            staged = true;
+        }
+
+        internal static async Task<ClientAssociation?> Read(WhatsAppSessionService service, Transaction tx, string phone,
+            string incarnation, long revision, string client, DateTime? registrationTime = null)
+        {
+            if (string.IsNullOrWhiteSpace(incarnation) || revision < 0 || revision == long.MaxValue) return null;
+            var reference = service._firestore.Collection(SESSIONS_COLLECTION).Document(phone);
+            var snapshot = await tx.GetSnapshotAsync(reference);
+            if (!snapshot.Exists) return null;
+            var data = snapshot.ToDictionary();
+            if (!data.TryGetValue("Id", out var id) || !Equals(id, phone) ||
+                !data.TryGetValue("IncarnationId", out var storedIncarnation) || !Equals(storedIncarnation, incarnation) ||
+                !data.TryGetValue("Revision", out var storedRevision) || !Equals(storedRevision, revision)) return null;
+            var session = snapshot.ConvertTo<WhatsAppSession>();
+            return new ClientAssociation(tx, reference, client, revision, registrationTime, session);
+        }
+    }
+
+    internal Task<ClientAssociation?> ReadClientAssociation(Transaction tx, string phone, string incarnation, long revision, string client) =>
+        ClientAssociation.Read(this, tx, phone, incarnation, revision, client);
+
+    internal void StageClientAssociation(Transaction tx, ClientAssociation prepared) => prepared.Stage(tx);
+
+    internal Task<ClientAssociation?> ReadRegistrationAssociation(Transaction tx, string phone, string incarnation, long revision, string client, DateTime now) =>
+        ClientAssociation.Read(this, tx, phone, incarnation, revision, client, now);
+
+    internal void StageRegistrationAssociation(Transaction tx, ClientAssociation prepared) => prepared.Stage(tx);
 
     internal Task<bool> TrySaveTemporaryData(string phone, string incarnation, long revision, string key, string value)
     {
@@ -148,18 +468,37 @@ public class WhatsAppSessionService
     internal async Task<bool> TryBookingTransition(string phone, WhatsAppSession expected, string state,
         string? selection, string? draft, int? tolerance, Dictionary<string, string>? choices)
     {
-        if (phone is null || !PhoneNumberHelper.IsValidPhoneNumber(phone) || phone.Any(c => c is < '0' or > '9') ||
-            expected == null || !ValidTransitionToken(expected.IncarnationId) || !ValidTransitionToken(expected.CurrentState) ||
-            !ValidTransitionToken(state) || string.IsNullOrWhiteSpace(expected.ClienteId) || expected.Revision < 0 ||
-            expected.Revision == long.MaxValue || (expected.SelectionId != null && !ValidTransitionToken(expected.SelectionId)) ||
-            (selection != null && !ValidTransitionToken(selection)) || tolerance is < 0 or > 525600 ||
-            !ValidBookingString(draft) ||
-            (choices != null && choices.Any(x => !ValidTransitionToken(x.Key) || string.IsNullOrWhiteSpace(x.Value) || !ValidBookingString(x.Value)))) return false;
-        var reference = _firestore.Collection(SESSIONS_COLLECTION).Document(phone);
-        return await _firestore.RunTransactionAsync(async tx =>
+        if (!ValidBookingArguments(phone, expected, state, selection, draft, tolerance, choices)) return false;
+        return await _firestore.RunTransactionAsync(async tx => {
+            var prepared = await ReadBookingTransition(tx, phone, expected, state, selection, draft, tolerance, choices);
+            if (prepared == null) return false;
+            StageBookingTransition(tx, prepared);
+            return true;
+        });
+    }
+
+    internal sealed class BookingTransition
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly Dictionary<string, object> changes;
+        private bool staged;
+        private BookingTransition(Transaction transaction, DocumentReference reference, Dictionary<string, object> changes)
+            => (this.transaction, this.reference, this.changes) = (transaction, reference, changes);
+        internal void Stage(Transaction tx)
         {
+            if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+            if (staged) throw new InvalidOperationException("Transition already staged");
+            tx.Update(reference, changes);
+            staged = true;
+        }
+        internal static async Task<BookingTransition?> Read(WhatsAppSessionService service, Transaction tx, string phone, WhatsAppSession expected, string state,
+            string? selection, string? draft, int? tolerance, Dictionary<string, string>? choices)
+        {
+            if (!ValidBookingArguments(phone, expected, state, selection, draft, tolerance, choices)) return null;
+            var reference = service._firestore.Collection(SESSIONS_COLLECTION).Document(phone);
             var snapshot = await tx.GetSnapshotAsync(reference);
-            if (!snapshot.Exists) return false;
+            if (!snapshot.Exists) return null;
             var data = snapshot.ToDictionary();
             if (!data.TryGetValue("Id", out var id) || !Equals(id, phone) ||
                 !data.TryGetValue("ClienteId", out var client) || !Equals(client, expected.ClienteId) ||
@@ -178,17 +517,32 @@ public class WhatsAppSessionService
                     (storedChoices is not Dictionary<string, object> map || map.Any(x => !ValidTransitionToken(x.Key) || x.Value is not string v || string.IsNullOrWhiteSpace(v) || !ValidBookingString(v)))) ||
                 (storedChoices is Dictionary<string, object> storedMap
                     ? expected.BookingChoices == null || storedMap.Count != expected.BookingChoices.Count || storedMap.Any(x => !expected.BookingChoices.TryGetValue(x.Key, out var v) || !Equals(x.Value, v))
-                    : expected.BookingChoices != null)) return false;
-            tx.Update(reference, new Dictionary<string, object> {
+                    : expected.BookingChoices != null)) return null;
+            return new BookingTransition(tx, reference, new Dictionary<string, object> {
                 ["Revision"] = expected.Revision + 1, ["CurrentState"] = state,
                 ["SelectionId"] = selection == null ? FieldValue.Delete : selection,
                 ["BookingRequest"] = draft == null ? FieldValue.Delete : draft,
                 ["BookingTolerance"] = tolerance == null ? FieldValue.Delete : tolerance.Value,
-                ["BookingChoices"] = choices == null ? FieldValue.Delete : choices,
+                ["BookingChoices"] = choices == null ? FieldValue.Delete : new Dictionary<string, string>(choices),
                 ["LastInteraction"] = DateTime.UtcNow });
-            return true;
-        });
+        }
     }
+
+    internal void StageBookingTransition(Transaction tx, BookingTransition prepared) => prepared.Stage(tx);
+
+    internal Task<BookingTransition?> ReadBookingTransition(Transaction tx, string phone, WhatsAppSession expected, string state,
+        string? selection, string? draft, int? tolerance, Dictionary<string, string>? choices) =>
+        BookingTransition.Read(this, tx, phone, expected, state, selection, draft, tolerance, choices);
+
+    private static bool ValidBookingArguments(string phone, WhatsAppSession expected, string state, string? selection,
+        string? draft, int? tolerance, Dictionary<string, string>? choices) =>
+        !(phone is null || !PhoneNumberHelper.IsValidPhoneNumber(phone) || phone.Any(c => c is < '0' or > '9') ||
+            expected == null || !ValidTransitionToken(expected.IncarnationId) || !ValidTransitionToken(expected.CurrentState) ||
+            !ValidTransitionToken(state) || string.IsNullOrWhiteSpace(expected.ClienteId) || expected.Revision < 0 ||
+            expected.Revision == long.MaxValue || (expected.SelectionId != null && !ValidTransitionToken(expected.SelectionId)) ||
+            (selection != null && !ValidTransitionToken(selection)) || tolerance is < 0 or > 525600 ||
+            !ValidBookingString(draft) ||
+            (choices != null && choices.Any(x => !ValidTransitionToken(x.Key) || string.IsNullOrWhiteSpace(x.Value) || !ValidBookingString(x.Value))));
 
     /// <summary>
     /// Transición aislada: otros escritores anteriores no participan en este control.
@@ -206,11 +560,42 @@ public class WhatsAppSessionService
             throw new ArgumentException("Invalid transition");
 
         if (string.IsNullOrWhiteSpace(expectedIncarnation)) return false;
-        var docRef = _firestore.Collection(SESSIONS_COLLECTION).Document(phoneNumber);
         return await _firestore.RunTransactionAsync(async transaction =>
         {
-            var snapshot = await transaction.GetSnapshotAsync(docRef);
-            if (!snapshot.Exists) return false;
+            var prepared = await ReadTransition(transaction, phoneNumber, expectedIncarnation, expectedRevision, expectedState, expectedSelectionId, newState, newSelectionId);
+            if (prepared == null) return false;
+            StageTransition(transaction, prepared);
+            return true;
+        });
+    }
+
+    internal sealed class Transition
+    {
+        private readonly Transaction transaction;
+        private readonly DocumentReference reference;
+        private readonly Dictionary<string, object> changes;
+        private bool staged;
+        private Transition(Transaction transaction, DocumentReference reference, Dictionary<string, object> changes)
+            => (this.transaction, this.reference, this.changes) = (transaction, reference, changes);
+        internal void Stage(Transaction tx)
+        {
+            if (!ReferenceEquals(tx, transaction)) throw new InvalidOperationException("Transaction mismatch");
+            if (staged) throw new InvalidOperationException("Transition already staged");
+            tx.Update(reference, changes);
+            staged = true;
+        }
+        internal static async Task<Transition?> Read(WhatsAppSessionService service, Transaction transaction, string phoneNumber, string? expectedIncarnation, long expectedRevision,
+        string expectedState, string? expectedSelectionId, string newState, string? newSelectionId)
+    {
+        if (phoneNumber is null || !PhoneNumberHelper.IsValidPhoneNumber(phoneNumber) ||
+            phoneNumber.Any(c => c is < '0' or > '9') || expectedRevision < 0 || expectedRevision == long.MaxValue ||
+            !ValidTransitionToken(expectedState) || !ValidTransitionToken(newState) ||
+            (expectedSelectionId != null && !ValidTransitionToken(expectedSelectionId)) ||
+            (newSelectionId != null && !ValidTransitionToken(newSelectionId))) throw new ArgumentException("Invalid transition");
+        if (string.IsNullOrWhiteSpace(expectedIncarnation)) return null;
+        var docRef = service._firestore.Collection(SESSIONS_COLLECTION).Document(phoneNumber);
+        var snapshot = await transaction.GetSnapshotAsync(docRef);
+        if (!snapshot.Exists) return null;
             var data = snapshot.ToDictionary();
             if (!data.TryGetValue("IncarnationId", out var incarnation) || !Equals(incarnation, expectedIncarnation) ||
                 !data.TryGetValue("Id", out var id) || id is not string storedId || storedId != phoneNumber ||
@@ -221,20 +606,26 @@ public class WhatsAppSessionService
                 (data.TryGetValue("ClienteId", out var client) && client is not null && client is not string) ||
                 (data.TryGetValue("Revision", out var revisionValue) && (revisionValue is not long r || r < 0)) ||
                 (data.TryGetValue("SelectionId", out var selectionValue) && selectionValue is not null &&
-                    (selectionValue is not string s || !ValidTransitionToken(s)))) return false;
+                    (selectionValue is not string s || !ValidTransitionToken(s)))) return null;
             var revision = data.TryGetValue("Revision", out var value) ? (long)value : 0;
             var selection = data.TryGetValue("SelectionId", out var selected) ? (string?)selected : null;
-            if (revision != expectedRevision || storedState != expectedState || selection != expectedSelectionId) return false;
-            transaction.Update(docRef, new Dictionary<string, object>
+            if (revision != expectedRevision || storedState != expectedState || selection != expectedSelectionId) return null;
+            return new Transition(transaction, docRef, new Dictionary<string, object>
             {
                 ["Revision"] = expectedRevision + 1,
                 ["CurrentState"] = newState,
                 ["SelectionId"] = newSelectionId!,
                 ["LastInteraction"] = DateTime.UtcNow
             });
-            return true;
-        });
     }
+
+    }
+
+    internal void StageTransition(Transaction tx, Transition prepared) => prepared.Stage(tx);
+
+    internal Task<Transition?> ReadTransition(Transaction transaction, string phoneNumber, string? expectedIncarnation, long expectedRevision,
+        string expectedState, string? expectedSelectionId, string newState, string? newSelectionId) =>
+        Transition.Read(this, transaction, phoneNumber, expectedIncarnation, expectedRevision, expectedState, expectedSelectionId, newState, newSelectionId);
 
     // Firestore's maximum UTF-8 string field value is 1 MiB minus 89 bytes.
     private static bool ValidBookingString(string? value)
