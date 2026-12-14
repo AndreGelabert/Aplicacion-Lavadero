@@ -82,7 +82,12 @@ public class WhatsAppScopedVehicleUnlinkIntegrationTests
                 Assert.Equal("Completed", Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped").GetValue<string>("State"));
                 var intent = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_outbox");
                 Assert.Equal("Pending", intent.GetValue<string>("State"));
-                Assert.Equal("✅ *Vehículo desvinculado correctamente*\n\nEl vehículo ABC123 ha sido desvinculado de tu cuenta.\n\nVolviendo al menú de vehículos...", intent.GetValue<string>("Text"));
+                var interactivePayload = intent.GetValue<string>("InteractivePayloadJson");
+                using var interactiveDoc = System.Text.Json.JsonDocument.Parse(interactivePayload);
+                var bodyText = interactiveDoc.RootElement.GetProperty("interactive").GetProperty("body").GetProperty("text").GetString()!;
+                Assert.Contains("Vehículo desvinculado correctamente", bodyText);
+                Assert.Contains("ABC123", bodyText);
+                Assert.Equal("list", interactiveDoc.RootElement.GetProperty("interactive").GetProperty("type").GetString());
                 Assert.Equal(WhatsAppWebhookInbox.Result.Duplicate, (await WhatsAppWebhookInbox.RegisterScoped(db, account, phone, eventId, raw)).Result);
                 Assert.False(await Consume()); Unchanged(after, await Snapshots());
             }

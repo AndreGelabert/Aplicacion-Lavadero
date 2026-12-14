@@ -259,7 +259,7 @@ public class WhatsAppScopedRoutesIntegrationTests
         Assert.True(await flow.TryCompleteScopedBookingAdvance(account, phone, "ev-1", lease1.Token, lease1.Generation, now, initial.IncarnationId!, initial.Revision));
         Assert.Single((await db.Collection("turnos").GetSnapshotAsync()).Documents);
         var savedSession = await db.Collection("whatsapp_sessions").Document(phone).GetSnapshotAsync();
-        Assert.Equal(WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO, savedSession.GetValue<string>("CurrentState"));
+        Assert.Equal(WhatsAppFlowStates.MENU_TURNOS, savedSession.GetValue<string>("CurrentState"));
 
         // Second booking at the exact same occupied slot falls back to TURNO_RESERVA_FECHA
         await db.Collection("whatsapp_sessions").Document(phone).UpdateAsync(new Dictionary<string, object>

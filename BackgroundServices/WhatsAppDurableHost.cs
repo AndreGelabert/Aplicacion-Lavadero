@@ -8,17 +8,19 @@ internal sealed class WhatsAppDurableHost : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<WhatsAppDurableHost> _logger;
     private readonly TimeSpan _pollInterval;
+    private readonly WhatsAppDurableWakeup? _wakeup;
 
-    public WhatsAppDurableHost(IServiceScopeFactory scopeFactory, ILogger<WhatsAppDurableHost> logger)
-        : this(scopeFactory, logger, TimeSpan.FromSeconds(2))
+    public WhatsAppDurableHost(IServiceScopeFactory scopeFactory, ILogger<WhatsAppDurableHost> logger, WhatsAppDurableWakeup? wakeup = null)
+        : this(scopeFactory, logger, TimeSpan.FromSeconds(2), wakeup)
     {
     }
 
-    internal WhatsAppDurableHost(IServiceScopeFactory scopeFactory, ILogger<WhatsAppDurableHost> logger, TimeSpan pollInterval)
+    internal WhatsAppDurableHost(IServiceScopeFactory scopeFactory, ILogger<WhatsAppDurableHost> logger, TimeSpan pollInterval, WhatsAppDurableWakeup? wakeup = null)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _pollInterval = pollInterval > TimeSpan.Zero ? pollInterval : TimeSpan.FromSeconds(2);
+        _wakeup = wakeup;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -49,7 +51,11 @@ internal sealed class WhatsAppDurableHost : BackgroundService
             }
 
             busyCycles = 0;
-            try { await Task.Delay(_pollInterval, stoppingToken); }
+            try
+            {
+                if (_wakeup != null) await _wakeup.WaitAsync(_pollInterval, stoppingToken);
+                else await Task.Delay(_pollInterval, stoppingToken);
+            }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
         }
     }

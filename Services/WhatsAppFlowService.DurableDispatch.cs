@@ -59,7 +59,7 @@ public partial class WhatsAppFlowService
             Interactive = new WhatsAppInteractive
             {
                 Type = "button",
-                Body = new WhatsAppInteractiveBody { Text = Truncate(bodyText, 4096) },
+                Body = new WhatsAppInteractiveBody { Text = Truncate(bodyText, 1024) },
                 Action = new WhatsAppInteractiveAction
                 {
                     Buttons = buttons.Take(3).Select(b => new WhatsAppButton
@@ -82,7 +82,7 @@ public partial class WhatsAppFlowService
             Interactive = new WhatsAppInteractive
             {
                 Type = "list",
-                Body = new WhatsAppInteractiveBody { Text = Truncate(bodyText, 4096) },
+                Body = new WhatsAppInteractiveBody { Text = Truncate(bodyText, 1024) },
                 Action = new WhatsAppInteractiveAction
                 {
                     Button = Truncate(buttonText, 20),
@@ -137,13 +137,15 @@ public partial class WhatsAppFlowService
     }
 
     internal async Task<bool> ProcessClaimedScopedMessage(string account, string sender, string eventId,
-        string token, long generation, DateTime now)
+        string token, long generation, DateTime now, string? prefetchedPayload = null)
     {
         if (_firestore == null) throw new InvalidOperationException("FirestoreDb is required for durable dispatch.");
 
-        // Read & validate the claimed payload first using the fenced claim check.
-        string? rawPayload = await _firestore.RunTransactionAsync(tx =>
-            WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now));
+        // Use prefetched payload for routing when available; mutating transactions still re-read & verify the fenced claim.
+        string? rawPayload = !string.IsNullOrWhiteSpace(prefetchedPayload)
+            ? prefetchedPayload
+            : await _firestore.RunTransactionAsync(tx =>
+                WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now));
         if (rawPayload == null) return false;
 
         var message = DeserializeAndValidateIncoming(rawPayload, sender, eventId);
@@ -345,18 +347,20 @@ public partial class WhatsAppFlowService
                     if (isAccept)
                     {
                         var acceptance = await TurnoOfertaPersistence.WhatsAppAcceptOperation.Prepare(offerService, cascade, offerId, offerNow, capability).ReadAsync(tx);
-                        var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, "✅ Tu turno fue adelantado.");
+                        var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                            BuildClientMenuPayload(sender, "✅ Tu turno fue adelantado.\n\n¿Qué deseas hacer hoy?"));
                         if (completion == null) return false;
                         acceptance.Stage(tx);
-                        WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+                        WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
                     }
                     else
                     {
                         var rejection = await TurnoOfertaPersistence.WhatsAppRejectOperation.Prepare(offerService, cascade, offerId, offerNow, capability).ReadAsync(tx);
-                        var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, "La oferta fue rechazada.");
+                        var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                            BuildClientMenuPayload(sender, "La oferta fue rechazada.\n\n¿Qué deseas hacer hoy?"));
                         if (completion == null) return false;
                         rejection.Stage(tx);
-                        WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+                        WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
                     }
                     return true;
                 }

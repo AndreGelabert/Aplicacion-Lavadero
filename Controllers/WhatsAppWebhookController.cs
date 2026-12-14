@@ -25,13 +25,14 @@ public class WhatsAppWebhookController : ControllerBase
     private readonly MetaWhatsAppService _whatsAppService;
     private readonly ILogger<WhatsAppWebhookController> _logger;
     private readonly WhatsAppScopedInboxBatchAdapter? _inboxAdapter;
+    private readonly WhatsAppDurableWakeup? _wakeup;
 
     public WhatsAppWebhookController(
         IOptions<WhatsAppSettings> settings,
         WhatsAppFlowService flowService,
         MetaWhatsAppService whatsAppService,
         ILogger<WhatsAppWebhookController> logger)
-        : this(settings, flowService, whatsAppService, logger, null)
+        : this(settings, flowService, whatsAppService, logger, null, null)
     {
     }
 
@@ -41,25 +42,29 @@ public class WhatsAppWebhookController : ControllerBase
         WhatsAppFlowService flowService,
         MetaWhatsAppService whatsAppService,
         ILogger<WhatsAppWebhookController> logger,
-        FirestoreDb? firestore)
+        FirestoreDb? firestore,
+        WhatsAppDurableWakeup? wakeup = null)
     {
         _settings = settings.Value;
         _flowService = flowService;
         _whatsAppService = whatsAppService;
         _logger = logger;
         _inboxAdapter = firestore != null ? new WhatsAppScopedInboxBatchAdapter(firestore) : null;
+        _wakeup = wakeup;
     }
 
     internal WhatsAppWebhookController(
         IOptions<WhatsAppSettings> settings,
         ILogger<WhatsAppWebhookController> logger,
-        WhatsAppScopedInboxBatchAdapter inboxAdapter)
+        WhatsAppScopedInboxBatchAdapter inboxAdapter,
+        WhatsAppDurableWakeup? wakeup = null)
     {
         _settings = settings.Value;
         _flowService = null!;
         _whatsAppService = null!;
         _logger = logger;
         _inboxAdapter = inboxAdapter ?? throw new ArgumentNullException(nameof(inboxAdapter));
+        _wakeup = wakeup;
     }
 
     /// <summary>
@@ -231,6 +236,8 @@ public class WhatsAppWebhookController : ControllerBase
                             _logger.LogInformation("WhatsApp message status event received");
                     }
                 }
+                if (messageValues.Any(v => v.Messages != null && v.Messages.Any()))
+                    _wakeup?.Notify();
                 _logger.LogInformation("WhatsApp webhook batch persisted");
                 return Ok();
             }

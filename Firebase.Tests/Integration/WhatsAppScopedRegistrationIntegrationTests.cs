@@ -85,8 +85,12 @@ public class WhatsAppScopedRegistrationIntegrationTests
                 var temp = saved.GetValue<Dictionary<string, object>>("TemporaryData"); Assert.Equal("keep", temp["unrelated"]); Assert.False(temp.ContainsKey("Nombre")); Assert.False(temp.ContainsKey("VehiculoPatente"));
                 Assert.Equal("Completed", Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped").GetValue<string>("State"));
                 var intent = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_outbox");
-                Assert.Equal("Pending", intent.GetValue<string>("State")); Assert.Contains("✅ ¡Registro completado con éxito, Ana!", intent.GetValue<string>("Text"));
-                Assert.Contains("Clave de asociación", intent.GetValue<string>("Text"));
+                Assert.Equal("Pending", intent.GetValue<string>("State"));
+                using var interactiveDoc = System.Text.Json.JsonDocument.Parse(intent.GetValue<string>("InteractivePayloadJson"));
+                Assert.Equal("list", interactiveDoc.RootElement.GetProperty("interactive").GetProperty("type").GetString());
+                var bodyText = interactiveDoc.RootElement.GetProperty("interactive").GetProperty("body").GetProperty("text").GetString()!;
+                Assert.Contains("✅ ¡Registro completado con éxito, Ana!", bodyText);
+                Assert.Contains("Clave de asociación", bodyText);
                 Assert.Equal(WhatsAppWebhookInbox.Result.Duplicate, (await WhatsAppWebhookInbox.RegisterScoped(db, account, phone, eventId, raw)).Result);
                 Assert.False(await Consume()); Unchanged(after, await Snapshots());
             }

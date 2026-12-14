@@ -65,8 +65,9 @@ public partial class WhatsAppFlowService
             var text = $"✅ *{campoEditado} actualizado correctamente*\n\n" +
                        $"{campoEditado} anterior: {valorAnterior}\n" +
                        $"{campoEditado} nuevo: {valorNuevo}\n\n" +
-                       "Tus datos han sido actualizados exitosamente.\n\nVolviendo al menú principal...";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+                       "Tus datos han sido actualizados exitosamente.\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
             if (completion == null) return false;
             _clienteService.StageClientUpdate(tx, clientPlan);
             _sessionService.StageGuardedSessionMutation(tx, session, new WhatsAppSessionService.SessionMutationSpec
@@ -74,7 +75,7 @@ public partial class WhatsAppFlowService
                 NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
                 RemoveTempKeys = ClientEditTempKeys
             });
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
@@ -98,15 +99,16 @@ public partial class WhatsAppFlowService
             cliente.NotificarPorEmail = email;
             cliente.NormalizarPreferenciasNotificacion(solicitudExplicita: true);
             var clientPlan = _clienteService.BindClientUpdate(tx, _clienteService.CreateClientUpdateInputs(cliente));
-            var text = $"✅ Preferencias actualizadas: {DescribeNotificationPreference(whatsapp, email)}.\n\nVolviendo al menú principal...";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+            var text = $"✅ Preferencias actualizadas: {DescribeNotificationPreference(whatsapp, email)}.\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
             if (completion == null) return false;
             _clienteService.StageClientUpdate(tx, clientPlan);
             _sessionService.StageGuardedSessionMutation(tx, session, new WhatsAppSessionService.SessionMutationSpec
             {
                 NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO
             });
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }

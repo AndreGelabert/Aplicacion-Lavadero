@@ -65,12 +65,13 @@ public partial class WhatsAppFlowService
                 $"🔑 *Clave de asociación:* `{key}`\n\n" +
                 "⚠️ *Importante:* Guarda esta clave en un lugar seguro.\n" +
                 "Con ella, otras personas podrán vincularse a este vehículo (ej: familiares, pareja, etc.).\n\n" +
-                "Esta clave se muestra *solo esta vez*.\n\nYa puedes disfrutar de nuestros servicios 🎉";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+                "Esta clave se muestra *solo esta vez*.\n\nYa puedes disfrutar de nuestros servicios 🎉\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
             if (completion == null) return false;
             registration.Stage(tx);
             _sessionService.StageRegistrationAssociation(tx, session);
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
@@ -123,12 +124,13 @@ public partial class WhatsAppFlowService
             text += $"✅ ¡Registro completado con éxito, {client.Nombre}!\n\n" +
                 "Bienvenido al Lavadero AutoClean 🚗✨\n\n" +
                 $"🔗 Te has vinculado al vehículo:\n   {vehicle.Marca} {vehicle.Modelo} - {vehicle.Patente}\n\n" +
-                "Ya puedes disfrutar de nuestros servicios 🎉";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+                "Ya puedes disfrutar de nuestros servicios 🎉\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
             if (completion == null) return false;
             _clienteService.StageAssociatedRegistration(tx, registration);
             _sessionService.StageRegistrationAssociation(tx, session);
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }

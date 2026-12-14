@@ -47,11 +47,16 @@ internal sealed class WhatsAppDurableWorker
         var account = _meta.AccountId;
         if (string.IsNullOrWhiteSpace(account)) return 0;
 
+        var readReceiptTasks = new List<Task>();
         var dispatched = await DispatchPendingOutboxAsync(account, cancellationToken);
-        var processed = await ProcessConversationsAsync(account, cancellationToken);
+        var processed = await ProcessConversationsAsync(account, readReceiptTasks, cancellationToken);
         if (processed > 0)
         {
             dispatched += await DispatchPendingOutboxAsync(account, cancellationToken);
+        }
+        if (readReceiptTasks.Count > 0)
+        {
+            await Task.WhenAll(readReceiptTasks);
         }
         return processed + dispatched;
     }
@@ -64,59 +69,51 @@ internal sealed class WhatsAppDurableWorker
             _db, account, (sender, json, _) => _meta.SendPreparedInteractive(sender, json), _leaseDuration);
 
         var count = 0;
-        DocumentSnapshot? cursor = null;
-        while (!cancellationToken.IsCancellationRequested)
+        var snapshot = await _db.Collection("whatsapp_outbox")
+            .WhereIn("State", new[] { "Pending", "Claimed" })
+            .GetSnapshotAsync(cancellationToken);
+
+        foreach (var doc in snapshot.Documents)
         {
-            Query query = _db.Collection("whatsapp_outbox").OrderBy(FieldPath.DocumentId).Limit(PageSize);
-            if (cursor != null) query = query.StartAfter(cursor);
-            var snapshot = await query.GetSnapshotAsync(cancellationToken);
-            if (snapshot.Count == 0) break;
+            cancellationToken.ThrowIfCancellationRequested();
+            var data = doc.ToDictionary();
+            if (!data.TryGetValue("Account", out var acc) || !Equals(acc, account) ||
+                !data.TryGetValue("EventId", out var ev) || ev is not string eventId || string.IsNullOrWhiteSpace(eventId) ||
+                !data.TryGetValue("Ordinal", out var ord) || ord is not long ordinal || ordinal != 0 ||
+                !data.TryGetValue("State", out var st) || st is not string state)
+                continue;
 
-            foreach (var doc in snapshot.Documents)
+            var now = _clock();
+            var eligible = state == "Pending" ||
+                           (state == "Claimed" && data.TryGetValue("LeaseExpiry", out var exp) && exp is Timestamp ts && ts.ToDateTime() <= now);
+            if (!eligible) continue;
+
+            WhatsAppOutboxDispatcher.Result result;
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var data = doc.ToDictionary();
-                if (!data.TryGetValue("Account", out var acc) || !Equals(acc, account) ||
-                    !data.TryGetValue("EventId", out var ev) || ev is not string eventId || string.IsNullOrWhiteSpace(eventId) ||
-                    !data.TryGetValue("Ordinal", out var ord) || ord is not long ordinal || ordinal != 0 ||
-                    !data.TryGetValue("State", out var st) || st is not string state)
-                    continue;
-
-                var now = _clock();
-                var eligible = state == "Pending" ||
-                               (state == "Claimed" && data.TryGetValue("LeaseExpiry", out var exp) && exp is Timestamp ts && ts.ToDateTime() <= now);
-                if (!eligible) continue;
-
-                WhatsAppOutboxDispatcher.Result result;
-                try
-                {
-                    result = data.ContainsKey("InteractivePayloadJson")
-                        ? await interactiveDispatcher.Dispatch(account, eventId, (int)ordinal, cancellationToken)
-                        : data.ContainsKey("Text")
-                            ? await textDispatcher.Dispatch(account, eventId, (int)ordinal, cancellationToken)
-                            : WhatsAppOutboxDispatcher.Result.PendingNotClaimed;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _logger.LogWarning("WhatsApp outbox dispatch error: {ExceptionType}", ex.GetType().Name);
-                    continue;
-                }
-
-                if (result is WhatsAppOutboxDispatcher.Result.Accepted or WhatsAppOutboxDispatcher.Result.Failed or WhatsAppOutboxDispatcher.Result.Unknown)
-                {
-                    count++;
-                    _logger.LogInformation("WhatsApp outbox dispatch outcome: {Result}", result);
-                }
+                result = data.ContainsKey("InteractivePayloadJson")
+                    ? await interactiveDispatcher.Dispatch(account, eventId, (int)ordinal, cancellationToken)
+                    : data.ContainsKey("Text")
+                        ? await textDispatcher.Dispatch(account, eventId, (int)ordinal, cancellationToken)
+                        : WhatsAppOutboxDispatcher.Result.PendingNotClaimed;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning("WhatsApp outbox dispatch error: {ExceptionType}", ex.GetType().Name);
+                continue;
             }
 
-            if (snapshot.Count < PageSize) break;
-            cursor = snapshot.Documents[^1];
+            if (result is WhatsAppOutboxDispatcher.Result.Accepted or WhatsAppOutboxDispatcher.Result.Failed or WhatsAppOutboxDispatcher.Result.Unknown)
+            {
+                count++;
+                _logger.LogInformation("WhatsApp outbox dispatch outcome: {Result}", result);
+            }
         }
 
         return count;
     }
 
-    private async Task<int> ProcessConversationsAsync(string account, CancellationToken cancellationToken)
+    private async Task<int> ProcessConversationsAsync(string account, List<Task> readReceiptTasks, CancellationToken cancellationToken)
     {
         var processed = 0;
         DocumentSnapshot? cursor = null;
@@ -169,12 +166,14 @@ internal sealed class WhatsAppDurableWorker
                 var lease = await WhatsAppWebhookInbox.ClaimScoped(_db, account, sender, eventId, now, now.Add(_leaseDuration));
                 if (lease == null) continue;
 
+                var prefetchedPayload = m.TryGetValue("Payload", out var payloadObj) && payloadObj is string p ? p : null;
                 try
                 {
-                    if (await _flowService.ProcessClaimedScopedMessage(account, sender, eventId, lease.Token, lease.Generation, now))
+                    if (await _flowService.ProcessClaimedScopedMessage(account, sender, eventId, lease.Token, lease.Generation, now, prefetchedPayload))
                     {
                         processed++;
                         _logger.LogInformation("WhatsApp durable message processed");
+                        readReceiptTasks.Add(TryMarkMessageAsReadAsync(eventId));
                     }
                 }
                 catch (InvalidOperationException ex)
@@ -197,5 +196,23 @@ internal sealed class WhatsAppDurableWorker
         }
 
         return processed;
+    }
+
+    private async Task TryMarkMessageAsReadAsync(string messageId)
+    {
+        // A failed read receipt must not prevent the reply flow.
+        try
+        {
+            await _meta.MarkMessageAsRead(messageId);
+        }
+        catch (WhatsAppOperationException ex)
+        {
+            _logger.LogWarning("WhatsApp read receipt failed: {Classification} {StatusCode} {MetaErrorCode} {MetaErrorSubcode}",
+                ex.Classification, ex.StatusCode, ex.MetaErrorCode, ex.MetaErrorSubcode);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("WhatsApp read receipt failed: {ExceptionType}", ex.GetType().Name);
+        }
     }
 }

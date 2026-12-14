@@ -34,12 +34,13 @@ public partial class WhatsAppFlowService
             if (string.IsNullOrWhiteSpace(vehicleId)) return false;
             var unlink = await _vehiculoService.ReadVehicleUnlink(tx, vehicleId, session.OriginalClientId);
             if (unlink == null) return false;
-            var text = $"✅ *Vehículo desvinculado correctamente*\n\nEl vehículo {unlink.Patente} ha sido desvinculado de tu cuenta.\n\nVolviendo al menú de vehículos...";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+            var text = $"✅ *Vehículo desvinculado correctamente*\n\nEl vehículo {unlink.Patente} ha sido desvinculado de tu cuenta.\n\n¿Qué deseas hacer con tus vehículos?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildVehicleMenuPayload(sender, text));
             if (completion == null) return false;
             _vehiculoService.StageVehicleUnlink(tx, unlink);
             _sessionService.StageStateUpdate(tx, session);
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
@@ -84,12 +85,13 @@ public partial class WhatsAppFlowService
                        $"Vehículo: {vehiculo.Patente}\n" +
                        $"{label} anterior: {previousValue}\n" +
                        $"{label} nuevo: {newValue}\n\n" +
-                       "Volviendo al menú de vehículos...";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+                       "¿Qué deseas hacer con tus vehículos?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildVehicleMenuPayload(sender, text));
             if (completion == null) return false;
             _vehiculoService.StageVehicleUpdate(tx, vehiclePlan);
             _sessionService.StageStateUpdate(tx, session);
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
@@ -120,12 +122,14 @@ public partial class WhatsAppFlowService
                        "• La clave anterior ya no funcionará\n" +
                        "• Guarda esta clave en un lugar seguro\n" +
                        "• Compártela solo con personas de confianza\n" +
-                       "• Esta clave se muestra *solo esta vez*";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+                       "• Esta clave se muestra *solo esta vez*\n\n" +
+                       "¿Qué deseas hacer con tus vehículos?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildVehicleMenuPayload(sender, text));
             if (completion == null) return false;
             _vehiculoService.StageKeyRotation(tx, rotation);
             _sessionService.StageStateUpdate(tx, session);
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }

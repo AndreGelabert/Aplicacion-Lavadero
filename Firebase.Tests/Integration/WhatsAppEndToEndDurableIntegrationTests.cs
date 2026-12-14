@@ -151,13 +151,16 @@ public class WhatsAppEndToEndDurableIntegrationTests
             await host.StopAsync();
         }
 
-        // Simulated restart: fresh worker instance processes durable inbox & dispatches typed interactive outbox.
+        // Simulated restart: fresh worker instance processes durable inbox, marks message as read & dispatches typed interactive outbox.
         var freshWorker = new WhatsAppDurableWorker(db, flow, meta, NullLogger<WhatsAppDurableWorker>.Instance);
         var work = await freshWorker.RunCycleAsync();
         Assert.True(work >= 2);
-        Assert.Single(handler.SentPayloads);
-        using var sentDoc = JsonDocument.Parse(handler.SentPayloads[0]);
-        Assert.Equal("interactive", sentDoc.RootElement.GetProperty("type").GetString());
+        Assert.Equal(2, handler.SentPayloads.Count);
+        var readPayload = Assert.Single(handler.SentPayloads, p => p.Contains("\"status\":\"read\"", StringComparison.Ordinal));
+        using var readDoc = JsonDocument.Parse(readPayload);
+        Assert.Equal("msg-1", readDoc.RootElement.GetProperty("message_id").GetString());
+        var replyPayload = Assert.Single(handler.SentPayloads, p => p.Contains("\"type\":\"interactive\"", StringComparison.Ordinal));
+        using var sentDoc = JsonDocument.Parse(replyPayload);
         Assert.Equal("list", sentDoc.RootElement.GetProperty("interactive").GetProperty("type").GetString());
     }
 
@@ -202,7 +205,13 @@ public class WhatsAppEndToEndDurableIntegrationTests
         var worker = new WhatsAppDurableWorker(db, flow, meta, NullLogger<WhatsAppDurableWorker>.Instance, () => now, TimeSpan.FromMinutes(2));
         await worker.RunCycleAsync();
         await worker.RunCycleAsync();
-        Assert.Single(handler.SentPayloads);
+        Assert.Equal(2, handler.SentPayloads.Count);
+        var readPayload = Assert.Single(handler.SentPayloads, p => p.Contains("\"status\":\"read\"", StringComparison.Ordinal));
+        using var readDoc = JsonDocument.Parse(readPayload);
+        Assert.Equal("dup-1", readDoc.RootElement.GetProperty("message_id").GetString());
+        var replyPayload = Assert.Single(handler.SentPayloads, p => p.Contains("\"type\":\"interactive\"", StringComparison.Ordinal));
+        Assert.Contains("Lucia", replyPayload);
+        Assert.Contains("list", replyPayload);
         Assert.Equal("Lucia", (await db.Collection("clientes").Document("c1").GetSnapshotAsync()).GetValue<string>("Nombre"));
     }
 
@@ -330,10 +339,83 @@ public class WhatsAppEndToEndDurableIntegrationTests
         var outboxOk = await WhatsAppOutboxPersistence.LoadInteractiveForDispatch(db, Account, "ok-1", 0);
         Assert.NotNull(outboxOk);
         Assert.Equal("Failed", outboxOk.State);
-        Assert.Single(handler.SentPayloads);
+        Assert.Equal(2, handler.SentPayloads.Count);
+        var readPayload = Assert.Single(handler.SentPayloads, p => p.Contains("\"status\":\"read\"", StringComparison.Ordinal));
+        using var readDoc = JsonDocument.Parse(readPayload);
+        Assert.Equal("ok-1", readDoc.RootElement.GetProperty("message_id").GetString());
+        var replyPayload = Assert.Single(handler.SentPayloads, p => p.Contains("\"type\":\"interactive\"", StringComparison.Ordinal));
+        using var replyDoc = JsonDocument.Parse(replyPayload);
+        Assert.Equal("interactive", replyDoc.RootElement.GetProperty("type").GetString());
 
         // Subsequent cycle does not retry Failed outbox or Failed inbox.
         await worker.RunCycleAsync();
-        Assert.Single(handler.SentPayloads);
+        Assert.Equal(2, handler.SentPayloads.Count);
+    }
+
+    [LocalFirestoreFact]
+    public async Task SignedWebhookWakesDurableHostImmediatelyEvenWithLongPollInterval()
+    {
+        var db = CreateDb("e2e-wakeup");
+        const string phone = "5491112345678";
+        await db.Collection("clientes").Document("c1").SetAsync(new Cliente
+        {
+            Id = "c1", TipoDocumento = "DNI", NumeroDocumento = "123", Nombre = "Ana", Apellido = "Perez",
+            Telefono = "1112345678", Email = "ana@example.invalid", Estado = "Activo"
+        });
+        await db.Collection("configuracion").Document("lavadero").SetAsync(new { NombreLavadero = "AutoClean" });
+
+        var handler = new ScriptedHandler();
+        var dispatched = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.Respond = body =>
+        {
+            if (body.Contains("\"type\":\"interactive\"", StringComparison.Ordinal))
+                dispatched.TrySetResult(true);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        };
+
+        var settings = Options.Create(new WhatsAppSettings { AccessToken = "test", VerifyToken = "test", PhoneNumberId = Account, AppSecret = Secret });
+        var meta = new MetaWhatsAppService(new HttpClient(handler), settings, NullLogger<MetaWhatsAppService>.Instance);
+        var sessions = new WhatsAppSessionService(db, NullLogger<WhatsAppSessionService>.Instance);
+        var flow = new WhatsAppFlowService(sessions, meta, new ClienteService(db), new VehiculoService(db),
+            new TipoDocumentoService(db), new TipoVehiculoService(db), new LavaderoInfoService(null!, null!, NullLogger<LavaderoInfoService>.Instance),
+            Mock.Of<ICarQueryService>(), NullLogger<WhatsAppFlowService>.Instance, new TurnoConsultaService(db), db);
+        var wakeup = new WhatsAppDurableWakeup();
+
+        using var host = new HostBuilder().ConfigureWebHost(web => web.UseKestrel().UseUrls("http://127.0.0.1:0")
+            .ConfigureServices(services =>
+            {
+                services.AddLogging();
+                services.AddSingleton(db);
+                services.AddSingleton(settings);
+                services.AddSingleton(meta);
+                services.AddSingleton(flow);
+                services.AddSingleton(wakeup);
+                services.AddScoped<WhatsAppDurableWorker>();
+                services.AddHostedService(sp => new Firebase.BackgroundServices.WhatsAppDurableHost(
+                    sp.GetRequiredService<IServiceScopeFactory>(),
+                    NullLogger<Firebase.BackgroundServices.WhatsAppDurableHost>.Instance,
+                    TimeSpan.FromSeconds(30),
+                    sp.GetRequiredService<WhatsAppDurableWakeup>()));
+                services.AddControllers().AddApplicationPart(typeof(WhatsAppWebhookController).Assembly).AddControllersAsServices();
+                services.Replace(ServiceDescriptor.Transient<IControllerActivator, ServiceBasedControllerActivator>());
+            })
+            .Configure(app => { app.UseRouting(); app.UseEndpoints(endpoints => endpoints.MapControllers()); }))
+            .Build();
+
+        await host.StartAsync();
+        try
+        {
+            await Task.Delay(250);
+            var address = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var client = new HttpClient { BaseAddress = new Uri(address) };
+            using var resp = await PostSigned(client, WebhookJson(Account, phone, "wake-1", "Hola"));
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            var completed = await Task.WhenAny(dispatched.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+            Assert.Same(dispatched.Task, completed);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
     }
 }

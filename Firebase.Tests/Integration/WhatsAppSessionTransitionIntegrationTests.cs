@@ -279,7 +279,9 @@ public class WhatsAppSessionTransitionIntegrationTests
                 Assert.Equal("Completed", Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped").GetValue<string>("State"));
                 var outbox = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_outbox");
                 Assert.Equal("Pending", outbox.GetValue<string>("State"));
-                Assert.Equal("La oferta fue rechazada.", outbox.GetValue<string>("Text"));
+                var rejectPayload = outbox.GetValue<string>("InteractivePayloadJson");
+                Assert.Contains("La oferta fue rechazada.", rejectPayload);
+                Assert.Contains("list", rejectPayload);
             }
             Assert.Empty(handler.Sends);
         }
@@ -345,7 +347,9 @@ public class WhatsAppSessionTransitionIntegrationTests
                 Assert.Equal("Completed", Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped").GetValue<string>("State"));
                 var outbox = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_outbox");
                 Assert.Equal("Pending", outbox.GetValue<string>("State"));
-                Assert.Equal("✅ Tu turno fue cancelado.", outbox.GetValue<string>("Text"));
+                var cancelPayload = outbox.GetValue<string>("InteractivePayloadJson");
+                Assert.Contains("Tu turno fue cancelado.", cancelPayload);
+                Assert.Contains("list", cancelPayload);
             }
             Assert.Empty(handler.Sends);
         }

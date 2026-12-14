@@ -84,7 +84,10 @@ public class WhatsAppScopedAssociatedRegistrationIntegrationTests
                 Assert.Equal(WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO, session.GetValue<string>("CurrentState")); Assert.Equal(now, session.GetValue<DateTime>("LastInteraction"));
                 Assert.Equal("Completed", Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped").GetValue<string>("State"));
                 var intent = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_outbox");
-                Assert.Equal("Pending", intent.GetValue<string>("State")); var text = intent.GetValue<string>("Text");
+                Assert.Equal("Pending", intent.GetValue<string>("State"));
+                using var interactiveDoc = System.Text.Json.JsonDocument.Parse(intent.GetValue<string>("InteractivePayloadJson"));
+                Assert.Equal("list", interactiveDoc.RootElement.GetProperty("interactive").GetProperty("type").GetString());
+                var text = interactiveDoc.RootElement.GetProperty("interactive").GetProperty("body").GetProperty("text").GetString()!;
                 Assert.Contains("🔗 Te has vinculado al vehículo:", text); Assert.Contains("Toyota Corolla - ABC123", text);
                 if (orphan) { Assert.Contains("Clave de asociación", text); Assert.NotEmpty(vehicle.GetValue<string>("ClaveAsociacionHash")); }
                 else Assert.DoesNotContain("Clave de asociación", text);

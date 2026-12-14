@@ -71,7 +71,9 @@ public class WhatsAppScopedOfferAcceptanceIntegrationTests
                 Assert.Equal("Completed", Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_inbox_scoped").GetValue<string>("State"));
                 var outbox = Assert.Single(after, x => x.Reference.Parent.Id == "whatsapp_outbox");
                 Assert.Equal("Pending", outbox.GetValue<string>("State"));
-                Assert.Equal("✅ Tu turno fue adelantado.", outbox.GetValue<string>("Text"));
+                var payload = outbox.GetValue<string>("InteractivePayloadJson");
+                Assert.Contains("Tu turno fue adelantado.", payload);
+                Assert.Contains("list", payload);
                 Assert.False(await Consume());
                 EqualSnapshots(after, await Snapshots());
             }

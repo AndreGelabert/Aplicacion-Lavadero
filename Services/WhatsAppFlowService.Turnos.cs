@@ -27,10 +27,11 @@ public partial class WhatsAppFlowService
             var operation = TurnoService.WhatsAppCancellationOperation.PrepareFromSession(service, sender, incarnation, revision, input, cancellationNow);
             var cancellation = await operation.ReadAsync(tx);
             if (!cancellation.Matched) return false;
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, "✅ Tu turno fue cancelado.");
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, "✅ Tu turno fue cancelado.\n\n¿Qué deseas hacer hoy?"));
             if (completion == null) return false;
             cancellation.Stage(tx);
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
@@ -68,10 +69,11 @@ public partial class WhatsAppFlowService
             var operation = TurnoOfertaPersistence.WhatsAppRejectOperation.Prepare(service, cascade, offerId, offerNow,
                 new(sender, owner, incarnation, revision, offerId));
             var rejection = await operation.ReadAsync(tx);
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, "La oferta fue rechazada.");
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, "La oferta fue rechazada.\n\n¿Qué deseas hacer hoy?"));
             if (completion == null) return false;
             rejection.Stage(tx);
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
@@ -109,10 +111,11 @@ public partial class WhatsAppFlowService
             var operation = TurnoOfertaPersistence.WhatsAppAcceptOperation.Prepare(service, cascade, offerId, offerNow,
                 new(sender, owner, incarnation, revision, offerId));
             var acceptance = await operation.ReadAsync(tx);
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, "✅ Tu turno fue adelantado.");
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, "✅ Tu turno fue adelantado.\n\n¿Qué deseas hacer hoy?"));
             if (completion == null) return false;
             acceptance.Stage(tx);
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
@@ -140,17 +143,19 @@ public partial class WhatsAppFlowService
             if (answer == "no")
             {
                 var rejection = await TurnoOfertaPersistence.WhatsAppRejectOperation.Prepare(service, cascade, offerId, offerNow, capability).ReadAsync(tx);
-                var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, "La oferta fue rechazada.");
+                var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                    BuildClientMenuPayload(sender, "La oferta fue rechazada.\n\n¿Qué deseas hacer hoy?"));
                 if (completion == null) return false;
                 rejection.Stage(tx);
-                WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+                WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
                 return true;
             }
             var acceptance = await TurnoOfertaPersistence.WhatsAppAcceptOperation.Prepare(service, cascade, offerId, offerNow, capability).ReadAsync(tx);
-            var acceptCompletion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, "✅ Tu turno fue adelantado.");
+            var acceptCompletion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, "✅ Tu turno fue adelantado.\n\n¿Qué deseas hacer hoy?"));
             if (acceptCompletion == null) return false;
             acceptance.Stage(tx);
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, acceptCompletion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, acceptCompletion);
             return true;
         }));
     }
@@ -178,10 +183,10 @@ public partial class WhatsAppFlowService
             if (command == null || command.ClienteId != session.OriginalClientId) return false;
             var auth = new TurnoService.BookingAuthorization(sender, incarnation, revision, session.Snapshot.SelectionId, session.Snapshot.BookingTolerance.Value);
             var bookingRead = await TurnoService.WhatsAppBookingOperation.Prepare(service, command, auth).ReadAsync(tx);
-            var text = bookingRead.Result.Success
-                ? "✅ Tu turno fue reservado."
-                : $"⚠️ No se pudo reservar: {bookingRead.Result.ErrorMessage ?? "No hay disponibilidad para ese horario. No se reservó un turno."}";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+            var payload = bookingRead.Result.Success
+                ? BuildClientMenuPayload(sender, "✅ Tu turno fue reservado.\n\n¿Qué deseas hacer hoy?")
+                : BuildTurnosMenuPayload(sender, $"⚠️ No se pudo reservar: {bookingRead.Result.ErrorMessage ?? "No hay disponibilidad para ese horario. No se reservó un turno."}");
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, payload);
             if (completion == null) return false;
             if (bookingRead.Result.Success)
             {
@@ -196,7 +201,7 @@ public partial class WhatsAppFlowService
                     Booking = new(null, null, null, null)
                 });
             }
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
@@ -252,15 +257,16 @@ public partial class WhatsAppFlowService
                     ? $"\n🎟️ Se aplicó tu cupón del {pct:0.##}% de descuento."
                     : "";
                 var text = $"✅ Tu turno fue reservado.{cuponTexto}\n\nRecordá que tenés {tolerance} minutos de tolerancia para llegar al turno; después de ese tiempo se te considerará ausente.";
-                var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+                var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                    BuildTurnosMenuPayload(sender, text));
                 if (completion == null) return false;
                 bookingRead.Stage(tx);
                 _sessionService.StageGuardedSessionMutation(tx, session, new WhatsAppSessionService.SessionMutationSpec
                 {
-                    NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
+                    NewState = WhatsAppFlowStates.MENU_TURNOS,
                     Booking = new(null, null, null, null)
                 });
-                WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+                WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
                 return true;
             }
             var retryDraft = System.Text.Json.JsonSerializer.Serialize(draft with { InicioLocal = null });

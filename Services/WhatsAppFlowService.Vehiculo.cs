@@ -77,8 +77,9 @@ public partial class WhatsAppFlowService
                        $"🔑 *Clave de asociación:* `{clave}`\n\n" +
                        "⚠️ *Importante:* Guarda esta clave en un lugar seguro.\n" +
                        "Con ella, otras personas podrán vincularse a este vehículo (ej: familiares, pareja, etc.).\n\n" +
-                       "Esta clave se muestra *solo esta vez*.\n\nYa puedes disfrutar de nuestros servicios 🎉";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+                       "Esta clave se muestra *solo esta vez*.\n\nYa puedes disfrutar de nuestros servicios 🎉\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
             if (completion == null) return false;
             registration.Stage(tx);
             _sessionService.StageGuardedSessionMutation(tx, session, new WhatsAppSessionService.SessionMutationSpec
@@ -86,7 +87,7 @@ public partial class WhatsAppFlowService
                 NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
                 RemoveTempKeys = VehicleCreationTempKeys
             });
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
@@ -119,8 +120,9 @@ public partial class WhatsAppFlowService
                     $"Ahora estás vinculado al vehículo:\n\n" +
                     $"🚗 *{link.Patente}*\n" +
                     $"   {link.VehicleInfo}\n\n" +
-                    "Ya puedes gestionar este vehículo desde tu cuenta 🎉";
-            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+                    "Ya puedes gestionar este vehículo desde tu cuenta 🎉\n\n¿Qué deseas hacer hoy?";
+            var completion = await WhatsAppWebhookInbox.ReadScopedInteractiveResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now,
+                BuildClientMenuPayload(sender, text));
             if (completion == null) return false;
             _vehiculoService.StageVehicleLink(tx, link);
             _sessionService.StageGuardedSessionMutation(tx, session, new WhatsAppSessionService.SessionMutationSpec
@@ -128,7 +130,7 @@ public partial class WhatsAppFlowService
                 NewState = WhatsAppFlowStates.MENU_CLIENTE_AUTENTICADO,
                 RemoveTempKeys = VehicleAssociationTempKeys
             });
-            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            WhatsAppWebhookInbox.StageScopedInteractiveResponseCompletion(tx, completion);
             return true;
         }));
     }
