@@ -503,6 +503,7 @@ public class VehiculoService
         private readonly Vehiculo vehicle;
         private readonly string vehicleId;
         private bool used;
+        internal string Patente => vehicle.Patente;
         private PreparedVehicleUnlink(Transaction tx, DocumentReference vehicleRef, DocumentReference clientRef, Vehiculo vehicle, string vehicleId)
         { transaction = tx; this.vehicleRef = vehicleRef; this.clientRef = clientRef; this.vehicle = vehicle; this.vehicleId = vehicleId; }
 

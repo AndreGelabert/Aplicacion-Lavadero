@@ -8,6 +8,42 @@ namespace Firebase.Services;
 /// </summary>
 public partial class WhatsAppFlowService
 {
+    internal async Task<bool> TryCompleteScopedVehicleUnlink(string account, string sender, string eventId,
+        string token, long generation, DateTime now, string incarnation, long revision)
+    {
+        return await TurnoService.RetryAborted(() => _firestore!.RunTransactionAsync(async tx =>
+        {
+            var raw = await WhatsAppWebhookInbox.ReadScopedClaimedPayload(_firestore, tx, account, sender, eventId, token, generation, now);
+            if (raw == null) return false;
+            WhatsAppIncomingMessage? message;
+            try
+            {
+                message = System.Text.Json.JsonSerializer.Deserialize<WhatsAppIncomingMessage>(raw,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex) { throw new InvalidOperationException("Corrupt inbox message.", ex); }
+            if (message == null || message.From != sender || message.Id != eventId)
+                throw new InvalidOperationException("Corrupt inbox message.");
+            var answer = (WhatsAppIncomingMessageText.Extract(message) ?? "").Trim().ToUpperInvariant();
+            if (answer is not ("SI" or "SÍ" or "S")) return false;
+            var session = await _sessionService.ReadGuardedStateUpdate(tx, sender, incarnation, revision, WhatsAppFlowStates.MENU_VEHICULOS, now)
+                as WhatsAppSessionService.GuardedStateUpdate;
+            if (session == null || session.OriginalState != WhatsAppFlowStates.CONFIRMAR_ELIMINAR_VEHICULO ||
+                string.IsNullOrWhiteSpace(session.OriginalClientId)) return false;
+            var vehicleId = session.Draft.GetValueOrDefault("vehiculo_modificar_id", "");
+            if (string.IsNullOrWhiteSpace(vehicleId)) return false;
+            var unlink = await _vehiculoService.ReadVehicleUnlink(tx, vehicleId, session.OriginalClientId);
+            if (unlink == null) return false;
+            var text = $"✅ *Vehículo desvinculado correctamente*\n\nEl vehículo {unlink.Patente} ha sido desvinculado de tu cuenta.\n\nVolviendo al menú de vehículos...";
+            var completion = await WhatsAppWebhookInbox.ReadScopedResponseCompletion(_firestore, tx, account, sender, eventId, token, generation, now, text);
+            if (completion == null) return false;
+            _vehiculoService.StageVehicleUnlink(tx, unlink);
+            _sessionService.StageStateUpdate(tx, session);
+            WhatsAppWebhookInbox.StageScopedResponseCompletion(tx, completion);
+            return true;
+        }));
+    }
+
     /// <summary>
     /// Muestra la lista de vehículos para seleccionar cuál modificar
     /// </summary>
