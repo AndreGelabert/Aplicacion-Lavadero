@@ -1,6 +1,6 @@
 # Mejoras futuras del sistema
 
-Este archivo conserva mejoras de la integración del bot de WhatsApp y del mantenimiento técnico del sistema. La iteración autorizada abarca WA-01, WA-02 y el análisis preliminar PAG-01; AUTH-01, AUTH-02, SEC-01 y WA-03 siguen pospuestos. El WhatsApp actual funciona según la comprobación del usuario; los pendientes de confiabilidad no representan un incidente operativo.
+Este archivo conserva mejoras de la integración del bot de WhatsApp y del mantenimiento técnico del sistema. `WA-01`, `WA-02`, `SEC-01`, `AUTH-01` y `AUTH-02` ya quedaron completados; `PAG-01` (con análisis preliminar entregado) y `WA-03` permanecen pospuestos. El WhatsApp actual funciona según la comprobación del usuario; los pendientes restantes no representan un incidente operativo.
 
 ## Estado de la iteración actual
 
@@ -72,7 +72,9 @@ Los resultados explícitos de los servicios y los logs correlacionados son mejor
 
 **Pendiente:** evaluar cómo manejar mensajes de Meta que llegan sin número de teléfono y con otro identificador de usuario. Actualmente el acceso utiliza el teléfono del remitente; no sustituirlo por ese identificador ni asumir que estos mensajes ya están soportados.
 
-## [ ] AUTH-01 — Preservar los datos al migrar una cuenta existente a Google
+## [x] AUTH-01 — Preservar los datos al migrar una cuenta existente a Google
+
+**Estado:** completado en `feature/sec-01-auth-hardening` (`c61fbaf`). `AuthenticationService.AuthenticateWithGoogleAsync` copia todos los campos del documento origen dentro de `RunTransactionAsync` (preservando rol, `EmailVerificado` y `Nombre` si `displayName` llega vacío), rechaza cuentas inactivas y colisiones sin mutar el origen, valida `email_verified` en `VerifyGoogleTokenAsync` e invalida la caché de `PersonalService`. Verificado con pruebas aisladas en emulador y revisión independiente.
 
 **Prioridad:** pospuesta por decisión del usuario; no implementar como parte del refactor de expiración de sesiones.
 
@@ -89,7 +91,9 @@ Los resultados explícitos de los servicios y los logs correlacionados son mejor
 - Se demuestra la conservación de los campos y referencias definidos, sin autenticación real ni eliminación de cuentas reales.
 - La corrección tiene verificación independiente por afectar identidad y persistencia; su revisión y entrega se mantienen separadas de los refactors mecánicos.
 
-## [ ] AUTH-02 — Investigar posible duplicación concurrente de empleados con Google
+## [x] AUTH-02 — Investigar posible duplicación concurrente de empleados con Google
+
+**Estado:** completado en `feature/sec-01-auth-hardening` (`ec54b9a`). Resuelto mediante reserva determinística por email normalizado (`empleados_emails/{sha256(email_lower)}`) dentro de las transacciones de creación, migración y `RegisterUserAsync`, manteniendo compatibilidad retroactiva con legados sin documento de bloqueo. Verificado con pruebas de carrera simultánea y variantes de capitalización en emulador + revisión independiente.
 
 **Prioridad:** pospuesta por decisión del usuario; continuar primero con Turnos. No hay corrección entregada ni autorización para desplegar cambios de seguridad sin verificar.
 
@@ -97,7 +101,9 @@ Los resultados explícitos de los servicios y los logs correlacionados son mejor
 
 Preservar la migración, los roles y la auditoría existentes; investigar por separado diferencias de mayúsculas y minúsculas. Verificar la eventual corrección con un emulador descartable, sin autenticación real, y revisión independiente.
 
-## [ ] SEC-01 — Reemplazar las APIs obsoletas de carga de credenciales de Google
+## [x] SEC-01 — Reemplazar las APIs obsoletas de carga de credenciales de Google
+
+**Estado:** completado en `feature/sec-01-auth-hardening` (`cca256b`). Extraído `Security/GoogleCredentialLoader.cs` con `CredentialFactory.FromJson<ServiceAccountCredential>` / `CredentialFactory.FromFile<ServiceAccountCredential>`, validación explícita de tipo `service_account`, preservación de prioridad de fuentes y bypass de emuladores; 0 advertencias `CS0618` en `Program.cs`. Verificado con pruebas sintéticas (`GoogleCredentialLoaderTests`) y revisión independiente.
 
 **Prioridad:** pospuesta por decisión del usuario; terminar primero las refactorizaciones.
 
