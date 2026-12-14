@@ -387,3 +387,4 @@ FodyWeavers.xsd
 
 # Local launcher scripts
 /scripts/start-antigravity-psmux.ps1
+/.firebaserc
