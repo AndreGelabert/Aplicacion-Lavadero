@@ -339,6 +339,10 @@ public class ClienteService
     }
 
     internal RegistrationIdentity AllocateRegistrationIdentity() => RegistrationIdentity.Allocate(this);
+    internal string AllocateVehicleId() => _firestore.Collection("vehiculos").Document().Id;
+    internal RegistrationInputs? BindExistingClientVehicleIdentity(string vehicleId, Cliente cliente, List<VinculoWeb> solicitados) =>
+        !string.IsNullOrWhiteSpace(vehicleId) && solicitados.Count == 1 && solicitados[0].Nuevo != null
+            ? RegistrationInputs.Create(this, cliente, solicitados, false, true, true, preallocatedVehicleId: vehicleId) : null;
     internal RegistrationInputs? BindRegistrationIdentity(RegistrationIdentity identity, Cliente cliente, List<VinculoWeb> solicitados) =>
         solicitados.Count == 1 && solicitados[0].Nuevo != null
             ? RegistrationInputs.Create(this, cliente, solicitados, true, false, true, identity) : null;
@@ -355,7 +359,7 @@ public class ClienteService
         private RegistrationInputs(Cliente cliente, List<VinculoWeb> solicitados, DocumentReference clienteRef, List<string> patentes, bool? whatsapp, bool? email, bool crear, bool conservar, bool reclamar)
         { this.cliente = cliente; this.solicitados = solicitados; this.clienteRef = clienteRef; this.patentes = patentes; this.whatsapp = whatsapp; this.email = email; this.crear = crear; this.conservar = conservar; this.reclamar = reclamar; }
         internal Task<PreparedRegistration?> Read(ClienteService service, Transaction tx) => PreparedRegistration.Read(service, tx, cliente, solicitados, crear, conservar, reclamar, clienteRef, patentes, whatsapp, email);
-        internal static RegistrationInputs? Create(ClienteService service, Cliente cliente, List<VinculoWeb> solicitados, bool crear, bool conservarExistentes, bool permitirReclamarHuerfano, RegistrationIdentity? identity = null)
+        internal static RegistrationInputs? Create(ClienteService service, Cliente cliente, List<VinculoWeb> solicitados, bool crear, bool conservarExistentes, bool permitirReclamarHuerfano, RegistrationIdentity? identity = null, string? preallocatedVehicleId = null)
         {
         var _firestore = service._firestore;
         if (solicitados.Count == 0) return null;
@@ -370,7 +374,7 @@ public class ClienteService
         if (crear) cliente.Id = clienteRef.Id;
         foreach (var item in solicitados.Where(x => x.Nuevo != null))
         {
-            item.Nuevo!.Id = identity?.VehicleId ?? _firestore.Collection("vehiculos").Document().Id;
+            item.Nuevo!.Id = identity?.VehicleId ?? preallocatedVehicleId ?? _firestore.Collection("vehiculos").Document().Id;
             item.Nuevo.ClienteId = cliente.Id;
             item.Nuevo.ClientesIds = new List<string> { cliente.Id };
         }

@@ -435,6 +435,8 @@ public class VehiculoService
         private readonly Vehiculo vehicle;
         private readonly string vehicleId;
         private bool used;
+        internal string Patente => vehicle.Patente;
+        internal string VehicleInfo => $"{vehicle.Marca} {vehicle.Modelo} - {vehicle.Color}";
         private PreparedVehicleLink(Transaction tx, DocumentReference vehicleRef, DocumentReference clientRef, Vehiculo vehicle, string vehicleId)
         { transaction = tx; this.vehicleRef = vehicleRef; this.clientRef = clientRef; this.vehicle = vehicle; this.vehicleId = vehicleId; }
 
@@ -649,16 +651,19 @@ public class VehiculoService
         private readonly DocumentReference reference;
         private readonly string hash;
         private bool used;
-        private PreparedKeyRotation(Transaction transaction, DocumentReference reference, string hash) =>
-            (this.transaction, this.reference, this.hash) = (transaction, reference, hash);
+        internal string Patente { get; }
+        private PreparedKeyRotation(Transaction transaction, DocumentReference reference, string hash, string patente) =>
+            (this.transaction, this.reference, this.hash, Patente) = (transaction, reference, hash, patente);
 
         internal static async Task<PreparedKeyRotation?> Read(VehiculoService service, Transaction tx, string vehicleId, string clientId, string hash)
         {
             if (string.IsNullOrWhiteSpace(vehicleId) || string.IsNullOrWhiteSpace(clientId)) return null;
             var reference = service._firestore.Collection("vehiculos").Document(vehicleId);
             var snapshot = await tx.GetSnapshotAsync(reference);
-            if (!snapshot.Exists || snapshot.ConvertTo<Vehiculo>().ClienteId != clientId) return null;
-            return new PreparedKeyRotation(tx, reference, hash);
+            if (!snapshot.Exists) return null;
+            var vehicle = snapshot.ConvertTo<Vehiculo>();
+            if (vehicle.ClienteId != clientId) return null;
+            return new PreparedKeyRotation(tx, reference, hash, vehicle.Patente);
         }
 
         internal void Stage(Transaction tx)

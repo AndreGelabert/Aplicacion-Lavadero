@@ -343,6 +343,13 @@ internal sealed class TurnoService(FirestoreDb db)
             return new WhatsAppBookingOperation(service.PrepareBooking(input, authorization));
         }
 
+        internal static WhatsAppBookingOperation PrepareDirect(TurnoService service, SnapshotRequest input, int expectedTolerance)
+        {
+            if (input == null || input.Origen != "WhatsApp" || expectedTolerance is < 0 or > 525600)
+                throw new ArgumentException("Datos de turno inválidos.");
+            return new WhatsAppBookingOperation(service.PrepareBooking(input, null, expectedTolerance));
+        }
+
         public Task<WhatsAppBookingRead> ReadAsync(Transaction tx) => WhatsAppBookingRead.ReadAsync(tx, this);
 
         internal sealed class WhatsAppBookingRead
@@ -367,7 +374,7 @@ internal sealed class TurnoService(FirestoreDb db)
         }));
     }
 
-    private BookingOperation PrepareBooking(SnapshotRequest input, BookingAuthorization? authorization)
+    private BookingOperation PrepareBooking(SnapshotRequest input, BookingAuthorization? authorization, int? expectedTolerance = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         if (!ValidDocumentId(input.Id) || !ValidDocumentId(input.ClienteId) || !ValidDocumentId(input.VehiculoId) ||
@@ -432,8 +439,9 @@ internal sealed class TurnoService(FirestoreDb db)
             if (!configDoc.Exists) throw new InvalidOperationException("Configuración no encontrada.");
             if (!configDoc.ToDictionary().TryGetValue("ToleranciaLlegadaTurnosMinutos", out var rawGrace) ||
                 rawGrace is not long grace || grace < 0 || grace > 525600)
-                throw new InvalidOperationException(authorization == null ? "Tolerancia de llegada no disponible." : "Tolerancia de llegada modificada o no disponible.");
-            if (authorization is { } disclosed && grace != disclosed.Tolerance)
+                throw new InvalidOperationException(authorization == null && expectedTolerance == null ? "Tolerancia de llegada no disponible." : "Tolerancia de llegada modificada o no disponible.");
+            var disclosedTolerance = authorization?.Tolerance ?? expectedTolerance;
+            if (disclosedTolerance is { } expected && grace != expected)
                 throw new InvalidOperationException("Tolerancia de llegada modificada o no disponible.");
             var config = configDoc.ConvertTo<Configuracion>();
             var couponRef = frozen.CuponId == null ? null : db.Collection("turno_cupones").Document(frozen.CuponId);
