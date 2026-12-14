@@ -195,4 +195,72 @@ public class AuthenticationServiceIntegrationTests
         Assert.True((await db.Collection("empleados").Document("inactive-legacy").GetSnapshotAsync()).Exists);
         Assert.False((await db.Collection("empleados").Document("inactive-google").GetSnapshotAsync()).Exists);
     }
+
+    [LocalSeedFact]
+    public async Task TrueSimultaneousAndCaseVariantGoogleIdentitiesDoNotCreateDuplicates()
+    {
+        foreach (var (email1, email2) in new[]
+        {
+            ("sim-race@example.invalid", "sim-race@example.invalid"),
+            ("CaseRace@Example.invalid", "caserace@example.invalid")
+        })
+        {
+            var db = Database();
+            var audit = new Mock<IAuditWriter>();
+            using var client1 = new HttpClient();
+            using var client2 = new HttpClient();
+            var one = new AuthenticationService(Configuration(false), db, audit.Object, client1,
+                _ => Task.FromResult(("uid-1", email1, "First")));
+            var two = new AuthenticationService(Configuration(false), db, audit.Object, client2,
+                _ => Task.FromResult(("uid-2", email2, "Second")));
+
+            var arrived = 0;
+            var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task ReleaseBothTogether()
+            {
+                if (Interlocked.Increment(ref arrived) == 2) barrier.TrySetResult();
+                await barrier.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            }
+            one.BeforeGoogleProvisioningTransaction = ReleaseBothTogether;
+            two.BeforeGoogleProvisioningTransaction = ReleaseBothTogether;
+
+            var results = await Task.WhenAll(
+                one.AuthenticateWithGoogleAsync("token-1"),
+                two.AuthenticateWithGoogleAsync("token-2"));
+
+            Assert.Single(results.Where(r => r.IsSuccess));
+            var employee = Assert.Single((await db.Collection("empleados").GetSnapshotAsync()).Documents);
+            Assert.Equal("Activo", employee.GetValue<string>("Estado"));
+            var lockDoc = Assert.Single((await db.Collection("empleados_emails").GetSnapshotAsync()).Documents);
+            Assert.Equal(employee.Id, lockDoc.GetValue<string>("Uid"));
+            audit.Verify(a => a.LogEvent(It.IsAny<string>(), It.IsAny<string>(), "Registro con Google", It.IsAny<string>(), "Empleado", It.IsAny<Dictionary<string, string>>(), It.IsAny<Dictionary<string, string>>(), It.IsAny<string>()), Times.Once);
+        }
+    }
+
+    [LocalSeedFact]
+    public async Task CaseInsensitiveLegacyEmployeeWithoutEmailLockMigratesWithoutDuplication()
+    {
+        var db = Database();
+        var audit = new Mock<IAuditWriter>();
+        using var client = new HttpClient();
+        await db.Collection("empleados").Document("legacy-case-uid").SetAsync(new Dictionary<string, object>
+        {
+            ["Uid"] = "legacy-case-uid",
+            ["Nombre"] = "Legacy User",
+            ["Email"] = "LegacyUser@Example.invalid",
+            ["Rol"] = "Administrador",
+            ["Estado"] = "Activo"
+        });
+
+        var service = new AuthenticationService(Configuration(false), db, audit.Object, client,
+            _ => Task.FromResult(("google-case-uid", "legacyuser@example.invalid", "Legacy User")));
+        var result = await service.AuthenticateWithGoogleAsync("verified-token");
+
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        var employee = Assert.Single((await db.Collection("empleados").GetSnapshotAsync()).Documents);
+        Assert.Equal("google-case-uid", employee.Id);
+        Assert.Equal("Administrador", employee.GetValue<string>("Rol"));
+        var lockDoc = Assert.Single((await db.Collection("empleados_emails").GetSnapshotAsync()).Documents);
+        Assert.Equal("google-case-uid", lockDoc.GetValue<string>("Uid"));
+    }
 }

@@ -1,6 +1,7 @@
 using FirebaseAdmin.Auth;
 using Newtonsoft.Json;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using Google.Cloud.Firestore;
 using Firebase.Models;
@@ -195,13 +196,19 @@ namespace Firebase.Services
         };
 
                 var registeredRef = _firestore.Collection("empleados").Document(userRecord.Uid);
-                await _firestore.RunTransactionAsync(async transaction =>
+                var emailLockRef = _firestore.Collection(EmployeeEmailsCollection).Document(EmailLockId(request.Email));
+                await TurnoService.RetryAborted(() => _firestore.RunTransactionAsync(async transaction =>
                 {
                     await transaction.GetSnapshotAsync(registeredRef);
+                    var emailLock = await transaction.GetSnapshotAsync(emailLockRef);
                     var version = await EmployeeMembershipVersion.ReadAsync(_firestore, transaction);
+                    if (emailLock.Exists && emailLock.TryGetValue<string>("Uid", out var existingUid) && existingUid != userRecord.Uid)
+                        throw new InvalidOperationException("El correo electrónico ya está registrado.");
                     transaction.Set(registeredRef, employeeData);
+                    transaction.Set(emailLockRef, BuildEmailLockData(userRecord.Uid, request.Email));
                     EmployeeMembershipVersion.Advance(transaction, version);
-                });
+                    return true;
+                }));
 
                 // 3. Disparar envío de email de verificación usando plantilla de Firebase
                 try
@@ -329,21 +336,22 @@ namespace Firebase.Services
 
                 if (!employeeDoc.Exists)
                 {
-                    // Verificar si existe un empleado con este email (migración de cuentas)
-                    var emailQuery = employeesCollection.WhereEqualTo("Email", email);
-                    var emailSnapshot = await emailQuery.GetSnapshotAsync();
+                    var emailLockRef = _firestore.Collection(EmployeeEmailsCollection).Document(EmailLockId(email));
+                    var existingEmployee = await FindExistingEmployeeByEmailAsync(employeesCollection, emailLockRef, email);
 
-                    if (emailSnapshot.Count > 0)
+                    if (existingEmployee != null)
                     {
-                        var existingEmployee = emailSnapshot.Documents[0];
                         var targetRef = employeesCollection.Document(uid);
                         var migration = await TurnoService.RetryAborted(() => _firestore.RunTransactionAsync(async transaction =>
                         {
                             var target = await transaction.GetSnapshotAsync(targetRef);
                             var source = await transaction.GetSnapshotAsync(existingEmployee.Reference);
+                            var emailLock = await transaction.GetSnapshotAsync(emailLockRef);
                             var version = await EmployeeMembershipVersion.ReadAsync(_firestore, transaction);
                             if (!source.Exists || target.Exists)
                                 return (Status: "Conflict", Role: "", Name: "", Before: (Dictionary<string, string>?)null, After: (Dictionary<string, string>?)null);
+                            if (emailLock.Exists && emailLock.TryGetValue<string>("Uid", out var lockUid) && lockUid != existingEmployee.Id)
+                                return (Status: "Conflict", Role: "", Name: "", Before: null, After: null);
 
                             var sourceData = source.ToDictionary();
                             var sourceEstado = sourceData.TryGetValue("Estado", out var est) ? est?.ToString() ?? "" : "";
@@ -372,6 +380,7 @@ namespace Firebase.Services
 
                             transaction.Delete(existingEmployee.Reference);
                             transaction.Set(targetRef, migratedEmployee);
+                            transaction.Set(emailLockRef, BuildEmailLockData(uid, email));
                             EmployeeMembershipVersion.Advance(transaction, version);
                             return (Status: "Migrated", Role: sourceRol, Name: finalName, Before: beforeAudit, After: afterAudit);
                         }));
@@ -397,27 +406,30 @@ namespace Firebase.Services
                         var newEmployee = new Dictionary<string, object>
                         {
                             { "Uid", uid },
-                            { "Nombre", displayName },
+                            { "Nombre", resolvedName },
                             { "Email", email },
                             { "Rol", role },
-                            { "Estado", estado }
+                            { "Estado", estado },
+                            { "EmailVerificado", true }
                         };
                         var targetRef = employeesCollection.Document(uid);
                         if (BeforeGoogleProvisioningTransaction != null) await BeforeGoogleProvisioningTransaction();
-                        var created = await _firestore.RunTransactionAsync(async transaction =>
+                        var created = await TurnoService.RetryAborted(() => _firestore.RunTransactionAsync(async transaction =>
                         {
                             var target = await transaction.GetSnapshotAsync(targetRef);
+                            var emailLock = await transaction.GetSnapshotAsync(emailLockRef);
                             var existingByEmail = await transaction.GetSnapshotAsync(employeesCollection.WhereEqualTo("Email", email));
                             var version = await EmployeeMembershipVersion.ReadAsync(_firestore, transaction);
-                            if (target.Exists || existingByEmail.Count > 0) return false;
+                            if (target.Exists || emailLock.Exists || existingByEmail.Count > 0) return false;
                             transaction.Set(targetRef, newEmployee);
+                            transaction.Create(emailLockRef, BuildEmailLockData(uid, email));
                             EmployeeMembershipVersion.Advance(transaction, version);
                             return true;
-                        });
+                        }));
                         if (!created) return AuthenticationResult.Failure("Error al autenticar con Google. Por favor, intente de nuevo.");
 
                         await _auditService.LogEvent(uid, email, "Registro con Google", uid, "Empleado", new(),
-                            AuditCampos.CapturarEmpleado(await new PersonalService(_firestore).ObtenerEmpleado(uid) ?? throw new InvalidOperationException("Empleado no encontrado después de registrar.")));
+                            AuditCampos.CapturarEmpleado(MapEmpleadoFromData(uid, newEmployee)));
                     }
                 }
                 else
@@ -469,6 +481,39 @@ namespace Firebase.Services
         #endregion
 
         #region Utilidades
+
+        private const string EmployeeEmailsCollection = "empleados_emails";
+
+        private static string NormalizeEmail(string email) => email.Trim().ToLowerInvariant();
+
+        private static string EmailLockId(string email) =>
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(NormalizeEmail(email))));
+
+        private static Dictionary<string, object> BuildEmailLockData(string uid, string email) => new()
+        {
+            ["Uid"] = uid,
+            ["Email"] = email.Trim(),
+            ["NormalizedEmail"] = NormalizeEmail(email)
+        };
+
+        private static async Task<DocumentSnapshot?> FindExistingEmployeeByEmailAsync(
+            CollectionReference employeesCollection, DocumentReference emailLockRef, string email)
+        {
+            var lockDoc = await emailLockRef.GetSnapshotAsync();
+            if (lockDoc.Exists && lockDoc.TryGetValue<string>("Uid", out var ownerUid) && !string.IsNullOrWhiteSpace(ownerUid))
+            {
+                var ownerDoc = await employeesCollection.Document(ownerUid).GetSnapshotAsync();
+                if (ownerDoc.Exists) return ownerDoc;
+            }
+
+            var exactSnapshot = await employeesCollection.WhereEqualTo("Email", email).GetSnapshotAsync();
+            if (exactSnapshot.Count > 0) return exactSnapshot.Documents[0];
+
+            var allEmployees = await employeesCollection.GetSnapshotAsync();
+            return allEmployees.Documents.FirstOrDefault(d =>
+                d.TryGetValue<string>("Email", out var docEmail) &&
+                string.Equals(docEmail?.Trim(), email.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
 
         private static Empleado MapEmpleadoFromData(string id, IReadOnlyDictionary<string, object> data) => new()
         {
