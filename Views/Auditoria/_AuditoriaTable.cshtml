@@ -126,75 +126,38 @@
 </div>
 
 <!-- Paginación -->
-<nav class="flex flex-col md:flex-row justify-between items-start md:items-center space-y-3 md:space-y-0 p-4" aria-label="Table navigation">
-    <span class="text-sm font-normal text-gray-500 dark:text-gray-400">
-        Mostrando página
-        <span class="font-semibold text-gray-900 dark:text-white">@Model.CurrentPage</span>
-        de
-        <span class="font-semibold text-gray-900 dark:text-white">@Model.TotalPages</span>
-    </span>
-
+<nav class="flex justify-end items-center p-4" aria-label="Table navigation">
     <ul class="inline-flex items-stretch -space-x-px">
         <!-- Botón Anterior -->
         <li>
-            @if (Model.CurrentPage > 1)
+            @if (Model.HasPrevious && !string.IsNullOrEmpty(Model.CursorAnterior))
             {
-                <button onclick="reloadAuditoriaTable(@(Model.CurrentPage - 1))"
-                        class="flex items-center justify-center h-full py-1.5 px-3 ml-0 text-gray-500 bg-white rounded-l-lg border border-gray-300 hover:bg-gray-100 hover:text-gray-700 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white">
-                    <span class="sr-only">Anterior</span>
-                    <svg class="w-5 h-5" aria-hidden="true" fill="currentColor" viewBox="0 0 20 20">
-                        <path fill-rule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clip-rule="evenodd" />
-                    </svg>
+                <button type="button" onclick="reloadAuditoriaTable('@Model.CursorAnterior')"
+                        class="flex items-center justify-center h-full py-1.5 px-3 ml-0 text-sm text-gray-500 bg-white rounded-l-lg border border-gray-300 hover:bg-gray-100 hover:text-gray-700 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white" aria-label="Anterior">
+                    ← Anterior
                 </button>
             }
             else
             {
-                <span class="flex items-center justify-center h-full py-1.5 px-3 ml-0 text-gray-300 bg-white rounded-l-lg border border-gray-300 cursor-not-allowed dark:bg-gray-800 dark:border-gray-700">
-                    <svg class="w-5 h-5" aria-hidden="true" fill="currentColor" viewBox="0 0 20 20">
-                        <path fill-rule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clip-rule="evenodd" />
-                    </svg>
+                <span class="flex items-center justify-center h-full py-1.5 px-3 ml-0 text-sm text-gray-300 bg-white rounded-l-lg border border-gray-300 cursor-not-allowed dark:bg-gray-800 dark:border-gray-700">
+                    ← Anterior
                 </span>
             }
         </li>
 
-        <!-- Números de página -->
-        @foreach (var pageNum in (IEnumerable<int>)Model.VisiblePages)
-        {
-            <li>
-                @if (pageNum == (int)Model.CurrentPage)
-                {
-                    <span class="flex items-center justify-center text-sm z-10 py-2 px-3 leading-tight text-primary-600 bg-primary-50 border border-primary-300 dark:border-gray-700 dark:bg-gray-700 dark:text-white">
-                        @pageNum
-                    </span>
-                }
-                else
-                {
-                    <button onclick="reloadAuditoriaTable(@pageNum)"
-                            class="flex items-center justify-center text-sm py-2 px-3 leading-tight text-gray-500 bg-white border border-gray-300 hover:bg-gray-100 hover:text-gray-700 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white">
-                        @pageNum
-                    </button>
-                }
-            </li>
-        }
-
         <!-- Botón Siguiente -->
         <li>
-            @if (Model.CurrentPage < Model.TotalPages)
+            @if (Model.HasNext && !string.IsNullOrEmpty(Model.CursorSiguiente))
             {
-                <button onclick="reloadAuditoriaTable(@(Model.CurrentPage + 1))"
-                        class="flex items-center justify-center h-full py-1.5 px-3 leading-tight text-gray-500 bg-white rounded-r-lg border border-gray-300 hover:bg-gray-100 hover:text-gray-700 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white">
-                    <span class="sr-only">Siguiente</span>
-                    <svg class="w-5 h-5" aria-hidden="true" fill="currentColor" viewBox="0 0 20 20">
-                        <path fill-rule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clip-rule="evenodd" />
-                    </svg>
+                <button type="button" onclick="reloadAuditoriaTable('@Model.CursorSiguiente')"
+                        class="flex items-center justify-center h-full py-1.5 px-3 text-sm leading-tight text-gray-500 bg-white rounded-r-lg border border-gray-300 hover:bg-gray-100 hover:text-gray-700 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white" aria-label="Siguiente">
+                    Siguiente →
                 </button>
             }
             else
             {
-                <span class="flex items-center justify-center h-full py-1.5 px-3 leading-tight text-gray-300 bg-white rounded-r-lg border border-gray-300 cursor-not-allowed dark:bg-gray-800 dark:border-gray-700">
-                    <svg class="w-5 h-5" aria-hidden="true" fill="currentColor" viewBox="0 0 20 20">
-                        <path fill-rule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clip-rule="evenodd" />
-                    </svg>
+                <span class="flex items-center justify-center h-full py-1.5 px-3 text-sm leading-tight text-gray-300 bg-white rounded-r-lg border border-gray-300 cursor-not-allowed dark:bg-gray-800 dark:border-gray-700">
+                    Siguiente →
                 </span>
             }
         </li>

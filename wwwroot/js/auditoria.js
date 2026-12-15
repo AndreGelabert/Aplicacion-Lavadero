@@ -130,7 +130,7 @@
             searchTimeout = setTimeout(() => {
                 if (searchTerm === '') {
                     currentSearchTerm = '';
-                    reloadAuditoriaTable(1, { silent: true });
+                    reloadAuditoriaTable(null, { silent: true });
                     return;
                 }
                 performServerSearch(searchTerm, { silent: true });
@@ -157,7 +157,8 @@
         // Agregar t�rmino de b�squeda y ordenamiento
         const currentSort = getCurrentSort();
         params.set('searchTerm', searchTerm);
-        params.set('pageNumber', '1');
+        params.delete('pageNumber');
+        params.delete('cursor');
         params.set('sortBy', currentSort.sortBy);
         params.set('sortOrder', currentSort.sortOrder);
 
@@ -192,7 +193,7 @@
         if (sortOrderInput) sortOrderInput.value = newSortOrder;
 
         // Recargar tabla
-        reloadAuditoriaTable(1);
+        reloadAuditoriaTable(null);
     }
 
     /**
@@ -212,7 +213,7 @@
      * Recarga la tabla de auditor�a con filtros y ordenamiento actuales
      * @param {number} page - N�mero de p�gina
      */
-    function reloadAuditoriaTable(page, filterOptions = { silent: true }) {
+    function reloadAuditoriaTable(cursor = null, filterOptions = { silent: true }) {
         // Obtener filtros actuales del formulario
         const filterForm = document.getElementById('filterForm');
         const params = new URLSearchParams();
@@ -230,7 +231,12 @@
 
         // Orden actual
         const currentSort = getCurrentSort();
-        params.set('pageNumber', page.toString());
+        params.delete('pageNumber');
+        if (typeof cursor === 'string' && cursor.trim() !== '') {
+            params.set('cursor', cursor.trim());
+        } else {
+            params.delete('cursor');
+        }
         params.set('sortBy', currentSort.sortBy);
         params.set('sortOrder', currentSort.sortOrder);
 
@@ -321,7 +327,7 @@
             if (dd) dd.classList.add('hidden');
 
             // Recargar tabla con filtros aplicados (y b�squeda/orden actuales)
-            reloadAuditoriaTable(1, { silent: false });
+            reloadAuditoriaTable(null, { silent: false });
 
         });
 
@@ -361,8 +367,8 @@
         sortTable(sortBy);
     };
 
-    window.reloadAuditoriaTable = function (page) {
-        reloadAuditoriaTable(page);
+    window.reloadAuditoriaTable = function (cursor, filterOptions) {
+        reloadAuditoriaTable(cursor, filterOptions);
     };
 
     window.getCurrentTablePage = function () {
@@ -424,7 +430,7 @@
         window.CommonUtils?.setupDefaultFilterForm?.();
         if (typeof initDropdowns === 'function') { initDropdowns(); }
         // Recargar tabla p�gina1
-        reloadAuditoriaTable(1);
+        reloadAuditoriaTable(null);
 
 
     };

@@ -33,7 +33,7 @@ public class AuditViewRenderingTests
         Assert.True(view.Success, string.Join(", ", view.SearchedLocations ?? Array.Empty<string>()));
         var model = new AuditoriaViewModel
         {
-            CurrentPage = 2, TotalPages = 3, VisiblePages = new() { 1, 2, 3 },
+            HasPrevious = true, HasNext = true, CursorAnterior = "prev-tok", CursorSiguiente = "next-tok",
             Filters = new() { SortBy = "TargetName", SortOrder = "asc", SearchTerm = "<search>" },
             Registros = new() { new AuditLogConNombre { DocId = "row", UserName = "Actor", UserEmail = "actor@example.invalid",
                 Action = "Editar", TargetType = "Externo", TargetName = "<script>alert(1)</script>", Timestamp = DateTime.UtcNow } }
@@ -44,12 +44,12 @@ public class AuditViewRenderingTests
             new TempDataDictionary(context.HttpContext, Mock.Of<ITempDataProvider>()), output, new HtmlHelperOptions());
         await view.View.RenderAsync(rendered);
         var html = output.ToString();
-        Assert.Contains("id=\"current-page-value\" value=\"2\"", html);
         Assert.Contains("id=\"current-sort-by\" value=\"TargetName\"", html);
         Assert.Contains("id=\"current-sort-order\" value=\"asc\"", html);
         Assert.Contains("id=\"current-search-term\" value=\"&lt;search&gt;\"", html);
         Assert.Contains("data-audit-detail-id=\"row\"", html);
-        Assert.Contains("reloadAuditoriaTable(3)", html);
+        Assert.Contains("reloadAuditoriaTable('prev-tok')", html);
+        Assert.Contains("reloadAuditoriaTable('next-tok')", html);
         Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", html);
         Assert.DoesNotContain("<script>alert", html);
     }

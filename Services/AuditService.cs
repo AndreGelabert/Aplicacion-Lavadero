@@ -162,6 +162,46 @@ public class AuditService : Firebase.Services.IAuditWriter
             .ToList();
     }
 
+    public async Task<CursorPageResult<AuditLog>> ObtenerRegistrosPorCursor(
+        DateTime? fechaInicio = null,
+        DateTime? fechaFin = null,
+        List<string>? acciones = null,
+        List<string>? tiposObjetivo = null,
+        int pageSize = 20,
+        string? sortBy = null,
+        string? sortOrder = null,
+        Firebase.Utils.FirestoreDateCursor? cursor = null)
+    {
+        pageSize = pageSize > 0 ? pageSize : 20;
+        sortBy ??= ORDEN_DEFECTO;
+        sortOrder ??= DIRECCION_DEFECTO;
+
+        bool ordenEsTimestamp = string.Equals(sortBy, "Timestamp", StringComparison.OrdinalIgnoreCase);
+        bool tieneAcciones = acciones?.Any() == true;
+        bool tieneTipos = tiposObjetivo?.Any() == true;
+        bool fastPath = ordenEsTimestamp
+            && !(tieneAcciones && tieneTipos)
+            && (acciones?.Count ?? 0) <= 10
+            && (tiposObjetivo?.Count ?? 0) <= 10;
+
+        if (fastPath)
+        {
+            var query = ConstruirQueryAuditoria(fechaInicio, fechaFin, acciones!, tiposObjetivo!, sortBy, sortOrder, forCounting: true);
+            bool asc = string.Equals(sortOrder, "asc", StringComparison.OrdinalIgnoreCase);
+            return await Firebase.Utils.FirestoreDateCursor.ExecuteFirestorePageAsync(
+                query,
+                "Timestamp",
+                asc,
+                pageSize,
+                cursor,
+                d => d.GetValue<Timestamp>("Timestamp").ToDateTime(),
+                docs => Task.FromResult(docs.Select(MapearDocumentoAAuditLog).ToList()));
+        }
+
+        var registros = await ObtenerRegistrosFiltrados(fechaInicio, fechaFin, acciones, tiposObjetivo, sortBy, sortOrder);
+        return Firebase.Utils.FirestoreDateCursor.SliceInMemory(registros, pageSize, cursor);
+    }
+
     /// <summary>
     /// Busca registros por t�rmino (misma l�gica previa). Mantiene paginaci�n en memoria.
     /// </summary>

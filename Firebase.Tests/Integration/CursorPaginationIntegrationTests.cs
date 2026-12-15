@@ -112,4 +112,58 @@ public sealed class CursorPaginationIntegrationTests
 
         Assert.IsType<BadRequestObjectResult>(result);
     }
+
+    [LocalFirestoreFact]
+    public async Task Auditoria_ObtenerRegistrosPorCursor_PagesForwardBackwardAndRejectsInvalidCursor()
+    {
+        var db = Db();
+        var baseUtc = new DateTime(2026, 6, 2, 10, 0, 0, DateTimeKind.Utc);
+        var entries = new[]
+        {
+            ("a1", baseUtc.AddMinutes(1), "Crear"),
+            ("a2", baseUtc.AddMinutes(1), "Editar"), // tie on Timestamp
+            ("a3", baseUtc.AddMinutes(2), "Crear"),
+            ("a4", baseUtc.AddMinutes(3), "Crear")
+        };
+
+        foreach (var (id, ts, action) in entries)
+        {
+            await db.Collection("registros_auditoria").Document(id).SetAsync(new AuditLog
+            {
+                UserId = "actor",
+                UserEmail = "actor@example.invalid",
+                Action = action,
+                TargetType = "Servicio",
+                TargetId = id,
+                NombreHistorico = $"Obj {id}",
+                Timestamp = ts
+            });
+        }
+
+        var audit = new AuditService(db);
+        var query = new AuditQueryService(audit, new PersonalService(db), null!, null!, null!, null!, null!, null!, null!);
+        var controller = new AuditoriaController(audit, query);
+
+        var p1 = await audit.ObtenerRegistrosPorCursor(pageSize: 2, sortBy: "Timestamp", sortOrder: "desc");
+        Assert.Equal(new[] { "a4", "a3" }, p1.Items.Select(x => x.DocId).ToArray());
+        Assert.False(p1.HasPrevious);
+        Assert.True(p1.HasNext);
+
+        Assert.True(FirestoreDateCursor.TryDecode(p1.CursorSiguiente, out var c2, out _));
+        var p2 = await audit.ObtenerRegistrosPorCursor(pageSize: 2, sortBy: "Timestamp", sortOrder: "desc", cursor: c2);
+        Assert.Equal(new[] { "a2", "a1" }, p2.Items.Select(x => x.DocId).ToArray());
+        Assert.True(p2.HasPrevious);
+        Assert.False(p2.HasNext);
+
+        Assert.True(FirestoreDateCursor.TryDecode(p2.CursorAnterior, out var back1, out _));
+        var p1Back = await audit.ObtenerRegistrosPorCursor(pageSize: 2, sortBy: "Timestamp", sortOrder: "desc", cursor: back1);
+        Assert.Equal(new[] { "a4", "a3" }, p1Back.Items.Select(x => x.DocId).ToArray());
+
+        var filtered = await audit.ObtenerRegistrosPorCursor(acciones: new List<string> { "Crear" }, pageSize: 2, sortBy: "Timestamp", sortOrder: "desc");
+        Assert.Equal(new[] { "a4", "a3" }, filtered.Items.Select(x => x.DocId).ToArray());
+        Assert.True(filtered.HasNext);
+
+        var invalid = await controller.TablePartial(new AuditoriaFilter { Cursor = "invalid-token" });
+        Assert.IsType<BadRequestObjectResult>(invalid);
+    }
 }
