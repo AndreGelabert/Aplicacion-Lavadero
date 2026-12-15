@@ -87,6 +87,14 @@
     form.addEventListener('submit', async e => {
         e.preventDefault();
         if (sending || refreshRequired || !dialog.open) return;
+        const fechaInput = document.getElementById('reprogramacion-fecha');
+        const fechaMaxima = form.dataset?.fechaMaxima || '';
+        const maxDias = parseInt(form.dataset?.maxDiasAnticipacion || '30', 10);
+        if (!frozen && fechaInput && fechaInput.value && fechaMaxima && fechaInput.value > fechaMaxima) {
+            const [yyyy, mm, dd] = fechaMaxima.split('-');
+            error.textContent = `No se pueden reservar turnos con más de ${Number.isFinite(maxDias) && maxDias > 0 ? maxDias : 30} días de anticipación (fecha máxima: ${dd}/${mm}/${yyyy}).`;
+            return;
+        }
         let selections = [];
         if (!frozen && loading) { error.textContent = 'Espere a que termine la consulta.'; return; }
         if (!frozen && plate && plate.value.trim() && !vehicle) { error.textContent = 'Seleccione un vehículo o borre la patente.'; return; }

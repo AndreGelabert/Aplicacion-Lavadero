@@ -140,4 +140,20 @@ public class TurnoAvailabilityPolicyTests
         Assert.Equal(TurnoAvailabilityFailureReason.ConcurrentStaffExceeded, resultStaffFail.Reason);
         Assert.Contains("personal disponible", resultStaffFail.Message);
     }
+
+    [Fact]
+    public void MaxAdvanceLimitRejectsStartsAtOrAfterUpperBound()
+    {
+        var maxExclusive = Day.AddDays(30);
+        var within = TurnoAvailabilityPolicy.CheckAvailability(
+            At(495), [30], 1, 2, 2, [new(At(480), At(720))], [], At(0), At(0), 15, maxExclusive, 30);
+        Assert.True(within.IsAvailable);
+
+        var beyondDay = Day.AddDays(30);
+        var beyond = TurnoAvailabilityPolicy.CheckAvailability(
+            beyondDay.AddMinutes(495), [30], 1, 2, 2, [new(beyondDay.AddMinutes(480), beyondDay.AddMinutes(720))], [], At(0), At(0), 15, maxExclusive, 30);
+        Assert.False(beyond.IsAvailable);
+        Assert.Equal(TurnoAvailabilityFailureReason.ExceedsMaxAdvanceDays, beyond.Reason);
+        Assert.Contains("30 días de anticipación", beyond.Message);
+    }
 }

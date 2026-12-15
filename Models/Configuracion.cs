@@ -126,6 +126,13 @@ namespace Firebase.Models
         [Range(10, 240, ErrorMessage = "El margen de inicio de turno debe estar entre 10 y 240 minutos")]
         public int MargenTiempoInicioTurnoMinutos { get; set; } = 30;
 
+        /// <summary>
+        /// Cantidad máxima de días hacia el futuro permitidos para reservar o reprogramar un turno.
+        /// </summary>
+        [FirestoreProperty]
+        [Range(1, 365, ErrorMessage = "Los días máximos de anticipación deben estar entre 1 y 365")]
+        public int DiasMaximosAnticipacionTurno { get; set; } = 30;
+
         #region Configuración de Capacidad
 
         /// <summary>
@@ -180,6 +187,13 @@ namespace Firebase.Models
         [FirestoreProperty]
         [Range(1, 15, ErrorMessage = "El intervalo de preguntas debe estar entre 1 y 15 minutos")]
         public int IntervaloPreguntas { get; set; } = 5;
+
+        /// <summary>
+        /// Margen adicional en minutos sobre la duración estimada de un lavado antes de exigir su finalización o cancelación.
+        /// </summary>
+        [FirestoreProperty]
+        [Range(15, 480, ErrorMessage = "El margen de duración máxima de lavado debe estar entre 15 y 480 minutos")]
+        public int MargenDuracionMaximaLavadoMinutos { get; set; } = 120;
 
         #endregion
 
@@ -328,6 +342,61 @@ namespace Firebase.Models
 
             motivoInhabilitado = null;
             return true;
+        }
+
+        /// <summary>
+        /// Devuelve los días máximos de anticipación efectivos para turnos (fallback a 30 si es inválido).
+        /// </summary>
+        public int ObtenerDiasMaximosAnticipacionTurnoEfectivos() =>
+            DiasMaximosAnticipacionTurno is >= 1 and <= 365 ? DiasMaximosAnticipacionTurno : 30;
+
+        /// <summary>
+        /// Devuelve la fecha local máxima (Argentina) permitida para reservar o reprogramar un turno.
+        /// </summary>
+        public DateOnly ObtenerFechaMaximaTurnoLocal(DateTime ahoraUtc) =>
+            DateOnly.FromDateTime(Firebase.Utils.TimeZoneHelper.ConvertirUtcAZonaApp(ahoraUtc))
+                .AddDays(ObtenerDiasMaximosAnticipacionTurnoEfectivos());
+
+        /// <summary>
+        /// Devuelve el instante UTC exclusivo límite superior permitido para el inicio de un turno.
+        /// </summary>
+        public DateTime ObtenerLimiteSuperiorTurnoUtc(DateTime ahoraUtc) =>
+            Firebase.Utils.TimeZoneHelper.ConvertirZonaAppAUtc(
+                ObtenerFechaMaximaTurnoLocal(ahoraUtc).AddDays(1).ToDateTime(TimeOnly.MinValue));
+
+        /// <summary>
+        /// Devuelve el margen efectivo en minutos para la duración máxima de un lavado (fallback a 120).
+        /// </summary>
+        public int ObtenerMargenDuracionMaximaLavadoEfectivo() =>
+            MargenDuracionMaximaLavadoMinutos is >= 15 and <= 480 ? MargenDuracionMaximaLavadoMinutos : 120;
+
+        /// <summary>
+        /// Indica si un lavado en proceso superó su duración máxima permitida (estimada + margen configurado).
+        /// </summary>
+        public bool LavadoExcedioDuracionMaxima(Lavado? lavado, DateTime ahoraUtc, out double minutosTranscurridos, out int duracionMaximaMinutos)
+        {
+            minutosTranscurridos = 0;
+            duracionMaximaMinutos = 0;
+
+            if (lavado == null ||
+                !string.Equals(lavado.Estado, "EnProceso", StringComparison.Ordinal) ||
+                !lavado.TiempoInicio.HasValue ||
+                lavado.TiempoEstimado <= 0)
+            {
+                return false;
+            }
+
+            var rawInicio = lavado.TiempoInicio.Value;
+            var inicioUtc = rawInicio.Kind switch
+            {
+                DateTimeKind.Utc => rawInicio,
+                DateTimeKind.Local => rawInicio.ToUniversalTime(),
+                _ => DateTime.SpecifyKind(rawInicio, DateTimeKind.Utc)
+            };
+
+            duracionMaximaMinutos = lavado.TiempoEstimado + ObtenerMargenDuracionMaximaLavadoEfectivo();
+            minutosTranscurridos = (ahoraUtc - inicioUtc).TotalMinutes;
+            return minutosTranscurridos > duracionMaximaMinutos;
         }
 
         /// <summary>

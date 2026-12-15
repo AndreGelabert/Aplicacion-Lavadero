@@ -460,5 +460,103 @@ namespace Firebase.Tests.Services
         }
 
         #endregion
+
+        [Fact]
+        public void DiasMaximosAnticipacionYMargenLavado_DefaultsAndAuditCapture()
+        {
+            var config = new Configuracion();
+            Assert.Equal(30, config.DiasMaximosAnticipacionTurno);
+            Assert.Equal(120, config.MargenDuracionMaximaLavadoMinutos);
+
+            config.DiasMaximosAnticipacionTurno = 45;
+            config.MargenDuracionMaximaLavadoMinutos = 90;
+            var captured = AuditCampos.CapturarConfiguracion(config);
+            Assert.Equal("45", captured["DiasMaximosAnticipacionTurno"]);
+            Assert.Equal("90", captured["MargenDuracionMaximaLavadoMinutos"]);
+            Assert.Contains("DiasMaximosAnticipacionTurno", AuditCampos.Configuracion);
+            Assert.Contains("MargenDuracionMaximaLavadoMinutos", AuditCampos.Configuracion);
+        }
+
+        [Theory]
+        [InlineData(0, false)]
+        [InlineData(1, true)]
+        [InlineData(30, true)]
+        [InlineData(365, true)]
+        [InlineData(366, false)]
+        public void DiasMaximosAnticipacionTurno_ValidacionRango(int dias, bool expectedValid)
+        {
+            var config = new Configuracion { DiasMaximosAnticipacionTurno = dias };
+            var results = new List<System.ComponentModel.DataAnnotations.ValidationResult>();
+            var isValid = System.ComponentModel.DataAnnotations.Validator.TryValidateObject(
+                config, new System.ComponentModel.DataAnnotations.ValidationContext(config), results, true);
+            Assert.Equal(expectedValid, isValid);
+        }
+
+        [Theory]
+        [InlineData(14, false)]
+        [InlineData(15, true)]
+        [InlineData(120, true)]
+        [InlineData(480, true)]
+        [InlineData(481, false)]
+        public void MargenDuracionMaximaLavadoMinutos_ValidacionRango(int margen, bool expectedValid)
+        {
+            var config = new Configuracion { MargenDuracionMaximaLavadoMinutos = margen };
+            var results = new List<System.ComponentModel.DataAnnotations.ValidationResult>();
+            var isValid = System.ComponentModel.DataAnnotations.Validator.TryValidateObject(
+                config, new System.ComponentModel.DataAnnotations.ValidationContext(config), results, true);
+            Assert.Equal(expectedValid, isValid);
+        }
+
+        [Fact]
+        public void LavadoExcedioDuracionMaxima_RespetaMargenYEstado()
+        {
+            var config = new Configuracion { MargenDuracionMaximaLavadoMinutos = 120 };
+            var ahora = new DateTime(2026, 12, 15, 18, 0, 0, DateTimeKind.Utc);
+            var lavadoExacto = new Lavado
+            {
+                Id = "l1",
+                ClienteId = "c1",
+                VehiculoId = "v1",
+                Estado = "EnProceso",
+                TiempoEstimado = 240,
+                TiempoInicio = ahora.AddMinutes(-360)
+            };
+            Assert.False(config.LavadoExcedioDuracionMaxima(lavadoExacto, ahora, out _, out _));
+
+            var lavadoExcedido = new Lavado
+            {
+                Id = "l2",
+                ClienteId = "c1",
+                VehiculoId = "v1",
+                Estado = "EnProceso",
+                TiempoEstimado = 240,
+                TiempoInicio = ahora.AddMinutes(-361)
+            };
+            Assert.True(config.LavadoExcedioDuracionMaxima(lavadoExcedido, ahora, out var transcurrido, out var max));
+            Assert.Equal(360, max);
+            Assert.True(transcurrido > 360);
+
+            var lavadoFinalizado = new Lavado
+            {
+                Id = "l3",
+                ClienteId = "c1",
+                VehiculoId = "v1",
+                Estado = "Realizado",
+                TiempoEstimado = 240,
+                TiempoInicio = ahora.AddMinutes(-500)
+            };
+            Assert.False(config.LavadoExcedioDuracionMaxima(lavadoFinalizado, ahora, out _, out _));
+        }
+
+        [Fact]
+        public void ObtenerFechaMaximaYLimiteSuperiorTurno_RespetaZonaArgentina()
+        {
+            var config = new Configuracion { DiasMaximosAnticipacionTurno = 30 };
+            // 2026-12-15 20:00:00 AR == 2026-12-15 23:00:00 UTC
+            var ahoraUtc = new DateTime(2026, 12, 15, 23, 0, 0, DateTimeKind.Utc);
+            Assert.Equal(new DateOnly(2027, 1, 14), config.ObtenerFechaMaximaTurnoLocal(ahoraUtc));
+            // Limite exclusivo: 2027-01-15 00:00 AR == 2027-01-15 03:00 UTC
+            Assert.Equal(new DateTime(2027, 1, 15, 3, 0, 0, DateTimeKind.Utc), config.ObtenerLimiteSuperiorTurnoUtc(ahoraUtc));
+        }
     }
 }

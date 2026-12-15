@@ -63,6 +63,14 @@ public class ConfiguracionService
             {
                 config.MargenTiempoInicioTurnoMinutos = 30;
             }
+            if (config.DiasMaximosAnticipacionTurno is < 1 or > 365)
+            {
+                config.DiasMaximosAnticipacionTurno = 30;
+            }
+            if (config.MargenDuracionMaximaLavadoMinutos is < 15 or > 480)
+            {
+                config.MargenDuracionMaximaLavadoMinutos = 120;
+            }
         }
         else
         {
@@ -206,7 +214,9 @@ public class ConfiguracionService
         bool preservarConsiderarEmpleadosActivos, bool preservarEmpleadosMaximosPorLavado,
         bool preservarIntervaloInicioTurnosMinutos = false, bool preservarRespuestaOfertaAdelantoMinutos = false,
         bool preservarToleranciaLlegadaTurnosMinutos = false,
-        bool preservarMargenTiempoInicioTurnoMinutos = false)
+        bool preservarMargenTiempoInicioTurnoMinutos = false,
+        bool preservarDiasMaximosAnticipacionTurno = false,
+        bool preservarMargenDuracionMaximaLavadoMinutos = false)
     {
         if (config == null)
             throw new ArgumentNullException(nameof(config));
@@ -266,6 +276,16 @@ public class ConfiguracionService
                 config.MargenTiempoInicioTurnoMinutos = existente.MargenTiempoInicioTurnoMinutos;
             if (config.MargenTiempoInicioTurnoMinutos is < 10 or > 240)
                 throw new ArgumentException("El margen de inicio de turno debe estar entre 10 y 240 minutos");
+
+            if (preservarDiasMaximosAnticipacionTurno)
+                config.DiasMaximosAnticipacionTurno = existente.ObtenerDiasMaximosAnticipacionTurnoEfectivos();
+            if (config.DiasMaximosAnticipacionTurno is < 1 or > 365)
+                throw new ArgumentException("Los días máximos de anticipación deben estar entre 1 y 365");
+
+            if (preservarMargenDuracionMaximaLavadoMinutos)
+                config.MargenDuracionMaximaLavadoMinutos = existente.ObtenerMargenDuracionMaximaLavadoEfectivo();
+            if (config.MargenDuracionMaximaLavadoMinutos is < 15 or > 480)
+                throw new ArgumentException("El margen de duración máxima de lavado debe estar entre 15 y 480 minutos");
 
             // Preservar campos no enviados o no solicitados
             if (config.TiempoNotificacionMinutos <= 0)
@@ -353,6 +373,8 @@ public class ConfiguracionService
             SesionInactividadMinutos = 15, // 15 minutos
             ToleranciaLlegadaTurnosMinutos = 5,
             MargenTiempoInicioTurnoMinutos = 30,
+            DiasMaximosAnticipacionTurno = 30,
+            MargenDuracionMaximaLavadoMinutos = 120,
             FechaActualizacion = DateTime.UtcNow
         };
     }

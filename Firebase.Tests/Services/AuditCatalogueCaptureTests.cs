@@ -73,12 +73,14 @@ public class AuditCatalogueCaptureTests
             "IntervaloInicioTurnosMinutos",
             "RespuestaOfertaAdelantoMinutos",
             "ToleranciaLlegadaTurnosMinutos",
-            "MargenTiempoInicioTurnoMinutos"
+            "MargenTiempoInicioTurnoMinutos",
+            "DiasMaximosAnticipacionTurno",
+            "MargenDuracionMaximaLavadoMinutos"
         };
 
         Assert.Equal(expectedFields.OrderBy(x => x, StringComparer.Ordinal), snapshot.Keys.OrderBy(x => x, StringComparer.Ordinal));
         Assert.Equal(AuditCampos.Configuracion.OrderBy(x => x, StringComparer.Ordinal), snapshot.Keys.OrderBy(x => x, StringComparer.Ordinal));
-        Assert.Equal(21, snapshot.Count);
+        Assert.Equal(23, snapshot.Count);
 
         // Exclusión estricta de metadatos internos y datos sensibles
         Assert.DoesNotContain("Id", snapshot.Keys);

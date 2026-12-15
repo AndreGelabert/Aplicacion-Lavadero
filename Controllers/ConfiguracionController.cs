@@ -152,7 +152,9 @@ public class ConfiguracionController : Controller
                 !ModelState.ContainsKey(nameof(Configuracion.IntervaloInicioTurnosMinutos)),
                 !ModelState.ContainsKey(nameof(Configuracion.RespuestaOfertaAdelantoMinutos)),
                 !ModelState.ContainsKey(nameof(Configuracion.ToleranciaLlegadaTurnosMinutos)),
-                !ModelState.ContainsKey(nameof(Configuracion.MargenTiempoInicioTurnoMinutos)));
+                !ModelState.ContainsKey(nameof(Configuracion.MargenTiempoInicioTurnoMinutos)),
+                !ModelState.ContainsKey(nameof(Configuracion.DiasMaximosAnticipacionTurno)),
+                !ModelState.ContainsKey(nameof(Configuracion.MargenDuracionMaximaLavadoMinutos)));
 
             TempData["SuccessMessage"] = "Configuración actualizada correctamente.";
             return RedirectToAction("Index");

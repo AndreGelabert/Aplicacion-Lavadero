@@ -112,4 +112,30 @@ public class WhatsAppTurnosTests
         Assert.Equal(0, calls);
         Assert.Contains("Opción no reconocida", JsonDocument.Parse(Assert.Single(handler.Messages)).RootElement.GetProperty("text").GetProperty("body").GetString());
     }
+
+    [Fact]
+    public async Task ReservaFecha_RejectsDateBeyondMaxAdvanceDays()
+    {
+        var handler = new Handler();
+        var draftJson = JsonSerializer.Serialize(new
+        {
+            VehiculoId = "v1",
+            TipoVehiculo = "Auto",
+            AceptaAdelanto = false,
+            Items = new[] { new { ServicioId = "s1", PaqueteId = (string?)null } }
+        });
+        var session = new WhatsAppSession
+        {
+            Id = "session",
+            CurrentState = "TURNO_RESERVA_FECHA",
+            ClienteId = "owner-a",
+            BookingRequest = draftJson
+        };
+        var flow = Flow(session, handler, (_, _) => Task.FromResult(new List<Turno>()));
+        var tooFar = Firebase.Utils.TimeZoneHelper.ConvertirUtcAZonaApp(DateTime.UtcNow).AddDays(45);
+        await flow.ProcessMessage("5491111111111", tooFar.ToString("dd/MM/yyyy 10:00", System.Globalization.CultureInfo.InvariantCulture));
+        var body = JsonDocument.Parse(Assert.Single(handler.Messages)).RootElement.GetProperty("text").GetProperty("body").GetString();
+        Assert.Contains("30 días de anticipación", body);
+        Assert.Equal("TURNO_RESERVA_FECHA", session.CurrentState);
+    }
 }

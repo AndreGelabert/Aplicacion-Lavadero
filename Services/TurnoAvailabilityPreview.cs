@@ -8,7 +8,8 @@ public static class TurnoAvailabilityPreview
     public static IReadOnlyList<TurnoAvailabilityPreviewResult> Calculate(
         IEnumerable<DateTime> starts, IEnumerable<int> serviceMinutes, int requiredStaff,
         int maxSlots, int activeStaff, IEnumerable<TurnoOpening> openings,
-        IEnumerable<TurnoInterval> reservations, DateTime now, DateTime gridAnchor, int gridMinutes = 15)
+        IEnumerable<TurnoInterval> reservations, DateTime now, DateTime gridAnchor, int gridMinutes = 15,
+        DateTime? maxStartExclusiveUtc = null, int? maxAdvanceDays = null)
     {
         ArgumentNullException.ThrowIfNull(starts);
         ArgumentNullException.ThrowIfNull(serviceMinutes);
@@ -21,7 +22,7 @@ public static class TurnoAvailabilityPreview
         foreach (var start in starts)
         {
             var available = TurnoAvailabilityPolicy.IsAvailable(start, durations, requiredStaff,
-                maxSlots, activeStaff, openingList, reservationList, now, gridAnchor, gridMinutes);
+                maxSlots, activeStaff, openingList, reservationList, now, gridAnchor, gridMinutes, maxStartExclusiveUtc, maxAdvanceDays);
             long minutes = 0;
             foreach (var duration in durations) minutes = checked(minutes + duration);
             var end = start.AddTicks(checked(minutes * TimeSpan.TicksPerMinute));

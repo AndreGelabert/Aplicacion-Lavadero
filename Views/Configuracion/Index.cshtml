@@ -449,6 +449,32 @@
                         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Ventana de tiempo para habilitar el botón de inicio de lavado alrededor del horario programado del turno.</p>
                         <span asp-validation-for="MargenTiempoInicioTurnoMinutos" class="text-red-600 text-xs"></span>
                     </div>
+                    <div>
+                        <label asp-for="DiasMaximosAnticipacionTurno" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
+                            Anticipación máxima para turnos (días) <span class="text-red-600">*</span>
+                        </label>
+                        <input asp-for="DiasMaximosAnticipacionTurno" type="number" min="1" max="365" step="1" placeholder="Ej: 30" required
+                               class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-primary-600 focus:border-primary-600 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white" />
+                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Cantidad máxima de días hacia el futuro permitidos para reservar o reprogramar un turno.</p>
+                        <span asp-validation-for="DiasMaximosAnticipacionTurno" class="text-red-600 text-xs"></span>
+                    </div>
+                </div>
+            </div>
+            <div class="mb-6 p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+                <h2 class="text-xl font-semibold text-gray-900 dark:text-white mb-4">Lavados</h2>
+                <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                    Configure el control de duración máxima de los lavados en proceso respecto a su tiempo estimado.
+                </p>
+                <div class="space-y-4">
+                    <div>
+                        <label asp-for="MargenDuracionMaximaLavadoMinutos" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
+                            Margen de duración máxima de lavado (minutos) <span class="text-red-600">*</span>
+                        </label>
+                        <input asp-for="MargenDuracionMaximaLavadoMinutos" type="number" min="15" max="480" step="1" placeholder="Ej: 120" required
+                               class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-primary-600 focus:border-primary-600 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white" />
+                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Margen adicional sobre la duración estimada del lavado. Si se supera, se bloquea la pantalla de los empleados asignados hasta finalizarlo o cancelarlo (ej: lavado de 4 hs + 120 min = máximo 6 hs).</p>
+                        <span asp-validation-for="MargenDuracionMaximaLavadoMinutos" class="text-red-600 text-xs"></span>
+                    </div>
                 </div>
             </div>
             <!-- Sección 6: Configuración de Sesiones -->

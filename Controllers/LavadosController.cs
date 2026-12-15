@@ -173,6 +173,7 @@ namespace FirebaseLoginCustom.Controllers
                 pageSize, sortBy, sortOrder, searchTerm, decodedCursor);
 
             PrepararMetadataPartial(page, estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, sortBy, sortOrder);
+            ViewBag.Configuracion = await _configuracionService.ObtenerConfiguracion();
 
             ViewBag.SearchTerm = searchTerm;
 
@@ -213,6 +214,7 @@ namespace FirebaseLoginCustom.Controllers
                 pageSize, sortBy, sortOrder, null, decodedCursor);
 
             PrepararMetadataPartial(page, estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, sortBy, sortOrder);
+            ViewBag.Configuracion = await _configuracionService.ObtenerConfiguracion();
 
             return PartialView("_LavadoTable", page.Items);
         }
@@ -1146,7 +1148,8 @@ namespace FirebaseLoginCustom.Controllers
                 {
                     tiempoNotificacionMinutos = 15,
                     tiempoToleranciaMinutos = 15,
-                    intervaloPreguntas = 5
+                    intervaloPreguntas = 5,
+                    margenDuracionMaximaLavadoMinutos = 120
                 });
             }
 
@@ -1154,7 +1157,68 @@ namespace FirebaseLoginCustom.Controllers
             {
                 tiempoNotificacionMinutos = config.TiempoNotificacionMinutos,
                 tiempoToleranciaMinutos = config.TiempoToleranciaMinutos,
-                intervaloPreguntas = config.IntervaloPreguntas
+                intervaloPreguntas = config.IntervaloPreguntas,
+                margenDuracionMaximaLavadoMinutos = config.ObtenerMargenDuracionMaximaLavadoEfectivo()
+            });
+        }
+
+        /// <summary>
+        /// Devuelve los lavados en proceso asignados al empleado autenticado que superaron la duración máxima permitida.
+        /// </summary>
+        [HttpGet]
+        [Authorize]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> LavadosExcedidos()
+        {
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrWhiteSpace(userId) || !User.TienePermiso("Lavados.Modificar"))
+            {
+                return Json(new { excedidos = Array.Empty<object>(), margenMinutos = 0 });
+            }
+
+            var config = await _configuracionService.ObtenerConfiguracion() ?? new Configuracion();
+            var activos = await _lavadoService.ObtenerLavadosActivosPorEmpleado(userId);
+            var ahoraUtc = DateTime.UtcNow;
+
+            var excedidos = new List<object>();
+            foreach (var lavado in activos)
+            {
+                if (!config.LavadoExcedioDuracionMaxima(lavado, ahoraUtc, out var minTranscurridos, out var duracionMaxima))
+                {
+                    continue;
+                }
+
+                var serviciosPendientes = (lavado.Servicios ?? new List<ServicioEnLavado>())
+                    .Where(s => s.Estado == "EnProceso" || s.Estado == "Pendiente")
+                    .Select(s =>
+                    {
+                        var etapaActiva = s.Etapas?.FirstOrDefault(e => e.Estado == "EnProceso");
+                        var nombreServicio = s.ServicioNombre ?? s.ServicioId;
+                        return etapaActiva != null
+                            ? $"{nombreServicio} (Etapa: {etapaActiva.Nombre ?? etapaActiva.EtapaId})"
+                            : nombreServicio;
+                    })
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .ToList();
+
+                excedidos.Add(new
+                {
+                    id = lavado.Id,
+                    vehiculoPatente = lavado.VehiculoPatente ?? "Sin patente",
+                    clienteNombre = lavado.ClienteNombre ?? "Sin cliente",
+                    tiempoEstimadoMinutos = lavado.TiempoEstimado,
+                    duracionMaximaMinutos = duracionMaxima,
+                    minutosTranscurridos = (int)Math.Floor(minTranscurridos),
+                    minutosExcedidos = (int)Math.Max(1, Math.Ceiling(minTranscurridos - duracionMaxima)),
+                    serviciosPendientes,
+                    detalleUrl = Url?.Action("Detalle", "Lavados", new { id = lavado.Id }) ?? $"/Lavados/Detalle/{lavado.Id}"
+                });
+            }
+
+            return Json(new
+            {
+                excedidos,
+                margenMinutos = config.ObtenerMargenDuracionMaximaLavadoEfectivo()
             });
         }
 

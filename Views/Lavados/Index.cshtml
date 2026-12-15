@@ -479,34 +479,6 @@
                 </div>
             </div>
         </div>
-
-
-        <!-- Modal de Tiempo Excedido -->
-        <div id="tiempoExcedidoModal" tabindex="-1" aria-hidden="true" class="hidden overflow-y-auto overflow-x-hidden fixed top-0 right-0 left-0 z-50 flex justify-center items-center w-full md:inset-0 h-modal md:h-full">
-            <div class="relative p-4 w-full max-w-md h-full md:h-auto">
-                <div class="relative p-4 text-center bg-white rounded-lg shadow dark:bg-gray-800 sm:p-5">
-                    <div class="w-12 h-12 rounded-full bg-yellow-100 dark:bg-yellow-900 p-2 flex items-center justify-center mx-auto mb-3.5">
-                        <svg class="w-8 h-8 text-yellow-500 dark:text-yellow-400" fill="currentColor" viewBox="0 0 24 24">
-                            <path fill-rule="evenodd" d="M12 2.25c-5.385 0-9.75 4.365-9.75 9.75s4.365 9.75 9.75 9.75 9.75-4.365 9.75-9.75S17.385 2.25 12 2.25Zm-.75 4.5a.75.75 0 0 1 1.5 0v6a.75.75 0 0 1-1.5 0v-6Zm0 9a.75.75 0 0 1 1.5 0v1.5a.75.75 0 0 1-1.5 0V15.75Z" clip-rule="evenodd"/>
-                        </svg>
-                    </div>
-                    <h3 class="mb-2 text-lg font-semibold text-gray-900 dark:text-white">Tiempo Excedido</h3>
-                    <p id="tiempoExcedidoMessage" class="mb-4 text-sm text-gray-500 dark:text-gray-300">
-                        El tiempo estimado ha sido excedido. ¿Ya terminó el servicio?
-                    </p>
-                    <div class="flex justify-center items-center space-x-4">
-                        <button type="button" onclick="cerrarModalTiempoExcedido(false)"
-                                class="py-2 px-3 text-sm font-medium text-gray-500 bg-white rounded-lg border border-gray-200 hover:bg-gray-100">
-                            Aún no
-                        </button>
-                        <button type="button" onclick="cerrarModalTiempoExcedido(true)"
-                                class="py-2 px-3 text-sm font-medium text-center text-white bg-green-600 rounded-lg hover:bg-green-700">
-                            Sí, terminó
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
     </div>
 </section>
 @await Html.PartialAsync("_InsumosInteractionModals")

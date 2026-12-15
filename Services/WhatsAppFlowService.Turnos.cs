@@ -466,6 +466,14 @@ public partial class WhatsAppFlowService
             await _whatsAppService.SendTextMessage(phone, "⚠️ Indica una fecha y hora válida en formato DD/MM/AAAA HH:MM, horario de Buenos Aires (o escribe *cancelar*).");
             return;
         }
+        var maxDias = await ObtenerDiasMaximosAnticipacionTurnoAsync();
+        var maxFecha = DateOnly.FromDateTime(Firebase.Utils.TimeZoneHelper.ConvertirUtcAZonaApp(DateTime.UtcNow)).AddDays(maxDias);
+        if (DateOnly.FromDateTime(local) > maxFecha)
+        {
+            await _whatsAppService.SendTextMessage(phone,
+                $"⚠️ No se pueden reservar turnos con más de {maxDias} días de anticipación (fecha máxima: {maxFecha:dd/MM/yyyy}). Indica otra fecha y hora en formato DD/MM/AAAA HH:MM (o escribe *cancelar*).");
+            return;
+        }
         if (!TryParseBookingDraft(session.BookingRequest, out var draft) || draft!.Items.Count == 0)
         {
             await _whatsAppService.SendTextMessage(phone, "⚠️ Selección inválida. Reinicia la conversación.");
@@ -1152,5 +1160,20 @@ public partial class WhatsAppFlowService
             return;
         }
         await _whatsAppService.SendListMessage(phone, "Selecciona tu vehículo para reservar.", "Ver vehículos", "Tus vehículos", rows);
+    }
+
+    private async Task<int> ObtenerDiasMaximosAnticipacionTurnoAsync()
+    {
+        if (_firestore == null) return 30;
+        try
+        {
+            var snapshot = await _firestore.Collection("configuracion").Document("system_config").GetSnapshotAsync();
+            if (!snapshot.Exists) return 30;
+            return snapshot.ConvertTo<Firebase.Models.Configuracion>().ObtenerDiasMaximosAnticipacionTurnoEfectivos();
+        }
+        catch
+        {
+            return 30;
+        }
     }
 }

@@ -28,6 +28,9 @@
         if (fechaInput) {
             const todayAr = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
             fechaInput.min = todayAr;
+            if (form.dataset?.fechaMaxima) {
+                fechaInput.max = form.dataset.fechaMaxima;
+            }
         }
     } catch { }
     const escapeHtml = str => {
@@ -638,9 +641,36 @@
         }
     }
 
+    function setFechaError(msg) {
+        const errEl = $('fecha-error');
+        const fechaEl = $('Fecha');
+        if (errEl) {
+            errEl.textContent = msg || '';
+            if (errEl.classList) {
+                if (msg) errEl.classList.remove('hidden');
+                else errEl.classList.add('hidden');
+            }
+        }
+        if (fechaEl && fechaEl.classList) {
+            if (msg) fechaEl.classList.add('border-red-500');
+            else fechaEl.classList.remove('border-red-500');
+        }
+    }
+
     function validateSchedule() {
         const fecha = $('Fecha')?.value;
         const hora = $('Hora')?.value;
+        const fechaMaxima = form.dataset?.fechaMaxima || '';
+        const maxDias = parseInt(form.dataset?.maxDiasAnticipacion || '30', 10);
+        if (fecha && fechaMaxima && fecha > fechaMaxima) {
+            const [yyyy, mm, dd] = fechaMaxima.split('-');
+            const msg = `No se pueden reservar turnos con más de ${Number.isFinite(maxDias) && maxDias > 0 ? maxDias : 30} días de anticipación (fecha máxima: ${dd}/${mm}/${yyyy}).`;
+            setFechaError(msg);
+            setHoraError('');
+            return { valid: false, message: msg };
+        }
+        setFechaError('');
+
         if (!fecha || !hora) {
             setHoraError('');
             return { valid: true, message: '' };

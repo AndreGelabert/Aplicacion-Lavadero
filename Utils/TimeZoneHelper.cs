@@ -46,6 +46,15 @@ public static class TimeZoneHelper
     }
 
     /// <summary>
+    /// Convierte una fecha y hora local de la zona horaria de la aplicación (Argentina) a UTC.
+    /// </summary>
+    public static DateTime ConvertirZonaAppAUtc(DateTime localAppDateTime)
+    {
+        var unspecified = DateTime.SpecifyKind(localAppDateTime, DateTimeKind.Unspecified);
+        return TimeZoneInfo.ConvertTimeToUtc(unspecified, ArgentinaZone);
+    }
+
+    /// <summary>
     /// Formatea una fecha UTC a string en la zona horaria de la aplicación.
     /// Devuelve string.Empty si la fecha es nula.
     /// </summary>

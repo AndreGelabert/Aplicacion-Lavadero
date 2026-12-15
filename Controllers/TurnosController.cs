@@ -41,6 +41,8 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
                 var config = await configService.ObtenerConfiguracion();
                 ViewBag.HorariosOperacionJson = System.Text.Json.JsonSerializer.Serialize(config.HorariosOperacion ?? new Dictionary<string, string>());
                 ViewBag.IntervaloInicioTurnosMinutos = config.IntervaloInicioTurnosMinutos;
+                ViewBag.DiasMaximosAnticipacionTurno = config.ObtenerDiasMaximosAnticipacionTurnoEfectivos();
+                ViewBag.FechaMaximaTurno = config.ObtenerFechaMaximaTurnoLocal(DateTime.UtcNow).ToString("yyyy-MM-dd");
             }
         }
         if (!Firebase.Utils.FirestoreDateCursor.TryDecode(cursor, out var decodedCursor, out var cursorError))
@@ -129,6 +131,8 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
                 var estaEnVentana = config.EstaEnVentanaInicioTurno(turno.InicioUtc, DateTime.UtcNow, out var motivo);
                 ViewBag.EstaEnVentanaInicioTurno = estaEnVentana;
                 ViewBag.MotivoVentanaInicioTurno = motivo;
+                ViewBag.DiasMaximosAnticipacionTurno = config.ObtenerDiasMaximosAnticipacionTurnoEfectivos();
+                ViewBag.FechaMaximaTurno = config.ObtenerFechaMaximaTurnoLocal(DateTime.UtcNow).ToString("yyyy-MM-dd");
             }
         }
         return View(turno);
@@ -142,6 +146,13 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
         {
             if (User.TienePermiso("Clientes.Crear"))
                 ViewBag.TiposDocumento = await HttpContext.RequestServices.GetRequiredService<TipoDocumentoService>().ObtenerTiposDocumentoCompletos();
+            var configService = HttpContext.RequestServices.GetService<ConfiguracionService>();
+            if (configService != null)
+            {
+                var config = await configService.ObtenerConfiguracion();
+                ViewBag.DiasMaximosAnticipacionTurno = config.ObtenerDiasMaximosAnticipacionTurnoEfectivos();
+                ViewBag.FechaMaximaTurno = config.ObtenerFechaMaximaTurnoLocal(DateTime.UtcNow).ToString("yyyy-MM-dd");
+            }
             var identity = HttpContext.RequestServices.GetRequiredService<TurnoFormIdentity>();
             return PartialView("_TurnoForm", new TurnoWebForm { FormIdentity = identity.Issue(User) });
         }
@@ -165,6 +176,14 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
             return BadRequest(new { success = false, editable = true, message = "La fecha del turno no puede ser anterior a hoy." });
         if (form.Fecha.HasValue && form.Fecha.Value == todayAr && form.Hora.HasValue && form.Hora.Value.ToTimeSpan() < ahoraAr.TimeOfDay)
             return BadRequest(new { success = false, editable = true, message = "Hora inválida" });
+        var configService = HttpContext?.RequestServices?.GetService<ConfiguracionService>();
+        if (configService != null && form.Fecha.HasValue)
+        {
+            var config = await configService.ObtenerConfiguracion();
+            var maxFecha = config.ObtenerFechaMaximaTurnoLocal(DateTime.UtcNow);
+            if (form.Fecha.Value > maxFecha)
+                return BadRequest(new { success = false, editable = true, message = $"No se pueden reservar turnos con más de {config.ObtenerDiasMaximosAnticipacionTurnoEfectivos()} días de anticipación (fecha máxima: {maxFecha:dd/MM/yyyy})." });
+        }
 
         try
         {
@@ -234,6 +253,14 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
             return BadRequest(new { success = false, editable = true, message = "La fecha del turno no puede ser anterior a hoy." });
         if (form.Fecha.HasValue && form.Fecha.Value == todayAr && form.Hora.HasValue && form.Hora.Value.ToTimeSpan() < ahoraAr.TimeOfDay)
             return BadRequest(new { success = false, editable = true, message = "Hora inválida" });
+        var configService = HttpContext?.RequestServices?.GetService<ConfiguracionService>();
+        if (configService != null && form.Fecha.HasValue)
+        {
+            var config = await configService.ObtenerConfiguracion();
+            var maxFecha = config.ObtenerFechaMaximaTurnoLocal(DateTime.UtcNow);
+            if (form.Fecha.Value > maxFecha)
+                return BadRequest(new { success = false, editable = true, message = $"No se pueden reservar turnos con más de {config.ObtenerDiasMaximosAnticipacionTurnoEfectivos()} días de anticipación (fecha máxima: {maxFecha:dd/MM/yyyy})." });
+        }
 
         try
         {

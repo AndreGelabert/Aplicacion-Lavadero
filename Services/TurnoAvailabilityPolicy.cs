@@ -10,6 +10,7 @@ public enum TurnoAvailabilityFailureReason
 {
     None = 0,
     PastTime,
+    ExceedsMaxAdvanceDays,
     InvalidGridInterval,
     OutsideBusinessHours,
     ExceedsClosingTime,
@@ -27,7 +28,8 @@ public static class TurnoAvailabilityPolicy
 {
     public static TurnoAvailabilityResult CheckAvailability(DateTime start, IEnumerable<int> serviceMinutes, int requiredStaff,
         int maxSlots, int activeStaff, IEnumerable<TurnoOpening> openings,
-        IEnumerable<TurnoInterval> reservations, DateTime now, DateTime gridAnchor, int gridMinutes = 15)
+        IEnumerable<TurnoInterval> reservations, DateTime now, DateTime gridAnchor, int gridMinutes = 15,
+        DateTime? maxStartExclusiveUtc = null, int? maxAdvanceDays = null)
     {
         RequireUtc(start, nameof(start));
         RequireUtc(now, nameof(now));
@@ -62,6 +64,18 @@ public static class TurnoAvailabilityPolicy
 
         if (start < now)
             return new(false, TurnoAvailabilityFailureReason.PastTime, "La fecha y hora del turno ya ha pasado. Seleccione un horario futuro.");
+
+        if (maxStartExclusiveUtc.HasValue)
+        {
+            RequireUtc(maxStartExclusiveUtc.Value, nameof(maxStartExclusiveUtc));
+            if (start >= maxStartExclusiveUtc.Value)
+            {
+                var message = maxAdvanceDays is > 0
+                    ? $"No se pueden reservar turnos con más de {maxAdvanceDays.Value} días de anticipación."
+                    : "La fecha seleccionada supera el límite máximo de anticipación permitido para turnos.";
+                return new(false, TurnoAvailabilityFailureReason.ExceedsMaxAdvanceDays, message);
+            }
+        }
 
         if ((start.Ticks - gridAnchor.Ticks) % ((long)gridMinutes * TimeSpan.TicksPerMinute) != 0)
             return new(false, TurnoAvailabilityFailureReason.InvalidGridInterval, $"El horario de inicio del turno debe coincidir con un intervalo de {gridMinutes} minutos.");
@@ -101,8 +115,9 @@ public static class TurnoAvailabilityPolicy
 
     public static bool IsAvailable(DateTime start, IEnumerable<int> serviceMinutes, int requiredStaff,
         int maxSlots, int activeStaff, IEnumerable<TurnoOpening> openings,
-        IEnumerable<TurnoInterval> reservations, DateTime now, DateTime gridAnchor, int gridMinutes = 15) =>
-        CheckAvailability(start, serviceMinutes, requiredStaff, maxSlots, activeStaff, openings, reservations, now, gridAnchor, gridMinutes).IsAvailable;
+        IEnumerable<TurnoInterval> reservations, DateTime now, DateTime gridAnchor, int gridMinutes = 15,
+        DateTime? maxStartExclusiveUtc = null, int? maxAdvanceDays = null) =>
+        CheckAvailability(start, serviceMinutes, requiredStaff, maxSlots, activeStaff, openings, reservations, now, gridAnchor, gridMinutes, maxStartExclusiveUtc, maxAdvanceDays).IsAvailable;
 
     private static void RequireUtc(DateTime value, string parameter)
     {

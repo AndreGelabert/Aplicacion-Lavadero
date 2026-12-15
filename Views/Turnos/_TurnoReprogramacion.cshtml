@@ -1,15 +1,20 @@
 @model Firebase.Models.TurnoConsultaViewModel
-@{ var inicio = TimeZoneInfo.ConvertTimeFromUtc(Model.InicioUtc, Firebase.Utils.TimeZoneHelper.ArgentinaZone); }
+@{
+    var inicio = TimeZoneInfo.ConvertTimeFromUtc(Model.InicioUtc, Firebase.Utils.TimeZoneHelper.ArgentinaZone);
+    var hoyAr = Firebase.Utils.TimeZoneHelper.ConvertirUtcAZonaApp(DateTime.UtcNow);
+    var maxDias = ViewBag.DiasMaximosAnticipacionTurno as int? ?? 30;
+    var fechaMaxStr = ViewBag.FechaMaximaTurno as string ?? hoyAr.AddDays(maxDias).ToString("yyyy-MM-dd");
+}
 <noscript><p>Para reprogramar el turno debe habilitar JavaScript.</p></noscript>
 <dialog id="reprogramacion-dialog" aria-labelledby="reprogramacion-title" class="rounded-lg p-6 bg-white dark:bg-gray-800 dark:text-white">
     <h2 id="reprogramacion-title">Reprogramar turno</h2>
-    <form id="reprogramacion-form" method="post" action="@Url.Action("Editar", "Turnos")" data-token-url="@Url.Action("EditarToken", "Turnos", new { id = Model.Id })" aria-labelledby="reprogramacion-title">
+    <form id="reprogramacion-form" method="post" action="@Url.Action("Editar", "Turnos")" data-token-url="@Url.Action("EditarToken", "Turnos", new { id = Model.Id })" data-max-dias-anticipacion="@maxDias" data-fecha-maxima="@fechaMaxStr" aria-labelledby="reprogramacion-title">
         @Html.AntiForgeryToken()
         <input type="hidden" name="Id" value="@Model.Id" />
         <input type="hidden" name="VersionEsperada" value="@Model.VersionEsperada" />
         <input type="hidden" name="FormIdentity" value="" />
         <label for="reprogramacion-fecha">Fecha (Buenos Aires)</label>
-        <input id="reprogramacion-fecha" name="Fecha" type="date" value="@inicio.ToString("yyyy-MM-dd")" required />
+        <input id="reprogramacion-fecha" name="Fecha" type="date" min="@hoyAr.ToString("yyyy-MM-dd")" max="@fechaMaxStr" value="@inicio.ToString("yyyy-MM-dd")" required />
         <label for="reprogramacion-hora">Hora (Buenos Aires)</label>
         <input id="reprogramacion-hora" name="Hora" type="time" value="@inicio.ToString("HH:mm")" required />
         <input id="reprogramacion-adelanto" name="AceptaAdelanto" type="checkbox" value="true" checked="@Model.AceptaAdelanto" />

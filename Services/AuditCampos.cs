@@ -53,7 +53,8 @@ public static class AuditCampos
         "CapacidadMaximaConcurrente", "SesionDuracionHoras", "SesionInactividadMinutos",
         "NombreLavadero", "Ubicacion", "HorariosOperacion", "ConsiderarEmpleadosActivos",
         "EmpleadosMaximosPorLavado", "TiempoNotificacionMinutos", "TiempoToleranciaMinutos", "IntervaloPreguntas",
-        "PorcentajeAlertaStock", "VigenciaCompraRecienteDias", "IntervaloInicioTurnosMinutos", "RespuestaOfertaAdelantoMinutos", "ToleranciaLlegadaTurnosMinutos", "MargenTiempoInicioTurnoMinutos"
+        "PorcentajeAlertaStock", "VigenciaCompraRecienteDias", "IntervaloInicioTurnosMinutos", "RespuestaOfertaAdelantoMinutos", "ToleranciaLlegadaTurnosMinutos", "MargenTiempoInicioTurnoMinutos",
+        "DiasMaximosAnticipacionTurno", "MargenDuracionMaximaLavadoMinutos"
     };
 
     /// <summary>Campos auditables de Proveedor.</summary>
@@ -219,7 +220,9 @@ public static class AuditCampos
             ["IntervaloInicioTurnosMinutos"] = c.IntervaloInicioTurnosMinutos.ToString(),
             ["RespuestaOfertaAdelantoMinutos"] = c.RespuestaOfertaAdelantoMinutos.ToString(),
             ["ToleranciaLlegadaTurnosMinutos"] = c.ToleranciaLlegadaTurnosMinutos.ToString(),
-            ["MargenTiempoInicioTurnoMinutos"] = c.MargenTiempoInicioTurnoMinutos.ToString()
+            ["MargenTiempoInicioTurnoMinutos"] = c.MargenTiempoInicioTurnoMinutos.ToString(),
+            ["DiasMaximosAnticipacionTurno"] = c.DiasMaximosAnticipacionTurno.ToString(),
+            ["MargenDuracionMaximaLavadoMinutos"] = c.MargenDuracionMaximaLavadoMinutos.ToString()
         };
     }
 

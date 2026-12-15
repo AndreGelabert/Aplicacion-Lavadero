@@ -145,9 +145,11 @@ internal sealed class TurnoService(FirestoreDb db)
             var openings = ObtenerAperturas(config, candidate.InicioUtc, out var gridAnchor);
             if (employees.Count == 0)
                 return new TurnoBookingResult(false, "No hay empleados activos en el lavadero para atender turnos.");
+            var ahoraCheckUtc = DateTime.UtcNow;
             var availability = TurnoAvailabilityPolicy.CheckAvailability(candidate.InicioUtc,
                 candidate.Vehiculos[0].Servicios.Select(s => s.TiempoEstimado), candidate.Vehiculos[0].CantidadEmpleadosRequeridos,
-                config.CapacidadMaximaConcurrente, employees.Count, openings, intervals, DateTime.UtcNow, gridAnchor, config.IntervaloInicioTurnosMinutos);
+                config.CapacidadMaximaConcurrente, employees.Count, openings, intervals, ahoraCheckUtc, gridAnchor, config.IntervaloInicioTurnosMinutos,
+                config.ObtenerLimiteSuperiorTurnoUtc(ahoraCheckUtc), config.ObtenerDiasMaximosAnticipacionTurnoEfectivos());
             if (!availability.IsAvailable)
                 return new TurnoBookingResult(false, availability.Message);
             var updates = new Dictionary<string, object?> { ["ClienteId"] = candidate.ClienteId, ["InicioUtc"] = candidate.InicioUtc,
@@ -464,9 +466,11 @@ internal sealed class TurnoService(FirestoreDb db)
                 throw new InvalidOperationException("Configuración inválida.");
             if (employees.Count == 0)
                 return (new TurnoBookingResult(false, "No hay empleados activos en el lavadero para atender turnos."), null);
+            var ahoraCheckUtc = DateTime.UtcNow;
             var availability = TurnoAvailabilityPolicy.CheckAvailability(candidate.InicioUtc,
                 candidate.Vehiculos[0].Servicios.Select(s => s.TiempoEstimado), candidate.Vehiculos[0].CantidadEmpleadosRequeridos,
-                config.CapacidadMaximaConcurrente, employees.Count, openings, intervals, DateTime.UtcNow, anchor, config.IntervaloInicioTurnosMinutos);
+                config.CapacidadMaximaConcurrente, employees.Count, openings, intervals, ahoraCheckUtc, anchor, config.IntervaloInicioTurnosMinutos,
+                config.ObtenerLimiteSuperiorTurnoUtc(ahoraCheckUtc), config.ObtenerDiasMaximosAnticipacionTurnoEfectivos());
             if (!availability.IsAvailable)
                 return (new TurnoBookingResult(false, availability.Message), null);
             return (new TurnoBookingResult(true), PreparedBooking.Create(tx, () =>

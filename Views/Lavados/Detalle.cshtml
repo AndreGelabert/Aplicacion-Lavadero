@@ -48,6 +48,15 @@
         </div>
 
         <!-- Contenido principal usando el partial -->
+        @if (config != null && config.LavadoExcedioDuracionMaxima(Model, DateTime.UtcNow, out var minTransDetalle, out var maxMinDetalle))
+        {
+            <div role="alert" class="mb-4 p-4 rounded-lg border border-red-300 bg-red-50 text-red-800 dark:bg-red-900/30 dark:border-red-700 dark:text-red-200">
+                <p class="text-sm font-semibold">Tiempo máximo de lavado excedido</p>
+                <p class="text-xs mt-1">
+                    Este lavado lleva @((int)Math.Floor(minTransDetalle)) min transcurridos y superó el límite máximo permitido de @maxMinDetalle min (estimado: @Model.TiempoEstimado min + margen: @config.ObtenerMargenDuracionMaximaLavadoEfectivo() min). Por favor, finalizá o cancelá los servicios pendientes.
+                </p>
+            </div>
+        }
         <div class="bg-white dark:bg-gray-800 rounded-lg shadow-md p-6">
             @await Html.PartialAsync("_LavadoDetail", Model)
         </div>
