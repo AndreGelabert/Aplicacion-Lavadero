@@ -36,7 +36,7 @@
         }
     }
 
-    function reloadTurnoTable(page, filterOptions = { silent: true }) {
+    function reloadTurnoTable(cursor = null, filterOptions = { silent: true }) {
         const filterForm = document.getElementById('filterForm');
         const params = new URLSearchParams();
 
@@ -47,7 +47,10 @@
         const currentSortBy = document.getElementById('current-sort-by')?.value || 'Fecha';
         const currentSortOrder = document.getElementById('current-sort-order')?.value || 'desc';
 
-        params.set('pageNumber', (page || 1).toString());
+        params.delete('pageNumber');
+        if (typeof cursor === 'string' && cursor.trim() !== '') {
+            params.set('cursor', cursor.trim());
+        }
         params.set('sortBy', currentSortBy);
         params.set('sortOrder', currentSortOrder);
 
@@ -106,7 +109,7 @@
         if (sortByInput) sortByInput.value = sortBy;
         if (sortOrderInput) sortOrderInput.value = newSortOrder;
 
-        reloadTurnoTable(1);
+        reloadTurnoTable(null);
     }
     window.sortTurnoTable = sortTurnoTable;
 
@@ -135,7 +138,7 @@
         hideFilterDropdown();
 
         notify('Filtros restablecidos.', 'info');
-        reloadTurnoTable(1);
+        reloadTurnoTable(null);
     }
     window.clearTurnoFilters = clearTurnoFilters;
 
@@ -172,7 +175,7 @@
             currentSearchTerm = (e?.target ? e.target.value : searchInput.value || '').trim();
             if (typeof setTimeout === 'function') {
                 searchTimeout = setTimeout(() => {
-                    reloadTurnoTable(1, { silent: true });
+                    reloadTurnoTable(null, { silent: true });
                 }, 400);
             }
         });
@@ -278,7 +281,7 @@
             }
 
             hideFilterDropdown();
-            reloadTurnoTable(1, { silent: false });
+            reloadTurnoTable(null, { silent: false });
         });
 
         form.dataset.submitSetup = 'true';
