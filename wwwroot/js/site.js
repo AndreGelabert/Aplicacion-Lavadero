@@ -175,6 +175,8 @@ const SiteModule = {
         dropdown.classList.remove('hidden');
         dropdown.style.visibility = 'hidden';
         dropdown.style.position = 'fixed';
+        dropdown.style.maxHeight = 'none';
+        dropdown.style.overflowY = '';
 
         const dropdownRect = dropdown.getBoundingClientRect();
         const dropdownWidth = dropdownRect.width;
@@ -206,6 +208,7 @@ const SiteModule = {
             top: top + 'px',
             zIndex: '1000',
             maxHeight,
+            overflowY: maxHeight === 'none' ? '' : 'auto',
             visibility: 'visible'
         });
 
