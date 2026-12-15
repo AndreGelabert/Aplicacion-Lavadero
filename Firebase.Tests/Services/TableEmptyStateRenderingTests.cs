@@ -47,12 +47,12 @@ public class TableEmptyStateRenderingTests
     [Fact]
     public async Task ExistingAuditConsumerRetainsRowsAndPaging()
     {
-        var model = new AuditoriaViewModel { CurrentPage = 2, TotalPages = 3, VisiblePages = new() { 1, 2, 3 },
+        var model = new AuditoriaViewModel { HasPrevious = true, HasNext = true, CursorAnterior = "prev-tok", CursorSiguiente = "next-tok",
             Registros = new() { new AuditLogConNombre { DocId = "row", TargetName = "<historical>", Timestamp = DateTime.UtcNow } } };
         var html = await Render("Auditoria", "_AuditoriaTable", model);
         Assert.Contains("data-audit-detail-id=\"row\"", html);
         Assert.Contains("&lt;historical&gt;", html);
-        Assert.Contains("reloadAuditoriaTable(3)", html);
+        Assert.Contains("reloadAuditoriaTable('next-tok')", html);
         Assert.DoesNotContain("data-table-empty-state", html);
     }
 

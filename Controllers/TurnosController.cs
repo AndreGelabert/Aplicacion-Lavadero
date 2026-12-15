@@ -9,7 +9,7 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
 {
     [HttpGet]
     [Permiso("Turnos.Consultar")]
-    public async Task<IActionResult> Index(DateTime? fechaDesde = null, DateTime? fechaHasta = null, decimal? precioDesde = null, decimal? precioHasta = null, string? sortBy = null, string? sortOrder = null, [FromQuery(Name = "filtroEstado")] List<string>? filtroEstado = null, int pageNumber = 1, int pageSize = 10)
+    public async Task<IActionResult> Index(DateTime? fechaDesde = null, DateTime? fechaHasta = null, decimal? precioDesde = null, decimal? precioHasta = null, string? sortBy = null, string? sortOrder = null, [FromQuery(Name = "filtroEstado")] List<string>? filtroEstado = null, int pageNumber = 1, int pageSize = 10, string? cursor = null)
     {
         if (!ModelState.IsValid ||
             (fechaDesde.HasValue && fechaHasta.HasValue && fechaDesde.Value.Date > fechaHasta.Value.Date) ||
@@ -43,51 +43,19 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
                 ViewBag.IntervaloInicioTurnosMinutos = config.IntervaloInicioTurnosMinutos;
             }
         }
-        var items = await consulta.Listar();
-        var zona = Firebase.Utils.TimeZoneHelper.ArgentinaZone;
-        var estadosValidos = (filtroEstado != null && filtroEstado.Count > 0)
-            ? filtroEstado
-            : new List<string> { "Pendiente", "EnProceso", "Completado", "Cancelado", "Ausente" };
-        var filtrados = items.Where(t =>
-        {
-            var fecha = TimeZoneInfo.ConvertTimeFromUtc(t.InicioUtc, zona).Date;
-            return (!fechaDesde.HasValue || fecha >= fechaDesde.Value.Date) &&
-                   (!fechaHasta.HasValue || fecha <= fechaHasta.Value.Date) &&
-                   (!precioDesde.HasValue || t.PrecioAcordado >= precioDesde.Value) &&
-                   (!precioHasta.HasValue || t.PrecioAcordado <= precioHasta.Value) &&
-                   (filtroEstado == null || filtroEstado.Count == 0 || filtroEstado.Contains(t.Estado));
-        });
-        bool desc = string.Equals(sortOrder, "desc", StringComparison.OrdinalIgnoreCase);
-        Func<TurnoConsultaViewModel, object>? clave = sortBy switch
-        {
-            "Cliente" => t => t.Cliente,
-            "Vehiculo" => t => string.Join(", ", t.Vehiculos.Select(v => v.Patente)),
-            "Fecha" => t => t.InicioUtc,
-            "Precio" => t => t.PrecioAcordado,
-            "Estado" => t => t.Estado,
-            _ => null
-        };
-        if (clave != null) filtrados = desc ? filtrados.OrderByDescending(clave) : filtrados.OrderBy(clave);
-        var listaFiltrada = filtrados.ToList();
-        pageSize = pageSize <= 0 ? 10 : pageSize;
-        int totalItems = listaFiltrada.Count;
-        int totalPages = Math.Max((int)Math.Ceiling(totalItems / (double)pageSize), 1);
-        int currentPage = Math.Clamp(pageNumber <= 0 ? 1 : pageNumber, 1, totalPages);
-        var paginados = listaFiltrada.Skip((currentPage - 1) * pageSize).Take(pageSize).ToList();
+        if (!Firebase.Utils.FirestoreDateCursor.TryDecode(cursor, out var decodedCursor, out var cursorError))
+            return BadRequest(cursorError);
 
-        ViewBag.FechaDesde = fechaDesde;
-        ViewBag.FechaHasta = fechaHasta;
-        ViewBag.PrecioDesde = precioDesde;
-        ViewBag.PrecioHasta = precioHasta;
-        ViewBag.FiltroEstado = estadosValidos;
-        ViewBag.SortBy = sortBy;
-        ViewBag.SortOrder = sortOrder;
-        ViewBag.CurrentPage = currentPage;
-        ViewBag.TotalPages = totalPages;
-        ViewBag.PageSize = pageSize;
-        ViewBag.TotalItems = totalItems;
-        ViewBag.VisiblePages = GetVisiblePages(currentPage, totalPages);
-        return View(paginados);
+        pageSize = pageSize <= 0 ? 10 : pageSize;
+        var page = await consulta.ListarPaginado(
+            filtroEstado, fechaDesde, fechaHasta, precioDesde, precioHasta, null, pageSize, sortBy, sortOrder, decodedCursor)
+            ?? Firebase.Utils.FirestoreDateCursor.SliceInMemory(
+                ITurnoConsultaService.FiltrarYOrdenar(
+                    await consulta.Listar(), filtroEstado, fechaDesde, fechaHasta, precioDesde, precioHasta, null, sortBy, sortOrder),
+                pageSize,
+                decodedCursor);
+        SetPaginationViewBag(page, filtroEstado, fechaDesde, fechaHasta, precioDesde, precioHasta, pageSize, sortBy, sortOrder);
+        return View(page.Items);
     }
 
     [HttpGet]
@@ -99,82 +67,51 @@ public class TurnosController(ITurnoConsultaService consulta) : Controller
         decimal? precioDesde,
         decimal? precioHasta,
         string? searchTerm,
-        int pageNumber = 1,
         int pageSize = 10,
         string? sortBy = null,
-        string? sortOrder = null)
+        string? sortOrder = null,
+        string? cursor = null)
     {
-        var items = await consulta.Listar();
-        var zona = Firebase.Utils.TimeZoneHelper.ArgentinaZone;
-        var estadosValidos = (filtroEstado != null && filtroEstado.Count > 0)
-            ? filtroEstado
-            : new List<string> { "Pendiente", "EnProceso", "Completado", "Cancelado", "Ausente" };
+        if (!Firebase.Utils.FirestoreDateCursor.TryDecode(cursor, out var decodedCursor, out var cursorError))
+            return BadRequest(cursorError);
 
-        var query = searchTerm?.Trim().ToLowerInvariant();
-
-        var filtrados = items.Where(t =>
-        {
-            var fecha = TimeZoneInfo.ConvertTimeFromUtc(t.InicioUtc, zona).Date;
-            var matchFecha = (!fechaDesde.HasValue || fecha >= fechaDesde.Value.Date) &&
-                             (!fechaHasta.HasValue || fecha <= fechaHasta.Value.Date);
-            var matchPrecio = (!precioDesde.HasValue || t.PrecioAcordado >= precioDesde.Value) &&
-                              (!precioHasta.HasValue || t.PrecioAcordado <= precioHasta.Value);
-            var matchEstado = filtroEstado == null || filtroEstado.Count == 0 || filtroEstado.Contains(t.Estado);
-
-            bool matchSearch = true;
-            if (!string.IsNullOrEmpty(query))
-            {
-                var cliente = t.Cliente?.ToLowerInvariant() ?? "";
-                var patentes = string.Join(" ", t.Vehiculos.Select(v => v.Patente)).ToLowerInvariant();
-                var estado = t.Estado?.ToLowerInvariant() ?? "";
-                var servicios = string.Join(" ", t.Vehiculos.SelectMany(v => v.Servicios.Select(s => s.Nombre))).ToLowerInvariant();
-                matchSearch = cliente.Contains(query) || patentes.Contains(query) || estado.Contains(query) || servicios.Contains(query);
-            }
-
-            return matchFecha && matchPrecio && matchEstado && matchSearch;
-        });
-
-        bool desc = string.Equals(sortOrder, "desc", StringComparison.OrdinalIgnoreCase);
-        Func<TurnoConsultaViewModel, object>? clave = sortBy switch
-        {
-            "Cliente" => t => t.Cliente,
-            "Vehiculo" => t => string.Join(", ", t.Vehiculos.Select(v => v.Patente)),
-            "Fecha" => t => t.InicioUtc,
-            "Precio" => t => t.PrecioAcordado,
-            "Estado" => t => t.Estado,
-            _ => null
-        };
-        if (clave != null) filtrados = desc ? filtrados.OrderByDescending(clave) : filtrados.OrderBy(clave);
-        else filtrados = filtrados.OrderByDescending(t => t.InicioUtc);
-
-        var listaFiltrada = filtrados.ToList();
         pageSize = pageSize <= 0 ? 10 : pageSize;
-        int totalItems = listaFiltrada.Count;
-        int totalPages = Math.Max((int)Math.Ceiling(totalItems / (double)pageSize), 1);
-        int currentPage = Math.Clamp(pageNumber <= 0 ? 1 : pageNumber, 1, totalPages);
-        var paginados = listaFiltrada.Skip((currentPage - 1) * pageSize).Take(pageSize).ToList();
+        var page = await consulta.ListarPaginado(
+            filtroEstado, fechaDesde, fechaHasta, precioDesde, precioHasta, searchTerm, pageSize, sortBy, sortOrder, decodedCursor)
+            ?? Firebase.Utils.FirestoreDateCursor.SliceInMemory(
+                ITurnoConsultaService.FiltrarYOrdenar(
+                    await consulta.Listar(), filtroEstado, fechaDesde, fechaHasta, precioDesde, precioHasta, searchTerm, sortBy, sortOrder),
+                pageSize,
+                decodedCursor);
+        SetPaginationViewBag(page, filtroEstado, fechaDesde, fechaHasta, precioDesde, precioHasta, pageSize, sortBy, sortOrder);
+        return PartialView("_TurnoTable", page.Items);
+    }
 
+    private void SetPaginationViewBag(
+        CursorPageResult<TurnoConsultaViewModel> page,
+        List<string>? filtroEstado,
+        DateTime? fechaDesde,
+        DateTime? fechaHasta,
+        decimal? precioDesde,
+        decimal? precioHasta,
+        int pageSize,
+        string? sortBy,
+        string? sortOrder)
+    {
         ViewBag.FechaDesde = fechaDesde;
         ViewBag.FechaHasta = fechaHasta;
         ViewBag.PrecioDesde = precioDesde;
         ViewBag.PrecioHasta = precioHasta;
-        ViewBag.FiltroEstado = estadosValidos;
+        ViewBag.FiltroEstado = (filtroEstado != null && filtroEstado.Count > 0)
+            ? filtroEstado
+            : new List<string> { "Pendiente", "EnProceso", "Completado", "Cancelado", "Ausente" };
         ViewBag.SortBy = sortBy;
         ViewBag.SortOrder = sortOrder;
-        ViewBag.CurrentPage = currentPage;
-        ViewBag.TotalPages = totalPages;
         ViewBag.PageSize = pageSize;
-        ViewBag.TotalItems = totalItems;
-        ViewBag.VisiblePages = GetVisiblePages(currentPage, totalPages);
-
-        return PartialView("_TurnoTable", paginados);
-    }
-
-    private static List<int> GetVisiblePages(int currentPage, int totalPages, int range = 2)
-    {
-        var start = Math.Max(1, currentPage - range);
-        var end = Math.Min(totalPages, currentPage + range);
-        return Enumerable.Range(start, end - start + 1).ToList();
+        ViewBag.CursorAnterior = page.CursorAnterior;
+        ViewBag.CursorSiguiente = page.CursorSiguiente;
+        ViewBag.HasPrevious = page.HasPrevious;
+        ViewBag.HasNext = page.HasNext;
     }
 
     [HttpGet]

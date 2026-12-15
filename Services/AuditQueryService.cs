@@ -1,4 +1,5 @@
 using Firebase.Models;
+using Firebase.Utils;
 
 namespace Firebase.Services;
 
@@ -50,11 +51,9 @@ public sealed class AuditQueryService
     }
     public async Task<AuditoriaViewModel> ObtenerPantalla(AuditoriaFilter filters)
     {
-        // Configurar ordenamiento por defecto
         filters.SortBy ??= "Timestamp";
         filters.SortOrder ??= "desc";
 
-        // Caso especial: ordenar por Objeto (TargetName) requiere resolver nombres primero y luego paginar
         if (string.Equals(filters.SortBy, "TargetName", StringComparison.OrdinalIgnoreCase))
         {
             var model = await ConsultarPorNombre(filters);
@@ -65,15 +64,15 @@ public sealed class AuditQueryService
             return model;
         }
 
-        // Flujo estándar (ordenamientos por campos del modelo base)
-        var (registros, currentPageStd, totalPagesStd, visiblePagesStd) = await ObtenerDatosAuditoria(
-            filters.FechaInicio, filters.FechaFin, filters.Acciones, filters.TiposObjetivo, filters.PageNumber, filters.PageSize, filters.SortBy, filters.SortOrder);
+        var cursor = DecodificarCursor(filters.Cursor);
+        var page = await _auditService.ObtenerRegistrosPorCursor(
+            filters.FechaInicio, filters.FechaFin, filters.Acciones, filters.TiposObjetivo,
+            filters.PageSize, filters.SortBy, filters.SortOrder, cursor);
 
-        var registrosConNombresStd = await MapearNombresUsuarios(registros);
-
+        var registrosConNombresStd = await MapearNombresUsuarios(page.Items);
         var (accionesUnicasStd, tiposObjetivoUnicosStd) = await CargarListasFiltros();
 
-        return CrearModelo(filters, registrosConNombresStd, currentPageStd, totalPagesStd, visiblePagesStd, accionesUnicasStd, tiposObjetivoUnicosStd);
+        return CrearModelo(filters, registrosConNombresStd, page.CursorAnterior, page.CursorSiguiente, page.HasPrevious, page.HasNext, accionesUnicasStd, tiposObjetivoUnicosStd);
     }
 
     public async Task<AuditoriaViewModel> ObtenerTabla(AuditoriaFilter filters)
@@ -81,22 +80,18 @@ public sealed class AuditQueryService
         filters.SortBy ??= "Timestamp";
         filters.SortOrder ??= "desc";
 
-        // Caso especial: ordenar por TargetName requiere resolver nombres y paginar aquí
         if (string.Equals(filters.SortBy, "TargetName", StringComparison.OrdinalIgnoreCase))
         {
             return await ConsultarPorNombre(filters);
         }
 
-        // Flujo estándar (servicio ya pagina y ordena por campos base)
-        var registros = await _auditService.ObtenerRegistros(
-            filters.FechaInicio, filters.FechaFin, filters.Acciones, filters.TiposObjetivo, filters.PageNumber, filters.PageSize, filters.SortBy, filters.SortOrder);
+        var cursor = DecodificarCursor(filters.Cursor);
+        var page = await _auditService.ObtenerRegistrosPorCursor(
+            filters.FechaInicio, filters.FechaFin, filters.Acciones, filters.TiposObjetivo,
+            filters.PageSize, filters.SortBy, filters.SortOrder, cursor);
 
-        var registrosConNombres = await MapearNombresUsuarios(registros);
-
-        var totalPagesStd = await _auditService.ObtenerTotalPaginas(filters.FechaInicio, filters.FechaFin, filters.Acciones, filters.TiposObjetivo, filters.PageSize);
-        totalPagesStd = Math.Max(totalPagesStd, 1);
-
-        return CrearModelo(filters, registrosConNombres, filters.PageNumber, totalPagesStd, GetVisiblePages(filters.PageNumber, totalPagesStd));
+        var registrosConNombres = await MapearNombresUsuarios(page.Items);
+        return CrearModelo(filters, registrosConNombres, page.CursorAnterior, page.CursorSiguiente, page.HasPrevious, page.HasNext);
     }
 
     /// <summary>
@@ -159,8 +154,6 @@ public sealed class AuditQueryService
             .Select(g => g.First())
             .ToList();
 
-        var totalRegistros = unificados.Count;
-
         // Orden especial por TargetName (requiere resolver nombres antes de ordenar/paginar)
         if (string.Equals(filters.SortBy, "TargetName", StringComparison.OrdinalIgnoreCase))
         {
@@ -168,19 +161,14 @@ public sealed class AuditQueryService
         }
 
         // Flujo estándar: ordenar/paginar con el modelo base
+        var cursor = DecodificarCursor(filters.Cursor);
         var ordenados = OrdenarRegistros(unificados, filters.SortBy, filters.SortOrder);
-        var pagina = ordenados
-            .Skip((filters.PageNumber - 1) * filters.PageSize)
-            .Take(filters.PageSize)
-            .ToList();
+        var page = FirestoreDateCursor.SliceInMemory(ordenados, filters.PageSize, cursor);
 
         // 5) Mapear nombres para la vista
-        var registrosConNombres = await MapearNombresUsuarios(pagina);
+        var registrosConNombres = await MapearNombresUsuarios(page.Items);
 
-        // 6) Paginación
-        var totalPages = Math.Max((int)Math.Ceiling(totalRegistros / (double)filters.PageSize), 1);
-
-        return CrearModelo(filters, registrosConNombres, filters.PageNumber, totalPages, GetVisiblePages(filters.PageNumber, totalPages));
+        return CrearModelo(filters, registrosConNombres, page.CursorAnterior, page.CursorSiguiente, page.HasPrevious, page.HasNext);
     }
 
     /// <summary>
@@ -406,23 +394,29 @@ public sealed class AuditQueryService
     private async Task<AuditoriaViewModel> PaginarPorNombre(AuditoriaFilter filters, List<AuditLog> registros)
     {
         var conNombres = await MapearNombresUsuarios(registros);
-        var totalPages = Math.Max((int)Math.Ceiling(registros.Count / (double)filters.PageSize), 1);
-        var currentPage = Math.Clamp(filters.PageNumber, 1, totalPages);
-        var pagina = OrdenarRegistrosConNombre(conNombres, filters.SortBy, filters.SortOrder)
-            .Skip((currentPage - 1) * filters.PageSize).Take(filters.PageSize).ToList();
-        return CrearModelo(filters, pagina, currentPage, totalPages, GetVisiblePages(currentPage, totalPages));
+        var ordenados = OrdenarRegistrosConNombre(conNombres, filters.SortBy, filters.SortOrder);
+        var page = FirestoreDateCursor.SliceInMemory(ordenados, filters.PageSize, DecodificarCursor(filters.Cursor));
+        return CrearModelo(filters, page.Items, page.CursorAnterior, page.CursorSiguiente, page.HasPrevious, page.HasNext);
+    }
+
+    private static FirestoreDateCursor? DecodificarCursor(string? token)
+    {
+        if (!FirestoreDateCursor.TryDecode(token, out var cursor, out var error))
+            throw new ArgumentException(error ?? "Cursor inválido.", nameof(token));
+        return cursor;
     }
 
     private static AuditoriaViewModel CrearModelo(
         AuditoriaFilter filters, List<AuditLogConNombre> registros,
-        int currentPage, int totalPages, List<int> visiblePages,
+        string? cursorAnterior, string? cursorSiguiente, bool hasPrevious, bool hasNext,
         List<string>? acciones = null, List<string>? tiposObjetivo = null) => new()
     {
         Filters = filters,
         Registros = registros,
-        CurrentPage = currentPage,
-        TotalPages = totalPages,
-        VisiblePages = visiblePages,
+        CursorAnterior = cursorAnterior,
+        CursorSiguiente = cursorSiguiente,
+        HasPrevious = hasPrevious,
+        HasNext = hasNext,
         TodasLasAcciones = acciones ?? new(),
         TodosLosTiposObjetivo = tiposObjetivo ?? new()
     };

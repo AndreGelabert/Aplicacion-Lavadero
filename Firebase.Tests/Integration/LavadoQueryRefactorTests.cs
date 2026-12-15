@@ -49,18 +49,26 @@ public class LavadoQueryRefactorTests
         {
             var controller = Controller();
             List<string>? states = emptyStates ? new() : null;
+            var page1Result = search
+                ? await controller.SearchPartial("ABC", states, null, null, null, null, null, null, null, null, 1, 1)
+                : await controller.TablePartial(states, null, null, null, null, null, null, null, null, 1, 1);
+            var page1Partial = Assert.IsType<PartialViewResult>(page1Result);
+            Assert.Equal("c", Assert.Single(Assert.IsType<List<Lavado>>(page1Partial.Model)).Id);
+            Assert.False(controller.ViewData["HasPrevious"] as bool? == true);
+            Assert.True(controller.ViewData["HasNext"] as bool? == true);
+            var nextCursor = Assert.IsType<string>(controller.ViewData["CursorSiguiente"]);
+
             var result = search
-                ? await controller.SearchPartial("ABC", states, null, null, null, null, null, null, null, null, 2, 1)
-                : await controller.TablePartial(states, null, null, null, null, null, null, null, null, 2, 1);
+                ? await controller.SearchPartial("ABC", states, null, null, null, null, null, null, null, null, 1, 1, cursor: nextCursor)
+                : await controller.TablePartial(states, null, null, null, null, null, null, null, null, 1, 1, cursor: nextCursor);
             var partial = Assert.IsType<PartialViewResult>(result);
             Assert.Equal("_LavadoTable", partial.ViewName);
             var row = Assert.Single(Assert.IsType<List<Lavado>>(partial.Model));
             Assert.Equal("b", row.Id);
             Assert.Equal("ABC123", row.VehiculoPatente);
             var data = controller.ViewData;
-            Assert.Equal(2, data["CurrentPage"]);
-            Assert.Equal(3, data["TotalPages"]);
-            Assert.Equal(new[] { 1, 2, 3 }, Assert.IsType<List<int>>(data["VisiblePages"]));
+            Assert.True(data["HasPrevious"] as bool? == true);
+            Assert.True(data["HasNext"] as bool? == true);
             Assert.Equal(new[] { "Pendiente", "EnProceso", "Realizado", "RealizadoParcialmente", "Cancelado" }, Assert.IsType<List<string>>(data["Estados"]));
             Assert.Equal("FechaCreacion", data["SortBy"]);
             Assert.Equal("desc", data["SortOrder"]);
@@ -75,7 +83,6 @@ public class LavadoQueryRefactorTests
         }
 
         foreach (var search in new[] { true, false })
-        foreach (var page in new[] { 1, 2 })
         {
             var controller = Controller();
             var states = new List<string> { "EnProceso" };
@@ -83,16 +90,15 @@ public class LavadoQueryRefactorTests
             var pickups = new List<string> { "Pendiente" };
             var from = date.AddDays(2); var to = date.AddDays(2);
             var result = search
-                ? await controller.SearchPartial("ABC", states, "client", "vehicle", from, to, 90, 110, payments, pickups, page, 1, "Precio", "asc")
-                : await controller.TablePartial(states, "client", "vehicle", from, to, 90, 110, payments, pickups, page, 1, "Precio", "asc");
+                ? await controller.SearchPartial("ABC", states, "client", "vehicle", from, to, 90, 110, payments, pickups, 1, 1, "Precio", "asc")
+                : await controller.TablePartial(states, "client", "vehicle", from, to, 90, 110, payments, pickups, 1, 1, "Precio", "asc");
             var partial = Assert.IsType<PartialViewResult>(result);
             Assert.Equal("_LavadoTable", partial.ViewName);
             var rows = Assert.IsType<List<Lavado>>(partial.Model);
-            Assert.Equal(page == 1 ? new[] { "b" } : Array.Empty<string>(), rows.Select(x => x.Id));
+            Assert.Equal(new[] { "b" }, rows.Select(x => x.Id));
             var data = controller.ViewData;
-            Assert.Equal(page, data["CurrentPage"]);
-            Assert.Equal(1, data["TotalPages"]);
-            Assert.Equal(new[] { 1 }, Assert.IsType<List<int>>(data["VisiblePages"]));
+            Assert.False(data["HasPrevious"] as bool? == true);
+            Assert.False(data["HasNext"] as bool? == true);
             Assert.Equal(states, Assert.IsType<List<string>>(data["Estados"]));
             Assert.Equal("client", data["ClienteId"]); Assert.Equal("vehicle", data["VehiculoId"]);
             Assert.Equal(from, data["FechaDesde"]); Assert.Equal(to, data["FechaHasta"]);
@@ -112,9 +118,8 @@ public class LavadoQueryRefactorTests
                 ? await controller.SearchPartial("missing", null, null, null, null, null, null, null, null, null)
                 : await controller.TablePartial(null, "missing", null, null, null, null, null, null, null);
             Assert.Empty(Assert.IsType<List<Lavado>>(Assert.IsType<PartialViewResult>(result).Model));
-            Assert.Equal(1, controller.ViewData["CurrentPage"]);
-            Assert.Equal(1, controller.ViewData["TotalPages"]);
-            Assert.Equal(new[] { 1 }, Assert.IsType<List<int>>(controller.ViewData["VisiblePages"]));
+            Assert.False(controller.ViewData["HasPrevious"] as bool? == true);
+            Assert.False(controller.ViewData["HasNext"] as bool? == true);
         }
     }
 }

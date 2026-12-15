@@ -12,6 +12,7 @@ public sealed class AuditoriaFilter
     public string? SortBy { get; set; }
     public string? SortOrder { get; set; }
     public string? SearchTerm { get; set; }
+    public string? Cursor { get; set; }
 }
 
 /// <summary>Explicit screen data; no MVC or Firestore dependency.</summary>
@@ -22,6 +23,10 @@ public sealed class AuditoriaViewModel
     public int CurrentPage { get; set; }
     public int TotalPages { get; set; }
     public List<int> VisiblePages { get; set; } = new();
+    public string? CursorAnterior { get; set; }
+    public string? CursorSiguiente { get; set; }
+    public bool HasPrevious { get; set; }
+    public bool HasNext { get; set; }
     public List<string> TodasLasAcciones { get; set; } = new();
     public List<string> TodosLosTiposObjetivo { get; set; } = new();
 }

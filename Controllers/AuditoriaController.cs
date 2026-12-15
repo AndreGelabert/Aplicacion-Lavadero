@@ -20,23 +20,35 @@ public class AuditoriaController : Controller
     [HttpGet]
     [Permiso("Auditoria.Consultar")]
     public async Task<IActionResult> Index([FromQuery] AuditoriaFilter filters)
-        => RangoFechasInvertido(filters)
-            ? BadRequest("La fecha Desde no puede ser posterior a la fecha Hasta.")
-            : View(await _queries.ObtenerPantalla(filters));
+    {
+        if (RangoFechasInvertido(filters))
+            return BadRequest("La fecha Desde no puede ser posterior a la fecha Hasta.");
+        if (!Firebase.Utils.FirestoreDateCursor.TryDecode(filters.Cursor, out _, out var cursorError))
+            return BadRequest(cursorError);
+        return View(await _queries.ObtenerPantalla(filters));
+    }
 
     [HttpGet]
     [Permiso("Auditoria.Consultar")]
     public async Task<IActionResult> TablePartial([FromQuery] AuditoriaFilter filters)
-        => RangoFechasInvertido(filters)
-            ? BadRequest("La fecha Desde no puede ser posterior a la fecha Hasta.")
-            : PartialView("_AuditoriaTable", await _queries.ObtenerTabla(filters));
+    {
+        if (RangoFechasInvertido(filters))
+            return BadRequest("La fecha Desde no puede ser posterior a la fecha Hasta.");
+        if (!Firebase.Utils.FirestoreDateCursor.TryDecode(filters.Cursor, out _, out var cursorError))
+            return BadRequest(cursorError);
+        return PartialView("_AuditoriaTable", await _queries.ObtenerTabla(filters));
+    }
 
     [HttpGet]
     [Permiso("Auditoria.Consultar")]
     public async Task<IActionResult> SearchPartial([FromQuery] AuditoriaFilter filters)
-        => RangoFechasInvertido(filters)
-            ? BadRequest("La fecha Desde no puede ser posterior a la fecha Hasta.")
-            : PartialView("_AuditoriaTable", await _queries.Buscar(filters));
+    {
+        if (RangoFechasInvertido(filters))
+            return BadRequest("La fecha Desde no puede ser posterior a la fecha Hasta.");
+        if (!Firebase.Utils.FirestoreDateCursor.TryDecode(filters.Cursor, out _, out var cursorError))
+            return BadRequest(cursorError);
+        return PartialView("_AuditoriaTable", await _queries.Buscar(filters));
+    }
 
     private static bool RangoFechasInvertido(AuditoriaFilter filters)
         => filters.FechaInicio.HasValue && filters.FechaFin.HasValue

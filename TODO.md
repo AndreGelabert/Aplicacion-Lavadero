@@ -1,12 +1,12 @@
 # Mejoras futuras del sistema
 
-Este archivo conserva mejoras de la integración del bot de WhatsApp y del mantenimiento técnico del sistema. `WA-01`, `WA-02`, `SEC-01`, `AUTH-01` y `AUTH-02` ya quedaron completados; `PAG-01` (con análisis preliminar entregado) y `WA-03` permanecen pospuestos. El WhatsApp actual funciona según la comprobación del usuario; los pendientes restantes no representan un incidente operativo.
+Este archivo conserva mejoras de la integración del bot de WhatsApp y del mantenimiento técnico del sistema. `WA-01`, `WA-02`, `SEC-01`, `AUTH-01`, `AUTH-02` y `PAG-01` ya quedaron completados; `WA-03` permanece pospuesto. El WhatsApp actual funciona según la comprobación del usuario; los pendientes restantes no representan un incidente operativo.
 
 ## Estado de la iteración actual
 
 - **WA-01: completado** en la rama `feature/todo-whatsapp-reliability`. `WhatsAppWebhookController` valida firma HMAC y persiste lotes en `whatsapp_inbox_scoped` antes de responder HTTP 200 (HTTP 500 si falla el guardado); `WhatsAppDurableHost` y `WhatsAppDurableWorker` procesan mensajes fuera de la petición con leases, recuperación tras expiración, cuarentena de corruptos/agotados, orden FIFO por conversación y diagnóstico sin PII.
 - **WA-02: completado** en la rama `feature/todo-whatsapp-reliability`. Todas las rutas activas (registro inicial/asociado, edición de cliente/preferencias, vehículos, rotación de clave, desvinculación, cancelación, ofertas y reservas) operan mediante consumidores transaccionales atómicos (`WhatsAppFlowService.DurableDispatch` + parciales) y envío diferido mediante outbox tipada (`WhatsAppOutboxDispatcher` y `WhatsAppInteractiveOutboxDispatcher`), con resolución administrativa auditada (`WhatsAppOutboxResolutionController`) y política de retención documentada (**7 días contenido / 90 días marcadores**, sin purga automática). **Límite explícito:** una transacción local de Firestore no abarca la API de Meta y la outbox **no garantiza entrega exactamente una vez**; verificado con emuladores y HTTP simulado, sin Meta/Firebase reales ni despliegue.
-- **PAG-01: análisis preliminar entregado** en [el documento comparativo](Documentacion/Analisis-Paginacion-Cursores.md). Incluye consultas, índices candidatos, costos simbólicos y recomendación de navegación; no contiene mediciones ni ensayos concurrentes. La decisión final de navegación y cualquier migración siguen pendientes de una especificación y autorización independientes.
+- **PAG-01: completado** en la rama `feature/pag-01-cursor-pagination` (`5bb459d`, `2426d38`, `96196d6`, `6dd94a5`). Implementada la paginación por cursores Firestore `(fechaUtc, DocumentId)` con navegación relativa `← Anterior` / `Siguiente →` (sin texto de total ni `Count()`) en **Turnos**, **Auditoría** y **Lavados** mediante `Utils/FirestoreDateCursor.cs` y `Models/CursorPageResult.cs`, preservando los métodos legacy y sin afectar estadísticas (`EstadisticasPanel.cs` / `InformesService.cs`). Índices candidatos declarados en `firestore.indexes.json` (pendientes de deploy en Firebase antes de usar filtros combinados en producción). Análisis previo en [el documento comparativo](Documentacion/Analisis-Paginacion-Cursores.md).
 - Evidencia y límites por unidad: [documento de trabajo](odd/tasks/todo-whatsapp-reliability.md) y [guía operativa](Documentacion/WhatsApp-Resolucion-Respuestas.md). No se desplegó ni se enviaron mensajes reales a clientes.
 
 ## Resumen de cierre de iteración
@@ -126,7 +126,7 @@ Preservar la migración, los roles y la auditoría existentes; investigar por se
 - Se verifica la prioridad de fuentes, el fallback a credenciales predeterminadas y el bypass de emuladores sin autenticar contra servicios reales.
 - La corrección recibe verificación independiente por afectar la carga de credenciales; cualquier revisión RDD aplicable se limita a su propia unidad de cambio.
 
-## [ ] PAG-01 — Análisis de paginación por cursores en Auditoría, Lavados y diseño para Turnos
+## [x] PAG-01 — Paginación por cursores en Turnos, Auditoría y Lavados
 
 **Prioridad:** pospuesta para evaluación tras concluir el módulo actual; constituye una tarea de análisis y diseño preliminar que **no autoriza la implementación ni migración futura automática**.
 

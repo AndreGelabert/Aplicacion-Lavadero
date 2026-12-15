@@ -31,34 +31,34 @@ public class AuditQueryRefactorTests
         var index = Assert.IsType<ViewResult>(await controller.Index(new AuditoriaFilter { PageSize = 2, SortBy = "TargetName", SortOrder = "asc" }));
         Assert.Equal(new[] { "a", "m" }, Rows(index).Select(r => r.DocId));
         Assert.All(Rows(index), r => Assert.Equal("actor@example.invalid", r.UserName));
-        Assert.Equal(1, Page(index, "CurrentPage"));
-        Assert.Equal(2, Page(index, "TotalPages"));
-        var partial = Assert.IsType<PartialViewResult>(await controller.TablePartial(new AuditoriaFilter { PageNumber = 2, PageSize = 2, SortBy = "TargetName", SortOrder = "asc" }));
+        var indexVm = Assert.IsType<AuditoriaViewModel>(index.Model);
+        Assert.False(indexVm.HasPrevious);
+        Assert.True(indexVm.HasNext);
+        Assert.False(string.IsNullOrWhiteSpace(indexVm.CursorSiguiente));
+        var partial = Assert.IsType<PartialViewResult>(await controller.TablePartial(new AuditoriaFilter { Cursor = indexVm.CursorSiguiente, PageSize = 2, SortBy = "TargetName", SortOrder = "asc" }));
         Assert.Equal("_AuditoriaTable", partial.ViewName);
         Assert.Equal("z", Assert.Single(Rows(partial)).DocId);
-        Assert.Equal(2, Page(partial, "CurrentPage"));
+        var partialVm = Assert.IsType<AuditoriaViewModel>(partial.Model);
+        Assert.True(partialVm.HasPrevious);
+        Assert.False(partialVm.HasNext);
 
         var search = Assert.IsType<PartialViewResult>(await controller.SearchPartial(new AuditoriaFilter { SearchTerm = "arbol", PageSize = 2 }));
         var found = Assert.Single(Rows(search));
         Assert.Equal("a", found.DocId);
         Assert.Equal("Árbol", found.TargetName);
         Assert.Equal("Anterior", found.Antes["Nombre"]);
-        Assert.Equal(1, Page(search, "TotalPages"));
+        Assert.False(Assert.IsType<AuditoriaViewModel>(search.Model).HasNext);
 
         var directSearch = await query.Buscar(new AuditoriaFilter { SearchTerm = "arbol", PageSize = 2 });
         var directFound = Assert.Single(directSearch.Registros);
         Assert.Equal("a", directFound.DocId);
         Assert.Equal("Árbol", directFound.TargetName);
         Assert.Equal("Anterior", directFound.Antes["Nombre"]);
-        Assert.Equal(1, directSearch.TotalPages);
+        Assert.False(directSearch.HasNext);
 
-        // Index clamps displayed metadata after fetching; TablePartial retains the requested page.
-        var outside = Assert.IsType<ViewResult>(await controller.Index(new AuditoriaFilter { PageNumber = 3, PageSize = 2 }));
-        Assert.Empty(Rows(outside));
-        Assert.Equal(2, Page(outside, "CurrentPage"));
-        var outsidePartial = Assert.IsType<PartialViewResult>(await controller.TablePartial(new AuditoriaFilter { PageNumber = 3, PageSize = 2 }));
-        Assert.Empty(Rows(outsidePartial));
-        Assert.Equal(3, Page(outsidePartial, "CurrentPage"));
+        // Navigating back from page 2 via CursorAnterior returns page 1.
+        var back = Assert.IsType<PartialViewResult>(await controller.TablePartial(new AuditoriaFilter { Cursor = partialVm.CursorAnterior, PageSize = 2, SortBy = "TargetName", SortOrder = "asc" }));
+        Assert.Equal(new[] { "a", "m" }, Rows(back).Select(r => r.DocId));
         Assert.Equal(3, (await db.Collection("registros_auditoria").GetSnapshotAsync()).Count);
     }
 
@@ -87,7 +87,7 @@ public class AuditQueryRefactorTests
         var row = Assert.Single(Rows(result));
         Assert.Contains(row.DocId, new[] { "one", "two" });
         Assert.Equal("José Inactivo", row.UserName);
-        Assert.Equal(1, Page(result, "TotalPages"));
+        Assert.False(Assert.IsType<AuditoriaViewModel>(result.Model).HasNext);
         Assert.Equal(2, (await db.Collection("registros_auditoria").GetSnapshotAsync()).Count);
     }
 
@@ -128,10 +128,14 @@ public class AuditQueryRefactorTests
 
         var first = Assert.IsType<PartialViewResult>(await controller.TablePartial(new AuditoriaFilter { SortBy = "TargetName", SortOrder = "asc", PageSize = 1 }));
         Assert.Equal("live", Assert.Single(Rows(first)).DocId);
-        Assert.Equal(3, Page(first, "TotalPages"));
-        var outside = Assert.IsType<PartialViewResult>(await controller.TablePartial(new AuditoriaFilter { SortBy = "TargetName", SortOrder = "asc", PageNumber = 9, PageSize = 1 }));
-        Assert.Equal("missing", Assert.Single(Rows(outside)).DocId);
-        Assert.Equal(3, Page(outside, "CurrentPage"));
+        var firstVm = Assert.IsType<AuditoriaViewModel>(first.Model);
+        Assert.True(firstVm.HasNext);
+        var second = Assert.IsType<PartialViewResult>(await controller.TablePartial(new AuditoriaFilter { SortBy = "TargetName", SortOrder = "asc", Cursor = firstVm.CursorSiguiente, PageSize = 1 }));
+        var secondVm = Assert.IsType<AuditoriaViewModel>(second.Model);
+        Assert.Equal("historical", Assert.Single(Rows(second)).DocId);
+        var third = Assert.IsType<PartialViewResult>(await controller.TablePartial(new AuditoriaFilter { SortBy = "TargetName", SortOrder = "asc", Cursor = secondVm.CursorSiguiente, PageSize = 1 }));
+        Assert.Equal("missing", Assert.Single(Rows(third)).DocId);
+        Assert.False(Assert.IsType<AuditoriaViewModel>(third.Model).HasNext);
     }
 
     [LocalFirestoreFact]
