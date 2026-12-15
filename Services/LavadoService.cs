@@ -1654,6 +1654,93 @@ namespace Firebase.Services
             return lavados.Count;
         }
 
+        public async Task<CursorPageResult<Lavado>> ObtenerLavadosPorCursor(
+            List<string>? estados = null,
+            string? clienteId = null,
+            string? vehiculoId = null,
+            DateTime? fechaDesde = null,
+            DateTime? fechaHasta = null,
+            decimal? precioDesde = null,
+            decimal? precioHasta = null,
+            List<string>? estadosPago = null,
+            List<string>? estadosRetiro = null,
+            int pageSize = 10,
+            string? sortBy = null,
+            string? sortOrder = null,
+            string? searchTerm = null,
+            Firebase.Utils.FirestoreDateCursor? cursor = null)
+        {
+            pageSize = pageSize > 0 ? pageSize : 10;
+            sortBy ??= ORDEN_DEFECTO;
+            sortOrder ??= DIRECCION_DEFECTO;
+
+            var estadosNormalizados = estados?.Where(e => !string.IsNullOrWhiteSpace(e)).Distinct().ToList() ?? new List<string>();
+            bool todosEstados = estadosNormalizados.Count >= 5
+                && new[] { "Pendiente", "EnProceso", "Realizado", "RealizadoParcialmente", "Cancelado" }.All(estadosNormalizados.Contains);
+            var estadosQuery = todosEstados ? new List<string>() : estadosNormalizados;
+
+            bool tieneEstado = estadosQuery.Count > 0;
+            bool tieneCliente = !string.IsNullOrWhiteSpace(clienteId);
+            bool tieneVehiculo = !string.IsNullOrWhiteSpace(vehiculoId);
+            int filtrosPrimarios = (tieneEstado ? 1 : 0) + (tieneCliente ? 1 : 0) + (tieneVehiculo ? 1 : 0);
+
+            bool ordenFecha = string.IsNullOrWhiteSpace(sortBy) || string.Equals(sortBy, "FechaCreacion", StringComparison.OrdinalIgnoreCase);
+            bool sinFiltrosMemoria = string.IsNullOrWhiteSpace(searchTerm)
+                && !precioDesde.HasValue
+                && !precioHasta.HasValue
+                && (estadosPago == null || estadosPago.Count == 0)
+                && (estadosRetiro == null || estadosRetiro.Count == 0);
+
+            if (ordenFecha && sinFiltrosMemoria && filtrosPrimarios <= 1 && estadosQuery.Count <= 10)
+            {
+                Query query = _firestore.Collection(COLLECTION_NAME);
+                if (estadosQuery.Count == 1)
+                    query = query.WhereEqualTo("Estado", estadosQuery[0]);
+                else if (estadosQuery.Count > 1)
+                    query = query.WhereIn("Estado", estadosQuery);
+                else if (tieneCliente)
+                    query = query.WhereEqualTo("ClienteId", clienteId!);
+                else if (tieneVehiculo)
+                    query = query.WhereEqualTo("VehiculoId", vehiculoId!);
+
+                if (fechaDesde.HasValue)
+                {
+                    var desdeUtc = fechaDesde.Value.Kind == DateTimeKind.Utc
+                        ? fechaDesde.Value.Date
+                        : TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(fechaDesde.Value.Date, DateTimeKind.Unspecified), Firebase.Utils.TimeZoneHelper.ArgentinaZone);
+                    query = query.WhereGreaterThanOrEqualTo("FechaCreacion", desdeUtc);
+                }
+
+                if (fechaHasta.HasValue)
+                {
+                    var hastaExclusivoUtc = fechaHasta.Value.Kind == DateTimeKind.Utc
+                        ? fechaHasta.Value.Date.AddDays(1)
+                        : TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(fechaHasta.Value.Date.AddDays(1), DateTimeKind.Unspecified), Firebase.Utils.TimeZoneHelper.ArgentinaZone);
+                    query = query.WhereLessThan("FechaCreacion", hastaExclusivoUtc);
+                }
+
+                bool asc = string.Equals(sortOrder, "asc", StringComparison.OrdinalIgnoreCase);
+                return await Firebase.Utils.FirestoreDateCursor.ExecuteFirestorePageAsync(
+                    query,
+                    "FechaCreacion",
+                    asc,
+                    pageSize,
+                    cursor,
+                    d => d.GetValue<Timestamp>("FechaCreacion").ToDateTime(),
+                    docs => Task.FromResult(docs.Select(MapearDocumentoALavado).ToList()));
+            }
+
+            var filtrados = await ObtenerLavadosFiltrados(
+                estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, sortBy, sortOrder);
+            if (!string.IsNullOrWhiteSpace(searchTerm))
+            {
+                filtrados = AplicarBusqueda(filtrados, searchTerm);
+                filtrados = AplicarOrdenamiento(filtrados, sortBy, sortOrder);
+            }
+
+            return Firebase.Utils.FirestoreDateCursor.SliceInMemory(filtrados, pageSize, cursor);
+        }
+
         private static List<Lavado> AplicarBusqueda(List<Lavado> baseFiltrada, string searchTerm)
         {
             var term = searchTerm?.Trim() ?? string.Empty;

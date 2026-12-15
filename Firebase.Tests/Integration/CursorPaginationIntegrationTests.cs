@@ -6,6 +6,8 @@ using Firebase.Utils;
 using Google.Api.Gax;
 using Google.Cloud.Firestore;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace Firebase.Tests.Integration;
@@ -164,6 +166,83 @@ public sealed class CursorPaginationIntegrationTests
         Assert.True(filtered.HasNext);
 
         var invalid = await controller.TablePartial(new AuditoriaFilter { Cursor = "invalid-token" });
+        Assert.IsType<BadRequestObjectResult>(invalid);
+    }
+
+    [LocalFirestoreFact]
+    public async Task Lavados_ObtenerLavadosPorCursor_PagesForwardBackwardAndRejectsInvalidCursor()
+    {
+        var db = Db();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var servicios = new ServicioService(db);
+        var packages = new PaqueteServicioService(db, servicios, cache);
+        var staff = new PersonalService(db);
+        var config = new ConfiguracionService(db, cache);
+        var lavados = new LavadoService(db, servicios, packages, staff, config);
+
+        var baseUtc = new DateTime(2026, 6, 3, 14, 0, 0, DateTimeKind.Utc);
+        var rows = new[]
+        {
+            ("l1", baseUtc.AddHours(1), "Pendiente"),
+            ("l2", baseUtc.AddHours(1), "Pendiente"), // tie on FechaCreacion
+            ("l3", baseUtc.AddDays(1), "Realizado"),
+            ("l4", baseUtc.AddDays(2), "Pendiente")
+        };
+
+        foreach (var (id, fecha, estado) in rows)
+        {
+            await lavados.ActualizarLavado(new Lavado
+            {
+                Id = id,
+                Estado = estado,
+                ClienteId = "c1",
+                ClienteNombre = "Ana Perez",
+                VehiculoId = "v1",
+                VehiculoPatente = "AA111BB",
+                Precio = 500m,
+                Servicios = new() { new ServicioEnLavado { ServicioId = "s1", Estado = "Pendiente" } },
+                FechaCreacion = fecha,
+                EstadoRetiro = "Pendiente",
+                Pago = new PagoLavado { Estado = "Pendiente" }
+            });
+        }
+
+        var p1 = await lavados.ObtenerLavadosPorCursor(pageSize: 2, sortBy: "FechaCreacion", sortOrder: "desc");
+        Assert.Equal(new[] { "l4", "l3" }, p1.Items.Select(x => x.Id).ToArray());
+        Assert.False(p1.HasPrevious);
+        Assert.True(p1.HasNext);
+
+        Assert.True(FirestoreDateCursor.TryDecode(p1.CursorSiguiente, out var c2, out _));
+        var p2 = await lavados.ObtenerLavadosPorCursor(pageSize: 2, sortBy: "FechaCreacion", sortOrder: "desc", cursor: c2);
+        Assert.Equal(new[] { "l2", "l1" }, p2.Items.Select(x => x.Id).ToArray());
+        Assert.True(p2.HasPrevious);
+        Assert.False(p2.HasNext);
+
+        Assert.True(FirestoreDateCursor.TryDecode(p2.CursorAnterior, out var back1, out _));
+        var p1Back = await lavados.ObtenerLavadosPorCursor(pageSize: 2, sortBy: "FechaCreacion", sortOrder: "desc", cursor: back1);
+        Assert.Equal(new[] { "l4", "l3" }, p1Back.Items.Select(x => x.Id).ToArray());
+
+        var filtered = await lavados.ObtenerLavadosPorCursor(
+            estados: new List<string> { "Pendiente" },
+            fechaDesde: baseUtc.AddDays(2),
+            pageSize: 10);
+        Assert.Equal(new[] { "l4" }, filtered.Items.Select(x => x.Id).ToArray());
+
+        var controller = new LavadosController(
+            NullLogger<LavadosController>.Instance,
+            new AuditService(db),
+            lavados,
+            servicios,
+            packages,
+            new ClienteService(db),
+            new VehiculoService(db),
+            staff,
+            config,
+            new TipoVehiculoService(db),
+            new TipoDocumentoService(db),
+            null!,
+            null!);
+        var invalid = await controller.TablePartial(null, null, null, null, null, null, null, null, null, cursor: "bad!");
         Assert.IsType<BadRequestObjectResult>(invalid);
     }
 }

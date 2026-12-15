@@ -92,7 +92,8 @@ namespace FirebaseLoginCustom.Controllers
             int pageNumber = 1,
             int pageSize = 10,
             string? sortBy = null,
-            string? sortOrder = null)
+            string? sortOrder = null,
+            string? cursor = null)
         {
             ViewBag.TiposDocumento = await _tipoDocumentoService.ObtenerTiposDocumentoCompletos();
             if (!User.TienePermiso("Lavados.Consultar"))
@@ -100,23 +101,21 @@ namespace FirebaseLoginCustom.Controllers
                 await CargarDatosFormulario();
                 return View(new List<Lavado>());
             }
+            if (!Firebase.Utils.FirestoreDateCursor.TryDecode(cursor, out var decodedCursor, out var cursorError))
+                return BadRequest(cursorError);
+
             estados = ConfigurarEstadosDefecto(estados);
 
             sortBy ??= "FechaCreacion";
             sortOrder ??= "desc";
 
-            var lavados = await _lavadoService.ObtenerLavados(
-                estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, pageNumber, pageSize, sortBy, sortOrder);
+            var page = await _lavadoService.ObtenerLavadosPorCursor(
+                estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro,
+                pageSize, sortBy, sortOrder, null, decodedCursor);
 
-            var totalPages = await _lavadoService.ObtenerTotalPaginas(
-                estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, pageSize);
+            await ConfigurarViewBag(estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, pageSize, page, sortBy, sortOrder);
 
-            var currentPage = Math.Clamp(pageNumber, 1, Math.Max(totalPages, 1));
-            var visiblePages = GetVisiblePages(currentPage, totalPages);
-
-            await ConfigurarViewBag(estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, pageSize, currentPage, totalPages, visiblePages, sortBy, sortOrder);
-
-            return View(lavados);
+            return View(page.Items);
         }
 
         /// <summary>
@@ -158,26 +157,26 @@ namespace FirebaseLoginCustom.Controllers
             int pageNumber = 1,
             int pageSize = 10,
             string? sortBy = null,
-            string? sortOrder = null)
+            string? sortOrder = null,
+            string? cursor = null)
         {
+            if (!Firebase.Utils.FirestoreDateCursor.TryDecode(cursor, out var decodedCursor, out var cursorError))
+                return BadRequest(cursorError);
+
             estados = ConfigurarEstadosDefecto(estados);
 
             sortBy ??= "FechaCreacion";
             sortOrder ??= "desc";
 
-            var lavados = await _lavadoService.BuscarLavados(
-                searchTerm, estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, pageNumber, pageSize, sortBy, sortOrder);
+            var page = await _lavadoService.ObtenerLavadosPorCursor(
+                estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro,
+                pageSize, sortBy, sortOrder, searchTerm, decodedCursor);
 
-            var totalLavados = await _lavadoService.ObtenerTotalLavadosBusqueda(
-                searchTerm, estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro);
-
-            var totalPages = Math.Max((int)Math.Ceiling(totalLavados / (double)pageSize), 1);
-
-            PrepararMetadataPartial(pageNumber, totalPages, estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, sortBy, sortOrder);
+            PrepararMetadataPartial(page, estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, sortBy, sortOrder);
 
             ViewBag.SearchTerm = searchTerm;
 
-            return PartialView("_LavadoTable", lavados);
+            return PartialView("_LavadoTable", page.Items);
         }
 
         /// <summary>
@@ -198,24 +197,24 @@ namespace FirebaseLoginCustom.Controllers
             int pageNumber = 1,
             int pageSize = 10,
             string? sortBy = null,
-            string? sortOrder = null)
+            string? sortOrder = null,
+            string? cursor = null)
         {
+            if (!Firebase.Utils.FirestoreDateCursor.TryDecode(cursor, out var decodedCursor, out var cursorError))
+                return BadRequest(cursorError);
+
             estados = ConfigurarEstadosDefecto(estados);
 
             sortBy ??= "FechaCreacion";
             sortOrder ??= "desc";
 
-            var lavados = await _lavadoService.ObtenerLavados(
-                estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, pageNumber, pageSize, sortBy, sortOrder);
+            var page = await _lavadoService.ObtenerLavadosPorCursor(
+                estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro,
+                pageSize, sortBy, sortOrder, null, decodedCursor);
 
-            var totalPages = await _lavadoService.ObtenerTotalPaginas(
-                estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, pageSize);
-            totalPages = Math.Max(totalPages, 1);
+            PrepararMetadataPartial(page, estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, sortBy, sortOrder);
 
-            PrepararMetadataPartial(pageNumber, totalPages, estados, clienteId, vehiculoId, fechaDesde, fechaHasta, precioDesde, precioHasta, estadosPago, estadosRetiro, sortBy, sortOrder);
-
-
-            return PartialView("_LavadoTable", lavados);
+            return PartialView("_LavadoTable", page.Items);
         }
 
         #endregion
@@ -1277,15 +1276,14 @@ namespace FirebaseLoginCustom.Controllers
             List<string>? estadosPago,
             List<string>? estadosRetiro,
             int pageSize,
-            int currentPage,
-            int totalPages,
-            List<int> visiblePages,
+            CursorPageResult<Lavado> page,
             string sortBy,
             string sortOrder)
         {
-            ViewBag.TotalPages = totalPages;
-            ViewBag.VisiblePages = visiblePages;
-            ViewBag.CurrentPage = currentPage;
+            ViewBag.CursorAnterior = page.CursorAnterior;
+            ViewBag.CursorSiguiente = page.CursorSiguiente;
+            ViewBag.HasPrevious = page.HasPrevious;
+            ViewBag.HasNext = page.HasNext;
             ViewBag.Estados = estados;
             ViewBag.ClienteId = clienteId;
             ViewBag.VehiculoId = vehiculoId;
@@ -1335,11 +1333,12 @@ namespace FirebaseLoginCustom.Controllers
             return Enumerable.Range(start, end - start + 1).ToList();
         }
 
-        private void PrepararMetadataPartial(int pageNumber, int totalPages, List<string>? estados, string? clienteId, string? vehiculoId, DateTime? fechaDesde, DateTime? fechaHasta, decimal? precioDesde, decimal? precioHasta, List<string>? estadosPago, List<string>? estadosRetiro, string sortBy, string sortOrder)
+        private void PrepararMetadataPartial(CursorPageResult<Lavado> page, List<string>? estados, string? clienteId, string? vehiculoId, DateTime? fechaDesde, DateTime? fechaHasta, decimal? precioDesde, decimal? precioHasta, List<string>? estadosPago, List<string>? estadosRetiro, string sortBy, string sortOrder)
         {
-            ViewBag.CurrentPage = pageNumber;
-            ViewBag.TotalPages = totalPages;
-            ViewBag.VisiblePages = GetVisiblePages(pageNumber, totalPages);
+            ViewBag.CursorAnterior = page.CursorAnterior;
+            ViewBag.CursorSiguiente = page.CursorSiguiente;
+            ViewBag.HasPrevious = page.HasPrevious;
+            ViewBag.HasNext = page.HasNext;
             ViewBag.Estados = estados;
             ViewBag.ClienteId = clienteId;
             ViewBag.VehiculoId = vehiculoId;

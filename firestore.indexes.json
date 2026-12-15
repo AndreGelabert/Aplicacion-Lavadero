@@ -211,7 +211,23 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "ClienteId", "order": "ASCENDING" },
+        { "fieldPath": "FechaCreacion", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "lavados",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ClienteId", "order": "ASCENDING" },
         { "fieldPath": "FechaCreacion", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "lavados",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "VehiculoId", "order": "ASCENDING" },
+        { "fieldPath": "FechaCreacion", "order": "ASCENDING" }
       ]
     },
     {

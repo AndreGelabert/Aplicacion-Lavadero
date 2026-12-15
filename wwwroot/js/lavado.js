@@ -160,7 +160,9 @@
         reloadLavadoTable(1);
     };
 
-    window.reloadLavadoTable = function (page, filterOptions = { silent: true }) {
+    let currentLavadoCursor = null;
+
+    window.reloadLavadoTable = function (cursor = null, filterOptions = { silent: true }) {
         const filterForm = document.getElementById('filterForm');
         const params = new URLSearchParams();
 
@@ -168,8 +170,16 @@
             appendFormDataToParams(params, filterForm);
         }
 
+        const normalizedCursor = (typeof cursor === 'string' && cursor.trim() !== '') ? cursor.trim() : null;
+        currentLavadoCursor = normalizedCursor;
+
         const currentSort = getCurrentSort();
-        params.set('pageNumber', page.toString());
+        params.delete('pageNumber');
+        if (normalizedCursor) {
+            params.set('cursor', normalizedCursor);
+        } else {
+            params.delete('cursor');
+        }
         params.set('sortBy', currentSort.sortBy);
         params.set('sortOrder', currentSort.sortOrder);
 
@@ -1810,7 +1820,7 @@
     // UTILIDADES
     // =====================================
     function getCurrentTablePage() {
-        return parseInt(document.getElementById('lavado-table-container')?.dataset.currentPage || '1');
+        return currentLavadoCursor;
     }
 
     function showTableMessage(type, msg, disappearMs = 5000) {
