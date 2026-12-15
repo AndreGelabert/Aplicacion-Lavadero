@@ -141,6 +141,86 @@
         { "fieldPath": "Tipo", "order": "ASCENDING" },
         { "fieldPath": "Fecha", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "turnos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "Estado", "order": "ASCENDING" },
+        { "fieldPath": "InicioUtc", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "turnos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "Estado", "order": "ASCENDING" },
+        { "fieldPath": "InicioUtc", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "turnos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ClienteId", "order": "ASCENDING" },
+        { "fieldPath": "InicioUtc", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "turnos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ClienteId", "order": "ASCENDING" },
+        { "fieldPath": "InicioUtc", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "registros_auditoria",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "Action", "order": "ASCENDING" },
+        { "fieldPath": "Timestamp", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "registros_auditoria",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "TargetType", "order": "ASCENDING" },
+        { "fieldPath": "Timestamp", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "lavados",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "Estado", "order": "ASCENDING" },
+        { "fieldPath": "FechaCreacion", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "lavados",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "Estado", "order": "ASCENDING" },
+        { "fieldPath": "FechaCreacion", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "lavados",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ClienteId", "order": "ASCENDING" },
+        { "fieldPath": "FechaCreacion", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "lavados",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "VehiculoId", "order": "ASCENDING" },
+        { "fieldPath": "FechaCreacion", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []
