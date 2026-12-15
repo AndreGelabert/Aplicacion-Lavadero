@@ -163,36 +163,10 @@ builder.Services.AddSingleton(provider =>
             EmulatorDetection = EmulatorDetection.EmulatorOnly
         }.Build();
 
-    GoogleCredential credential;
-
-    // Verificar si existe variable de entorno con credenciales JSON
-    var firebaseCredentialsJson = builder.Configuration["FIREBASE_CREDENTIALS"];
-
-    if (!string.IsNullOrEmpty(firebaseCredentialsJson))
-    {
-        // Producción: usar credenciales desde variable de entorno
-        credential = GoogleCredential.FromJson(firebaseCredentialsJson);
-    }
-    else if (builder.Environment.IsDevelopment())
-    {
-        // Desarrollo local: usar archivo JSON
-        string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Utils", "loginmvc.json");
-        if (File.Exists(path))
-        {
-            credential = GoogleCredential.FromFile(path);
-        }
-        else
-        {
-            // Fallback a Application Default Credentials
-            credential = GoogleCredential.GetApplicationDefault();
-        }
-    }
-    else
-    {
-        // Firebase App Hosting: usar Application Default Credentials
-        // Google Cloud automaticamente proporciona las credenciales
-        credential = GoogleCredential.GetApplicationDefault();
-    }
+    var credential = GoogleCredentialLoader.Resolve(
+        builder.Configuration["FIREBASE_CREDENTIALS"],
+        builder.Environment.IsDevelopment(),
+        Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Utils", "loginmvc.json"));
 
     return new FirestoreDbBuilder
     {
@@ -328,24 +302,10 @@ try
     }
     else
     {
-    GoogleCredential credential;
-    var firebaseCredentialsJson = builder.Configuration["FIREBASE_CREDENTIALS"];
-
-    if (!string.IsNullOrEmpty(firebaseCredentialsJson))
-    {
-        credential = GoogleCredential.FromJson(firebaseCredentialsJson);
-    }
-    else if (builder.Environment.IsDevelopment())
-    {
-        string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Utils", "loginmvc.json");
-        credential = File.Exists(path)
-            ? GoogleCredential.FromFile(path)
-            : GoogleCredential.GetApplicationDefault();
-    }
-    else
-    {
-        credential = GoogleCredential.GetApplicationDefault();
-    }
+    var credential = GoogleCredentialLoader.Resolve(
+        builder.Configuration["FIREBASE_CREDENTIALS"],
+        builder.Environment.IsDevelopment(),
+        Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Utils", "loginmvc.json"));
 
     FirebaseApp.Create(new AppOptions()
     {

@@ -143,4 +143,124 @@ public class AuthenticationServiceIntegrationTests
         Assert.Equal("El inicio de sesión con Google no está disponible en el entorno local.", result.ErrorMessage);
         Assert.Equal(0, calls);
     }
+
+    [LocalSeedFact]
+    public async Task GoogleMigrationPreservesAllFieldsAndRejectsInactiveAccountWithoutDeletingSource()
+    {
+        var db = Database();
+        var audit = new Mock<IAuditWriter>();
+        using var client = new HttpClient();
+
+        // 1. Active account with extra fields & custom role migrates atomically, preserving fields and original name if displayName is empty.
+        await db.Collection("empleados").Document("legacy-uid").SetAsync(new Dictionary<string, object>
+        {
+            ["Uid"] = "legacy-uid",
+            ["Nombre"] = "Nombre Original",
+            ["Email"] = "admin-mig@example.invalid",
+            ["Rol"] = "Administrador",
+            ["Estado"] = "Activo",
+            ["EmailVerificado"] = true,
+            ["Telefono"] = "1122334455"
+        });
+
+        var service = new AuthenticationService(Configuration(false), db, audit.Object, client,
+            _ => Task.FromResult(("google-uid", "admin-mig@example.invalid", "")));
+        var migrated = await service.AuthenticateWithGoogleAsync("verified-token");
+        Assert.True(migrated.IsSuccess, migrated.ErrorMessage);
+        Assert.Equal("Administrador", migrated.UserInfo!.Role);
+        Assert.Equal("Nombre Original", migrated.UserInfo.Name);
+
+        Assert.False((await db.Collection("empleados").Document("legacy-uid").GetSnapshotAsync()).Exists);
+        var migratedDoc = await db.Collection("empleados").Document("google-uid").GetSnapshotAsync();
+        Assert.True(migratedDoc.Exists);
+        Assert.Equal("Administrador", migratedDoc.GetValue<string>("Rol"));
+        Assert.Equal("Nombre Original", migratedDoc.GetValue<string>("Nombre"));
+        Assert.True(migratedDoc.GetValue<bool>("EmailVerificado"));
+        Assert.Equal("1122334455", migratedDoc.GetValue<string>("Telefono"));
+
+        // 2. Inactive account is rejected without deleting or modifying the source document.
+        await db.Collection("empleados").Document("inactive-legacy").SetAsync(new Dictionary<string, object>
+        {
+            ["Uid"] = "inactive-legacy",
+            ["Nombre"] = "Inactivo",
+            ["Email"] = "inactive@example.invalid",
+            ["Rol"] = "Empleado",
+            ["Estado"] = "Inactivo"
+        });
+        var inactiveService = new AuthenticationService(Configuration(false), db, audit.Object, client,
+            _ => Task.FromResult(("inactive-google", "inactive@example.invalid", "Inactivo")));
+        var rejected = await inactiveService.AuthenticateWithGoogleAsync("verified-token");
+        Assert.False(rejected.IsSuccess);
+        Assert.Equal("Su cuenta está inactiva. Por favor, contacte al administrador.", rejected.ErrorMessage);
+        Assert.True((await db.Collection("empleados").Document("inactive-legacy").GetSnapshotAsync()).Exists);
+        Assert.False((await db.Collection("empleados").Document("inactive-google").GetSnapshotAsync()).Exists);
+    }
+
+    [LocalSeedFact]
+    public async Task TrueSimultaneousAndCaseVariantGoogleIdentitiesDoNotCreateDuplicates()
+    {
+        foreach (var (email1, email2) in new[]
+        {
+            ("sim-race@example.invalid", "sim-race@example.invalid"),
+            ("CaseRace@Example.invalid", "caserace@example.invalid")
+        })
+        {
+            var db = Database();
+            var audit = new Mock<IAuditWriter>();
+            using var client1 = new HttpClient();
+            using var client2 = new HttpClient();
+            var one = new AuthenticationService(Configuration(false), db, audit.Object, client1,
+                _ => Task.FromResult(("uid-1", email1, "First")));
+            var two = new AuthenticationService(Configuration(false), db, audit.Object, client2,
+                _ => Task.FromResult(("uid-2", email2, "Second")));
+
+            var arrived = 0;
+            var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task ReleaseBothTogether()
+            {
+                if (Interlocked.Increment(ref arrived) == 2) barrier.TrySetResult();
+                await barrier.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            }
+            one.BeforeGoogleProvisioningTransaction = ReleaseBothTogether;
+            two.BeforeGoogleProvisioningTransaction = ReleaseBothTogether;
+
+            var results = await Task.WhenAll(
+                one.AuthenticateWithGoogleAsync("token-1"),
+                two.AuthenticateWithGoogleAsync("token-2"));
+
+            Assert.Single(results.Where(r => r.IsSuccess));
+            var employee = Assert.Single((await db.Collection("empleados").GetSnapshotAsync()).Documents);
+            Assert.Equal("Activo", employee.GetValue<string>("Estado"));
+            var lockDoc = Assert.Single((await db.Collection("empleados_emails").GetSnapshotAsync()).Documents);
+            Assert.Equal(employee.Id, lockDoc.GetValue<string>("Uid"));
+            audit.Verify(a => a.LogEvent(It.IsAny<string>(), It.IsAny<string>(), "Registro con Google", It.IsAny<string>(), "Empleado", It.IsAny<Dictionary<string, string>>(), It.IsAny<Dictionary<string, string>>(), It.IsAny<string>()), Times.Once);
+        }
+    }
+
+    [LocalSeedFact]
+    public async Task CaseInsensitiveLegacyEmployeeWithoutEmailLockMigratesWithoutDuplication()
+    {
+        var db = Database();
+        var audit = new Mock<IAuditWriter>();
+        using var client = new HttpClient();
+        await db.Collection("empleados").Document("legacy-case-uid").SetAsync(new Dictionary<string, object>
+        {
+            ["Uid"] = "legacy-case-uid",
+            ["Nombre"] = "Legacy User",
+            ["Email"] = "LegacyUser@Example.invalid",
+            ["Rol"] = "Administrador",
+            ["Estado"] = "Activo"
+        });
+
+        var service = new AuthenticationService(Configuration(false), db, audit.Object, client,
+            _ => Task.FromResult(("google-case-uid", "legacyuser@example.invalid", "Legacy User")));
+        var result = await service.AuthenticateWithGoogleAsync("verified-token");
+
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        var employee = Assert.Single((await db.Collection("empleados").GetSnapshotAsync()).Documents);
+        Assert.Equal("google-case-uid", employee.Id);
+        Assert.Equal("Administrador", employee.GetValue<string>("Rol"));
+        var lockDoc = Assert.Single((await db.Collection("empleados_emails").GetSnapshotAsync()).Documents);
+        Assert.Equal("google-case-uid", lockDoc.GetValue<string>("Uid"));
+    }
 }
