@@ -531,4 +531,27 @@ public class EstadisticasPanelTests
         Assert.Equal("litros", rotacion.UnidadMedida);
         Assert.Equal(0m, rotacion.Valor);
     }
+
+    [Fact]
+    public void PanelResuelveNombresDePaquetesDesdeCatalogo()
+    {
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var lavados = new[]
+        {
+            new Lavado
+            {
+                Id = "l1",
+                ClienteId = "c1",
+                VehiculoId = "v1",
+                Estado = "Realizado",
+                TiempoFinalizacion = desde,
+                Servicios = [new ServicioEnLavado { ServicioId = "s1", ServicioNombre = "Aspirado", Estado = "Realizado", PaqueteId = "ID_PAQ_1", PaqueteNombre = null }]
+            }
+        };
+        var paquetes = new Dictionary<string, string>(StringComparer.Ordinal) { ["ID_PAQ_1"] = "Combo Full" };
+
+        var panel = EstadisticasPanel.Calcular(lavados, Array.Empty<Insumo>(), Array.Empty<MovimientoStock>(), Array.Empty<Turno>(), desde, desde.AddDays(1), desde, false, null, paquetes);
+
+        Assert.Equal("Combo Full", Assert.Single(panel.Demanda.Paquetes).Nombre);
+    }
 }

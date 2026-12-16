@@ -85,8 +85,11 @@ public class LavadoCreationService
             if (!string.Equals(servicio.TipoVehiculo, vehiculo.TipoVehiculo, StringComparison.OrdinalIgnoreCase))
                 return new(Error: $"El servicio '{servicio.Nombre}' no es compatible con el tipo de vehículo '{vehiculo.TipoVehiculo}'.");
 
+            var paqueteNombre = !string.IsNullOrWhiteSpace(servicioItem.PaqueteNombre)
+                ? servicioItem.PaqueteNombre
+                : (!string.IsNullOrWhiteSpace(servicioItem.PaqueteId) && contexto.Paquetes.TryGetValue(servicioItem.PaqueteId, out var paq) ? paq.Nombre : null);
             var servicioEnLavado = _lavadoService.CrearServicioEnLavado(
-                servicio, orden++, servicioItem.PaqueteId, servicioItem.PaqueteNombre);
+                servicio, orden++, servicioItem.PaqueteId, paqueteNombre);
             serviciosEnLavado.Add(servicioEnLavado);
             tiempoEstimadoTotal += servicio.TiempoEstimado;
         }

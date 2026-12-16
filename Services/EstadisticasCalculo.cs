@@ -43,18 +43,30 @@ public static class EstadisticasCalculo
     }
 
     public static DemandaPanel Demanda(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta)
-        => Demanda(lavados, desde, hasta, null);
+        => Demanda(lavados, desde, hasta, null, null);
 
     public static DemandaPanel Demanda(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta, IReadOnlyDictionary<string, Vehiculo>? vehiculos)
+        => Demanda(lavados, desde, hasta, vehiculos, null);
+
+    public static DemandaPanel Demanda(IEnumerable<Lavado> lavados, DateTime desde, DateTime hasta, IReadOnlyDictionary<string, Vehiculo>? vehiculos, IReadOnlyDictionary<string, string>? nombresPaquetes)
     {
         var finalizados = lavados.Where(Finalizado).ToArray();
         var cohorte = finalizados.Where(l => l.TiempoFinalizacion.HasValue && EnPeriodo(l.TiempoFinalizacion.Value, desde, hasta)).ToArray();
         var entradas = cohorte.SelectMany(l => l.Servicios ?? new()).ToArray();
         var realizados = entradas.Where(s => s.Estado is "Realizado" or "RealizadoParcialmente").ToArray();
+        string ResolverNombrePaquete(string id, IEnumerable<string?> nombresEnLavados)
+        {
+            var nombre = nombresEnLavados.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+            if (!string.IsNullOrWhiteSpace(nombre)) return nombre;
+            if (nombresPaquetes != null && nombresPaquetes.TryGetValue(id, out var catalogo) && !string.IsNullOrWhiteSpace(catalogo))
+                return catalogo;
+            return id;
+        }
         var servicios = realizados.Where(s => !string.IsNullOrWhiteSpace(s.ServicioId)).GroupBy(s => s.ServicioId, StringComparer.Ordinal)
             .Select(g => new DemandaItem(g.Key, g.Select(s => s.ServicioNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Nombre, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
-        var paquetes = cohorte.SelectMany(l => (l.Servicios ?? new()).Where(s => !string.IsNullOrWhiteSpace(s.PaqueteId)).GroupBy(s => s.PaqueteId!, StringComparer.Ordinal).Select(g => new { Id = g.Key, Nombre = g.Select(s => s.PaqueteNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key }))
-            .GroupBy(p => p.Id, StringComparer.Ordinal).Select(g => new DemandaItem(g.Key, g.First().Nombre, g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Nombre, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
+        var paquetes = cohorte.SelectMany(l => (l.Servicios ?? new()).Where(s => !string.IsNullOrWhiteSpace(s.PaqueteId)).GroupBy(s => s.PaqueteId!, StringComparer.Ordinal).Select(g => new { Id = g.Key, Nombre = g.Select(s => s.PaqueteNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) }))
+            .GroupBy(p => p.Id, StringComparer.Ordinal).Select(g => new DemandaItem(g.Key, ResolverNombrePaquete(g.Key, g.Select(x => x.Nombre)), g.Count())).OrderByDescending(x => x.Cantidad).ThenBy(x => x.Nombre, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
+        var nombresPorPaqueteId = paquetes.ToDictionary(p => p.Id, p => p.Nombre, StringComparer.Ordinal);
         var detalle = cohorte.SelectMany(l =>
         {
             Vehiculo? vehiculo = null;
@@ -65,7 +77,7 @@ public static class EstadisticasCalculo
             var listaServicios = l.Servicios ?? new();
             var paquetesLavado = listaServicios.Where(s => !string.IsNullOrWhiteSpace(s.PaqueteId))
                 .GroupBy(s => s.PaqueteId!, StringComparer.Ordinal)
-                .Select(g => new DemandaDetalle(l.Id, "Paquete", g.Key, 1, g.Select(x => x.PaqueteNombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key, clienteNombre, vehiculoDesc));
+                .Select(g => new DemandaDetalle(l.Id, "Paquete", g.Key, 1, nombresPorPaqueteId.GetValueOrDefault(g.Key) ?? ResolverNombrePaquete(g.Key, g.Select(x => x.PaqueteNombre)), clienteNombre, vehiculoDesc));
             var serviciosLavado = listaServicios.Where(s => s.Estado is "Realizado" or "RealizadoParcialmente")
                 .Where(s => !string.IsNullOrWhiteSpace(s.ServicioId))
                 .Select(s => new DemandaDetalle(l.Id, "Servicio", s.ServicioId, 1, string.IsNullOrWhiteSpace(s.ServicioNombre) ? s.ServicioId : s.ServicioNombre, clienteNombre, vehiculoDesc));

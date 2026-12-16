@@ -40,6 +40,14 @@ public sealed class InformesService
         return snap.Documents.ToDictionary(d => d.Id, d => d.ConvertTo<Vehiculo>(), StringComparer.Ordinal);
     }
 
+    private async Task<IReadOnlyDictionary<string, string>> CargarNombresPaquetesAsync()
+    {
+        var snap = await db.Collection("paquetes_servicios").GetSnapshotAsync();
+        return snap.Documents
+            .Where(d => d.TryGetValue<string>("Nombre", out var n) && !string.IsNullOrWhiteSpace(n))
+            .ToDictionary(d => d.Id, d => d.GetValue<string>("Nombre"), StringComparer.Ordinal);
+    }
+
     private static DateTime? FechaMinimaEnLavados(IEnumerable<Lavado> lavados)
     {
         var fechas = new List<DateTime>();
@@ -70,9 +78,10 @@ public sealed class InformesService
         {
             var docsTask = db.Collection("lavados").GetSnapshotAsync();
             var vehiculosTask = CargarVehiculosAsync();
-            await Task.WhenAll(docsTask, vehiculosTask);
+            var paquetesTask = CargarNombresPaquetesAsync();
+            await Task.WhenAll(docsTask, vehiculosTask, paquetesTask);
             var lavados = (await docsTask).Documents.Select(d => d.ConvertTo<Lavado>()).ToArray();
-            return new InformeVista { Tipo = tipo, Demanda = EstadisticasCalculo.Demanda(lavados, desde, hasta, await vehiculosTask), FechaMinimaDisponible = FechaMinimaEnLavados(lavados) };
+            return new InformeVista { Tipo = tipo, Demanda = EstadisticasCalculo.Demanda(lavados, desde, hasta, await vehiculosTask, await paquetesTask), FechaMinimaDisponible = FechaMinimaEnLavados(lavados) };
         }
         if (tipo == "pagos")
         {

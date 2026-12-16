@@ -17,12 +17,16 @@ public sealed class EstadisticasPanel
         var movimientos = db.Collection("movimientosStock").GetSnapshotAsync();
         var turnos = db.Collection("turnos").GetSnapshotAsync();
         var vehiculos = db.Collection("vehiculos").GetSnapshotAsync();
-        await Task.WhenAll(lavados, insumos, movimientos, turnos, vehiculos);
+        var paquetes = db.Collection("paquetes_servicios").GetSnapshotAsync();
+        await Task.WhenAll(lavados, insumos, movimientos, turnos, vehiculos, paquetes);
         var vehiculosPorId = (await vehiculos).Documents.ToDictionary(d => d.Id, d => d.ConvertTo<Vehiculo>(), StringComparer.Ordinal);
+        var nombresPaquetes = (await paquetes).Documents
+            .Where(d => d.TryGetValue<string>("Nombre", out var n) && !string.IsNullOrWhiteSpace(n))
+            .ToDictionary(d => d.Id, d => d.GetValue<string>("Nombre"), StringComparer.Ordinal);
         return Calcular((await lavados).Documents.Select(d => d.ConvertTo<Lavado>()),
             (await insumos).Documents.Select(d => { var i = d.ConvertTo<Insumo>(); if (string.IsNullOrWhiteSpace(i.Id)) i.Id = d.Id; return i; }),
             (await movimientos).Documents.Select(d => d.ConvertTo<MovimientoStock>()),
-            (await turnos).Documents.Select(d => d.ConvertTo<Turno>()), desde, hasta, DateTime.UtcNow, economia, vehiculosPorId);
+            (await turnos).Documents.Select(d => d.ConvertTo<Turno>()), desde, hasta, DateTime.UtcNow, economia, vehiculosPorId, nombresPaquetes);
     }
 
     public static PanelEstadisticas Calcular(IEnumerable<Lavado> lavados, IEnumerable<Insumo> insumos,
@@ -36,6 +40,11 @@ public sealed class EstadisticasPanel
     public static PanelEstadisticas Calcular(IEnumerable<Lavado> lavados, IEnumerable<Insumo> insumos,
         IEnumerable<MovimientoStock> movimientos, IEnumerable<Turno> turnos, DateTime desde, DateTime hasta, DateTime ahora, bool economia,
         IReadOnlyDictionary<string, Vehiculo>? vehiculos)
+        => Calcular(lavados, insumos, movimientos, turnos, desde, hasta, ahora, economia, vehiculos, null);
+
+    public static PanelEstadisticas Calcular(IEnumerable<Lavado> lavados, IEnumerable<Insumo> insumos,
+        IEnumerable<MovimientoStock> movimientos, IEnumerable<Turno> turnos, DateTime desde, DateTime hasta, DateTime ahora, bool economia,
+        IReadOnlyDictionary<string, Vehiculo>? vehiculos, IReadOnlyDictionary<string, string>? nombresPaquetes)
     {
         var lista = lavados.ToArray();
         var agendaActual = turnos.ToArray();
@@ -75,7 +84,7 @@ public sealed class EstadisticasPanel
             Facturacion = economia ? lista.SelectMany(l => l.Pago?.Pagos ?? new()).Where(p => p.Fecha >= desde && p.Fecha < hasta).Sum(p => p.Monto) : null,
             Operativo = operativo,
             FinalizadosPorDia = EstadisticasCalculo.FinalizadosPorDia(lista, desde, hasta),
-            Demanda = EstadisticasCalculo.Demanda(lista, desde, hasta, vehiculos),
+            Demanda = EstadisticasCalculo.Demanda(lista, desde, hasta, vehiculos, nombresPaquetes),
             CobrosGraficos = cobros,
             LavadosActuales = lista.Where(l => l.Estado is "Pendiente" or "EnProceso").OrderBy(l => l.FechaCreacion).ThenBy(l => l.Id, StringComparer.Ordinal).Take(10)
                 .Select(l => new DetalleLavadoPanel(l.Id, l.Estado, l.ClienteNombre, l.VehiculoPatente, DescripcionVehiculoLavado(l))).ToArray(),

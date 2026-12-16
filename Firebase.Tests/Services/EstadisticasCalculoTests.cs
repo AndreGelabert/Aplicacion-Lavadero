@@ -152,4 +152,48 @@ public class EstadisticasCalculoTests
 
         Assert.Equal(0.5m, EstadisticasCalculo.Rotacion(insumo, movimientos, desde, hasta));
     }
+
+    [Fact]
+    public void DemandaResuelveNombreDePaqueteDesdeCatalogoYDesdeOtrosLavadosCuandoFalta()
+    {
+        var desde = new DateTime(2025, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        var lavados = new[]
+        {
+            new Lavado
+            {
+                Id = "l1",
+                ClienteId = "c1",
+                VehiculoId = "v1",
+                Estado = "Realizado",
+                TiempoFinalizacion = desde,
+                Servicios = [new ServicioEnLavado { ServicioId = "s1", ServicioNombre = "Lavado", Estado = "Realizado", PaqueteId = "paq-sin-nombre", PaqueteNombre = null }]
+            },
+            new Lavado
+            {
+                Id = "l2",
+                ClienteId = "c2",
+                VehiculoId = "v2",
+                Estado = "Realizado",
+                TiempoFinalizacion = desde.AddHours(1),
+                Servicios = [new ServicioEnLavado { ServicioId = "s1", ServicioNombre = "Lavado", Estado = "Realizado", PaqueteId = "paq-mixto", PaqueteNombre = null }]
+            },
+            new Lavado
+            {
+                Id = "l3",
+                ClienteId = "c3",
+                VehiculoId = "v3",
+                Estado = "Realizado",
+                TiempoFinalizacion = desde.AddHours(2),
+                Servicios = [new ServicioEnLavado { ServicioId = "s1", ServicioNombre = "Lavado", Estado = "Realizado", PaqueteId = "paq-mixto", PaqueteNombre = "Combo Premium" }]
+            }
+        };
+        var catalogo = new Dictionary<string, string>(StringComparer.Ordinal) { ["paq-sin-nombre"] = "Lavado Completo" };
+
+        var demanda = EstadisticasCalculo.Demanda(lavados, desde, desde.AddDays(1), null, catalogo);
+
+        Assert.Equal("Lavado Completo", Assert.Single(demanda.Paquetes, p => p.Id == "paq-sin-nombre").Nombre);
+        Assert.Equal("Combo Premium", Assert.Single(demanda.Paquetes, p => p.Id == "paq-mixto").Nombre);
+        Assert.Equal("Lavado Completo", Assert.Single(demanda.Detalle, d => d.LavadoId == "l1" && d.Categoria == "Paquete").ItemNombre);
+        Assert.Equal("Combo Premium", Assert.Single(demanda.Detalle, d => d.LavadoId == "l2" && d.Categoria == "Paquete").ItemNombre);
+    }
 }
